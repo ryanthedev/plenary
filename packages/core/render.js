@@ -17,6 +17,7 @@ import { parseLinkCardFromElement, linkCardOpenBadgeRect } from "./link-card.js"
 import { parseEmbedFromElement } from "./embed.js";
 import { effectsOf, clipPathCommands } from "./effects.js";
 import { metaOf, formatMetaBadgeText } from "./metadata.js";
+import { hexToRgba, blendOver, relativeLuminance } from "./color.js";
 
 /** View-independent world-space geometry cache keyed by element object (auto-GC'd on doc edits). */
 const geoCache = new WeakMap();
@@ -99,9 +100,25 @@ export function rng(seed) {
 }
 
 const INK = new Set([DEFAULT_STROKE, "#000000", "#000", "black"]);
+const LIGHT_LABEL_INK = "#F4F4F5";
+const LUMINANCE_THRESHOLD = 0.179;
 export function ink(c, theme) {
   if (!c || c === "transparent") return null;
   return INK.has(c) ? theme.fg : c;
+}
+function labelInk(box, doc, el, theme) {
+  if (!INK.has(el.strokeColor)) return ink(el.strokeColor, theme);
+  if (!isShape(box) || box.type === "frame") return ink(el.strokeColor, theme);
+  if (box.fillStyle && box.fillStyle !== "solid") return ink(el.strokeColor, theme);
+  const boxFill = ink(box.backgroundColor, theme);
+  if (!boxFill) return ink(el.strokeColor, theme);
+  const boxLayer = doc.layer(box.customData?.layer);
+  const boxOpacity = ((box.opacity ?? 100) / 100) * ((boxLayer?.opacity ?? 100) / 100);
+  const surface = blendOver(boxFill, theme?.bg, boxOpacity);
+  if (!surface) return ink(el.strokeColor, theme);
+  if (relativeLuminance(surface) > LUMINANCE_THRESHOLD) return DEFAULT_STROKE;
+  const fgRgb = hexToRgba(theme?.fg);
+  return fgRgb && relativeLuminance(fgRgb) > LUMINANCE_THRESHOLD ? theme.fg : LIGHT_LABEL_INK;
 }
 export function withAlpha(c, a) {
   if (!c || a >= 1) return c;
@@ -377,7 +394,7 @@ export function paintElement(doc, el, P, view, theme, out, opts = {}) {
         b = { x: m[0] - lw / 2, y: m[1] - lh / 2, w: lw, h: lh };
       }
       const [x0, y0] = QNoRot(b.x, b.y), [x1, y1] = QNoRot(b.x + b.w, b.y + b.h);
-      const color = box.backgroundColor !== "transparent" && (!box.fillStyle || box.fillStyle === "solid") && INK.has(el.strokeColor) ? "#1e1e1e" : ink(el.strokeColor, theme);
+      const color = labelInk(box, doc, el, theme);
       const text = isShape(box) ? labelLines(el, box).join("\n") : el.text;   // labels wrap to their shape
       if (isLinear(box)) {   // on a line: a patch of background behind the text, like Excalidraw's gap
         const lines = String(text).split("\n"), s2 = el.fontSize * s, w = Math.max(...lines.map(l => textWidth(l, s2, el.fontFamily))) + 10, h = lines.length * s2 * (el.lineHeight ?? 1.25) + 4;

@@ -24,6 +24,42 @@ export function hexToRgb(hex) {
   return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 };
 }
 
+// Parse #rgb, #rgba, #rrggbb, or #rrggbbaa (optional leading #, any case) into { r, g, b, a } with a in [0, 1].
+export function hexToRgba(hex) {
+  const s = String(hex ?? "").trim().toLowerCase();
+  const m = /^#?([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/.exec(s);
+  if (!m) return null;
+  const h = m[1].length <= 4 ? [...m[1]].map(c => c + c).join("") : m[1];
+  return {
+    r: parseInt(h.slice(0, 2), 16),
+    g: parseInt(h.slice(2, 4), 16),
+    b: parseInt(h.slice(4, 6), 16),
+    a: h.length === 8 ? parseInt(h.slice(6, 8), 16) / 255 : 1,
+  };
+}
+
+// WCAG relative luminance in [0, 1] for an sRGB triple ({ r, g, b } in 0..255).
+export function relativeLuminance({ r, g, b }) {
+  const lin = v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+}
+
+// Composite a (possibly translucent) hex color over an opaque background hex color,
+// multiplying the foreground's alpha by `opacity` (in [0, 1]).
+export function blendOver(fgHex, bgHex, opacity = 1) {
+  const fg = hexToRgba(fgHex);
+  if (!fg) return null;
+  const alpha = fg.a * clamp01(opacity);
+  if (alpha >= 1) return { r: fg.r, g: fg.g, b: fg.b };
+  const bg = hexToRgba(bgHex);
+  if (!bg) return { r: fg.r, g: fg.g, b: fg.b };
+  return {
+    r: fg.r * alpha + bg.r * (1 - alpha),
+    g: fg.g * alpha + bg.g * (1 - alpha),
+    b: fg.b * alpha + bg.b * (1 - alpha),
+  };
+}
+
 export function rgbToHex({ r, g, b }) {
   const p = v => Math.max(0, Math.min(255, Math.round(Number(v) || 0))).toString(16).padStart(2, "0");
   return `#${p(r)}${p(g)}${p(b)}`;
@@ -63,12 +99,11 @@ export function pushRecentColor(list, color, max = RECENT_COLORS_MAX) {
 }
 
 // Black or white, whichever reads better on `hex` (for a check mark or a label on a swatch).
-export function inkOn(hex) {
-  const rgb = hexToRgb(hex);
+// When `bg` is supplied, blends `hex`'s alpha (and `opacity`) over `bg` first.
+export function inkOn(hex, bg = null, opacity = 1) {
+  const rgb = bg ? blendOver(hex, bg, opacity) : hexToRgba(hex);
   if (!rgb) return "#000000";
-  const lin = v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
-  const L = 0.2126 * lin(rgb.r) + 0.7152 * lin(rgb.g) + 0.0722 * lin(rgb.b);
-  return L > 0.179 ? "#000000" : "#ffffff";
+  return relativeLuminance(rgb) > 0.179 ? "#000000" : "#ffffff";
 }
 
 function clamp01(v) { v = Number(v); return Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0; }

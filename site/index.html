@@ -1,0 +1,691 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Plenary: One board. Every seat in the room.</title>
+  <meta name="description" content="Open-source, self-hosted collaborative whiteboard that scales to tens of thousands on a single board. Sketch, animate, present, manage access, and let your AI agents draw too.">
+  <link rel="canonical" href="https://ryan.upubli.sh/plenary/">
+  <link rel="icon" href="./favicon.svg" type="image/svg+xml">
+  <meta name="theme-color" content="#F8F7F4">
+
+  <meta property="og:title" content="Plenary: One board. Every seat in the room.">
+  <meta property="og:description" content="Draw, animate, and present on one live canvas that scales to tens of thousands on a single board without anyone touching your diagram. Open-source, self-hosted, and running live right now.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://ryan.upubli.sh/plenary/">
+  <meta property="og:image" content="https://ryan.upubli.sh/plenary/og-image.png">
+
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Plenary: One board. Every seat in the room.">
+  <meta name="twitter:description" content="Open-source collaborative whiteboard built for the whole company. Sketch, animate, present, run Google and Microsoft SSO, and use it comfortably on your phone.">
+  <meta name="twitter:image" content="https://ryan.upubli.sh/plenary/og-image.png">
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./styles.css">
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "Plenary",
+    "description": "Open-source, self-hosted collaborative whiteboard that scales to tens of thousands on a single board.",
+    "url": "https://p5y.omni.ooo",
+    "codeRepository": "https://github.com/ryanthedev/plenary",
+    "applicationCategory": "ProductivityApplication",
+    "license": "https://www.apache.org/licenses/LICENSE-2.0"
+  }
+  </script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="shell header-inner">
+      <a class="brand" href="#top" aria-label="Plenary home">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+            <rect width="32" height="32" rx="7" fill="currentColor"/>
+            <path d="M9 23V9h8a5 5 0 0 1 0 10h-3" stroke="var(--brand-mark-ink)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </span>
+        <span class="brand-name">Plenary</span>
+        <span class="brand-tag">Apache-2.0</span>
+      </a>
+
+      <nav class="header-nav" aria-label="Primary sections">
+        <a href="#demos">Watch It Run</a>
+        <a href="#features">Features</a>
+        <a href="#admin">Admin &amp; SSO</a>
+        <a href="#mobile">Mobile</a>
+        <a href="#agents">AI Agents</a>
+        <a href="#compare">Compare</a>
+      </nav>
+
+      <div class="header-actions">
+        <button class="theme-toggle" id="themeToggle" type="button" aria-label="Switch to Obsidian dark theme" aria-pressed="false">
+          <svg class="icon-sun" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"/>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>
+          </svg>
+          <svg class="icon-moon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+          </svg>
+          <span class="theme-label" id="themeLabel">Warm</span>
+        </button>
+        <a class="btn btn-ghost btn-sm" href="https://github.com/ryanthedev/plenary" target="_blank" rel="noopener noreferrer" aria-label="Plenary on GitHub">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56 0-.28-.01-1.02-.02-2-3.2.7-3.88-1.54-3.88-1.54-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.06 11.06 0 0 1 5.79 0c2.21-1.49 3.18-1.18 3.18-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.42-2.69 5.4-5.25 5.68.41.36.78 1.06.78 2.14 0 1.55-.01 2.8-.01 3.18 0 .31.21.68.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/>
+          </svg>
+          <span>GitHub</span>
+        </a>
+        <a class="btn btn-primary btn-sm" href="https://p5y.omni.ooo" target="_blank" rel="noopener noreferrer">
+          Try It Live
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M7 17L17 7M7 7h10v10"/>
+          </svg>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <!-- HERO -->
+    <section class="hero" id="top">
+      <div class="shell hero-grid">
+        <div class="hero-copy">
+          <p class="eyebrow">Open-source whiteboard · Self-hosted · Live at p5y.omni.ooo</p>
+          <h1>One board.<br>Every seat in the room.</h1>
+          <p class="hero-lead">
+            Most whiteboards fall apart the second a real company shows up. They get sluggish on big boards, lock basic SSO behind an enterprise sales call, or force you to ship internal diagrams to someone else's cloud. So I built Plenary.
+          </p>
+          <p class="hero-sub">
+            Sketch a diagram, animate the pieces, and present it live while tens of thousands watch, drop sticky notes, and react on a single board without ever touching your diagram. Self-hosted, Apache-2.0, smooth even at 25,000 shapes, and running live right now.
+          </p>
+
+          <div class="hero-cta">
+            <a class="btn btn-primary" href="https://p5y.omni.ooo" target="_blank" rel="noopener noreferrer">
+              Try It Live
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M7 17L17 7M7 7h10v10"/>
+              </svg>
+            </a>
+            <a class="btn btn-ghost" href="https://github.com/ryanthedev/plenary" target="_blank" rel="noopener noreferrer">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56 0-.28-.01-1.02-.02-2-3.2.7-3.88-1.54-3.88-1.54-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.06 11.06 0 0 1 5.79 0c2.21-1.49 3.18-1.18 3.18-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.42-2.69 5.4-5.25 5.68.41.36.78 1.06.78 2.14 0 1.55-.01 2.8-.01 3.18 0 .31.21.68.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/>
+              </svg>
+              View on GitHub
+            </a>
+            <a class="btn btn-ghost" href="#demos">Watch It Run</a>
+          </div>
+
+          <dl class="pillar-strip" aria-label="Core capabilities">
+            <div class="pillar-item">
+              <dt>Draw, Animate &amp; Present</dt>
+              <dd>One board from quick sketch to animated live talk</dd>
+            </div>
+            <div class="pillar-item">
+              <dt>Massive Live Scale</dt>
+              <dd>Scales to tens of thousands on a single board without bogging down</dd>
+            </div>
+            <div class="pillar-item">
+              <dt>Real Company Admin</dt>
+              <dd>Google, Entra ID, and OIDC SSO, Spaces, RBAC, and Audit Logs</dd>
+            </div>
+            <div class="pillar-item">
+              <dt>Phones &amp; AI Agents</dt>
+              <dd>Native-feeling iOS touch + 22-tool MCP server and CLI</dd>
+            </div>
+          </dl>
+        </div>
+
+        <div class="hero-stage">
+          <div class="window-frame">
+            <div class="window-bar">
+              <span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+              <span class="window-title" id="heroFrameTitle">Live multi-user session</span>
+              <button class="icon-btn" type="button" data-zoom-target="#heroImg" aria-label="Inspect full size">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/>
+                </svg>
+              </button>
+            </div>
+            <div class="window-media">
+              <img id="heroImg" src="./assets/collab-live.gif" alt="Plenary live collaboration with multi-user cursors, laser pointer sweep, real-time sticky note annotation, and floating audience emotes" width="960" height="570">
+            </div>
+            <div class="window-switcher" role="tablist" aria-label="Hero preview views">
+              <button class="seg-btn is-active" type="button" role="tab" aria-selected="true"
+                data-hero-src="./assets/collab-live.gif"
+                data-hero-title="Live multi-user session"
+                data-hero-alt="Plenary live collaboration with multi-user cursors, laser pointer sweep, real-time sticky note annotation, and floating audience emotes">
+                Live Collab (GIF)
+              </button>
+              <button class="seg-btn" type="button" role="tab" aria-selected="false"
+                data-hero-src="./assets/01-canvas-light.png"
+                data-hero-title="Warm Studio (Light)"
+                data-hero-alt="Plenary desktop canvas in Warm Studio light theme showing architecture diagram, live cursors, comment pin, link cards, and sticky note">
+                Warm Studio
+              </button>
+              <button class="seg-btn" type="button" role="tab" aria-selected="false"
+                data-hero-src="./assets/02-canvas-dark.png"
+                data-hero-title="Obsidian (Dark)"
+                data-hero-alt="Plenary desktop canvas in Obsidian dark theme showing the same live architecture diagram and active peers">
+                Obsidian Dark
+              </button>
+            </div>
+          </div>
+          <p class="stage-footnote">
+            Real captures straight off a running Plenary instance. Zero mockups.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 1: LIVE CAPTURES -->
+    <section class="section section-alt" id="demos">
+      <div class="shell">
+        <div class="section-head">
+          <div>
+            <p class="eyebrow">See It In Action</p>
+            <h2>Don't take my word for it. Watch it run.</h2>
+          </div>
+          <p class="section-summary">
+            Five real recordings of the actual app doing its thing: live cursors and emotes, timeline animations, slide glides, light/dark switching, and mobile playback. Click through them.
+          </p>
+        </div>
+
+        <div class="demo-theatre">
+          <div class="demo-rail" role="tablist" aria-label="Live capture reels">
+            <button class="demo-tab is-active" type="button" role="tab" aria-selected="true" data-demo="0">
+              <span class="demo-idx">01</span>
+              <span class="demo-meta">
+                <strong>Live Collaboration</strong>
+                <span>Cursors, laser pointer, sticky notes, emotes</span>
+              </span>
+            </button>
+            <button class="demo-tab" type="button" role="tab" aria-selected="false" data-demo="1">
+              <span class="demo-idx">02</span>
+              <span class="demo-meta">
+                <strong>Timeline Animation</strong>
+                <span>7 tracks, draw-on arrows, wipes &amp; dissolves</span>
+              </span>
+            </button>
+            <button class="demo-tab" type="button" role="tab" aria-selected="false" data-demo="2">
+              <span class="demo-idx">03</span>
+              <span class="demo-meta">
+                <strong>Present Mode</strong>
+                <span>Smooth camera glides across 16:9 slides</span>
+              </span>
+            </button>
+            <button class="demo-tab" type="button" role="tab" aria-selected="false" data-demo="3">
+              <span class="demo-idx">04</span>
+              <span class="demo-meta">
+                <strong>Tour &amp; Theme Flip</strong>
+                <span>Frame zooming + instant light/dark swap</span>
+              </span>
+            </button>
+            <button class="demo-tab" type="button" role="tab" aria-selected="false" data-demo="4">
+              <span class="demo-idx">05</span>
+              <span class="demo-meta">
+                <strong>Phone Animate</strong>
+                <span>1-row scrubber built for an actual thumb</span>
+              </span>
+            </button>
+          </div>
+
+          <div class="demo-viewer">
+            <div class="window-frame">
+              <div class="window-bar">
+                <span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+                <span class="window-title" id="demoFile">Live Collaboration · Live Capture</span>
+                <div class="window-bar-right">
+                  <button class="icon-btn" id="demoPrev" type="button" aria-label="Previous capture">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>
+                  </button>
+                  <button class="icon-btn" id="demoNext" type="button" aria-label="Next capture">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18l6-6-6-6"/></svg>
+                  </button>
+                  <button class="icon-btn" type="button" data-zoom-target="#demoImg" aria-label="Inspect full size">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>
+                  </button>
+                </div>
+              </div>
+              <div class="window-media demo-media-box" id="demoMediaBox">
+                <img id="demoImg" src="./assets/collab-live.gif" alt="Real-time collaboration in Plenary with live cursors, glowing laser pointer, sticky note annotation, and floating emotes" loading="lazy">
+              </div>
+              <div class="demo-caption">
+                <h3 id="demoTitle">Real-Time Collaboration</h3>
+                <p id="demoDesc">Bo, Cy, and Ed are all on the same board here. You've got labeled cursors, a laser pointer sweep, audience emotes floating up, and Cy dropping a sticky note onto the separate notes layer so the presenter's diagram never moves.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 2: FEATURES -->
+    <section class="section" id="features">
+      <div class="shell">
+        <div class="section-head">
+          <div>
+            <p class="eyebrow">Features</p>
+            <h2>Everything you need on one board, without jumping between five apps</h2>
+          </div>
+          <p class="section-summary">
+            Every team does the same broken dance: sketch a diagram in one tool, paste dead screenshots into slides, lose every question in Slack, and give up the second someone opens it on a phone. Plenary puts all of it in one spot.
+          </p>
+        </div>
+
+        <!-- Spread 1: Drawing & Interop -->
+        <article class="spread">
+          <div class="spread-copy">
+            <p class="spread-tag">Diagramming &amp; Interop</p>
+            <h3>Draw like Excalidraw, without hitting a wall</h3>
+            <p>
+              You get 12 core tools, elbow arrows that actually snap to shape ports, swimlanes, tables, and built-in Kubernetes and cloud icon packs. Drop in a Mermaid flowchart and it turns into real editable shapes. Paste a link from GitHub, Linear, Jira, or Azure DevOps and it renders as a live rich card instead of an ugly URL.
+            </p>
+            <p>
+              Need outside context right on the canvas? Embed YouTube, Figma, Google Docs, Notion, PDFs, or streaming video right next to your diagram. And you aren't locked in either: import existing <code>.excalidraw</code> and <code>.drawio</code> files, drag in <code>.excalidrawlib</code> icon libraries, and export crisp SVG, PNG, or multi-page PDF whenever you need a handout.
+            </p>
+          </div>
+          <div class="spread-visual">
+            <div class="window-frame">
+              <div class="window-bar">
+                <span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+                <span class="window-title" id="drawFrameTitle">Canvas · Warm Studio Light</span>
+                <button class="icon-btn" type="button" data-zoom-target="#drawImg" aria-label="Inspect full size">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>
+                </button>
+              </div>
+              <div class="window-media">
+                <img id="drawImg" src="./assets/01-canvas-light.png" alt="Plenary Warm Studio light canvas with architecture diagram, port-snapped arrows, GitHub and Linear link cards, sticky note, and comment pin" loading="lazy">
+              </div>
+              <div class="window-switcher" role="tablist" aria-label="Canvas themes">
+                <button class="seg-btn is-active" type="button" role="tab" aria-selected="true"
+                  data-swap-img="#drawImg" data-swap-title="#drawFrameTitle"
+                  data-src="./assets/01-canvas-light.png"
+                  data-title="Canvas · Warm Studio Light"
+                  data-alt="Plenary Warm Studio light canvas with architecture diagram, port-snapped arrows, GitHub and Linear link cards, sticky note, and comment pin">
+                  Warm Studio (Light)
+                </button>
+                <button class="seg-btn" type="button" role="tab" aria-selected="false"
+                  data-swap-img="#drawImg" data-swap-title="#drawFrameTitle"
+                  data-src="./assets/02-canvas-dark.png"
+                  data-title="Canvas · Obsidian Studio Dark"
+                  data-alt="Plenary Obsidian Studio dark canvas with live cursors, link cards, and sticky notes">
+                  Obsidian (Dark)
+                </button>
+              </div>
+            </div>
+          </div>
+        </article>
+
+        <!-- Spread 2: Animate, Present & Audience Safety -->
+        <article class="spread spread-reverse">
+          <div class="spread-copy">
+            <p class="spread-tag">Animate · Present · Live Scale</p>
+            <h3>Turn a static diagram into a live, animated talk</h3>
+            <p>
+              Flip from <strong>Draw</strong> to <strong>Animate</strong> and your shapes get a real multi-track timeline. You've got 25 presets (pop, fade, progressive path draw, wipes, dissolves), 7 easings, and cue pause markers so you can walk an architecture flow step by step instead of dumping 40 boxes on screen at once.
+            </p>
+            <p>
+              When it's showtime, switch to <strong>Present</strong> and the editing UI disappears. Step smoothly across 16:9 frames, jump to Saved Views (<code>⌘J</code>), point with a glowing laser, flip on your local Solo Layer, link people straight to a specific frame or shape, and toggle <strong>Lock Audience</strong> so nobody bumps your diagram mid-talk.
+            </p>
+            <p class="spread-highlight">
+              <strong>Scales to tens of thousands on a single board.</strong> Sticky notes, highlights, and comment threads live on separate layers from the presenter's diagram. Huge rooms can watch, react, and drop notes live, and when you export to SVG, PNG, or PDF, your diagram comes out spotless.
+            </p>
+          </div>
+          <div class="spread-visual">
+            <div class="window-frame">
+              <div class="window-bar">
+                <span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+                <span class="window-title" id="modeFrameTitle">Animate Mode · 7-track timeline</span>
+                <button class="icon-btn" type="button" data-zoom-target="#modeImg" aria-label="Inspect full size">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>
+                </button>
+              </div>
+              <div class="window-media">
+                <img id="modeImg" src="./assets/03-animate-timeline.png" alt="Plenary Animate mode showing the expanded 7-track multi-swimlane timeline with clip presets, easings, and live playhead" loading="lazy">
+              </div>
+              <div class="window-switcher" role="tablist" aria-label="Canvas mode screenshots">
+                <button class="seg-btn is-active" type="button" role="tab" aria-selected="true"
+                  data-swap-img="#modeImg" data-swap-title="#modeFrameTitle"
+                  data-src="./assets/03-animate-timeline.png"
+                  data-title="Animate Mode · 7-track timeline"
+                  data-alt="Plenary Animate mode showing the expanded 7-track multi-swimlane timeline with clip presets, easings, and live playhead">
+                  Animate Mode
+                </button>
+                <button class="seg-btn" type="button" role="tab" aria-selected="false"
+                  data-swap-img="#modeImg" data-swap-title="#modeFrameTitle"
+                  data-src="./assets/04-present-mode.png"
+                  data-title="Present Mode · Clean slide view"
+                  data-alt="Plenary Present mode focused cleanly on Slide 1 with Prev, Next Cue, Views, Laser, and Lock Audience controls">
+                  Present Mode
+                </button>
+              </div>
+            </div>
+          </div>
+        </article>
+
+        <!-- Spread 3: Enterprise Admin & SSO -->
+        <article class="spread" id="admin">
+          <div class="spread-copy">
+            <p class="spread-tag">Admin, Spaces &amp; SSO</p>
+            <h3>Company admin you can actually figure out</h3>
+            <p>
+              Self-hosted tools usually break down the minute fifty people sign in. Suddenly nobody knows who owns a space, and making a teammate an admin means SSHing into a server. I hated hitting that myself, so I rebuilt Workspace Admin from scratch.
+            </p>
+            <p>
+              Your org splits into <strong>Areas</strong>, <strong>Spaces</strong>, and <strong>Boards</strong> with five roles (<code>Owner</code>, <code>Editor</code>, <code>Annotator</code>, <code>Commenter</code>, <code>Viewer</code>), personal spaces, 30-day Trash, and 50-snapshot Version History. You can run Google Workspace, Microsoft Entra ID, and Generic OIDC side by side with automatic domain sign-up, plus passcode-protected share links with expiry dates and no-download locks.
+            </p>
+            <p>
+              Inside Workspace Admin you get a searchable People directory, inline Make/Remove Workspace Admin buttons, email pre-provisioning before someone's first login, and a slide-out Member Details drawer showing every team and space they touch. Areas &amp; Spaces flags single-owner risks on one screen, and when someone leaves the company, guided offboarding hands off their boards cleanly alongside filterable audit logs, tenant export, and GDPR erasure.
+            </p>
+          </div>
+          <div class="spread-visual">
+            <div class="window-frame">
+              <div class="window-bar">
+                <span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+                <span class="window-title" id="adminFrameTitle">Workspace Admin · People &amp; Governance</span>
+                <button class="icon-btn" type="button" data-zoom-target="#adminImg" aria-label="Inspect full size">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>
+                </button>
+              </div>
+              <div class="window-media">
+                <img id="adminImg" src="./assets/06-workspace-admin.png" alt="Plenary Enterprise Workspace Admin shell showing the People directory, Workspace Admin controls, Teams, Areas and Spaces, Roles, Offboarding, and Audit navigation" loading="lazy">
+              </div>
+              <div class="window-switcher" role="tablist" aria-label="Workspace Admin and Boards Home screenshots">
+                <button class="seg-btn is-active" type="button" role="tab" aria-selected="true"
+                  data-swap-img="#adminImg" data-swap-title="#adminFrameTitle"
+                  data-src="./assets/06-workspace-admin.png"
+                  data-title="Workspace Admin · People &amp; Governance"
+                  data-alt="Plenary Enterprise Workspace Admin shell showing the People directory, Workspace Admin controls, Teams, Areas and Spaces, Roles, Offboarding, and Audit navigation">
+                  Workspace Admin
+                </button>
+                <button class="seg-btn" type="button" role="tab" aria-selected="false"
+                  data-swap-img="#adminImg" data-swap-title="#adminFrameTitle"
+                  data-src="./assets/05-boards-home-light.png"
+                  data-title="Boards Home · Light"
+                  data-alt="Plenary Boards Home dashboard in Warm Studio light theme with Spaces and Areas sidebar, templates, and recent boards">
+                  Home (Light)
+                </button>
+                <button class="seg-btn" type="button" role="tab" aria-selected="false"
+                  data-swap-img="#adminImg" data-swap-title="#adminFrameTitle"
+                  data-src="./assets/05b-boards-home-dark.png"
+                  data-title="Boards Home · Dark"
+                  data-alt="Plenary Boards Home dashboard in Obsidian dark theme">
+                  Home (Dark)
+                </button>
+              </div>
+            </div>
+          </div>
+        </article>
+
+        <!-- Spread 4: Mobile -->
+        <article class="spread spread-reverse" id="mobile">
+          <div class="spread-copy">
+            <p class="spread-tag">Mobile &amp; iPad</p>
+            <h3>Works on a phone without making you hate yourself</h3>
+            <p>
+              Opening most whiteboards on an iPhone is a cluster. Accidental marquee boxes, clipped toolbars, blue iOS text-selection overlays, tiny buttons you can't hit. I spent a whole night testing Plenary on my actual phone and cutting chrome until it felt right.
+            </p>
+            <p>
+              So on a phone, it opens straight in Hand mode. One-finger drag pans right away instead of drawing random rectangles, and Hand stays pinned in slot one on the dock so you're always one tap back. When your connection is healthy, the status pill and avatar clutter stay out of your face. Flip your phone sideways and the bars move to a slim left nav rail and a right-thumb tool rail, notch and all.
+            </p>
+            <p>
+              Animate mode got the same diet. People on a phone want to watch animations and drop notes, not mess with keyframes, so the collapsed bar is just four controls in a 52 px strip with a full Tracks drawer one tap away. Plus 2-finger Undo, 3-finger Redo, smooth pinch zoom, Apple Pencil pressure with palm rejection, and 44 px tap targets everywhere.
+            </p>
+          </div>
+          <div class="spread-visual mobile-pair">
+            <figure class="device-frame device-portrait">
+              <div class="device-bar">
+                <span>Portrait · 390×844</span>
+                <button class="icon-btn" type="button" data-zoom-target="#mobPortraitImg" aria-label="Inspect portrait screenshot">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>
+                </button>
+              </div>
+              <img id="mobPortraitImg" src="./assets/07-mobile-portrait.png" alt="Plenary mobile portrait viewport at 390 by 844 pixels with Hand-first bottom dock and compact top bar" loading="lazy">
+            </figure>
+
+            <figure class="device-frame device-landscape">
+              <div class="device-bar">
+                <span>Landscape · 844×390 · Side-rails</span>
+                <button class="icon-btn" type="button" data-zoom-target="#mobLandscapeImg" aria-label="Inspect landscape screenshot">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>
+                </button>
+              </div>
+              <img id="mobLandscapeImg" src="./assets/08-mobile-landscape.png" alt="Plenary mobile landscape viewport at 844 by 390 pixels with left navigation rail, right thumb tool rail, and compact Animate scrubber" loading="lazy">
+            </figure>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <!-- SECTION 3: AI AGENTS & CLI -->
+    <section class="section section-alt" id="agents">
+      <div class="shell">
+        <div class="agent-split">
+          <div class="agent-copy">
+            <p class="eyebrow">AI &amp; Automation</p>
+            <h2>Let your AI agents draw on the board too</h2>
+            <p>
+              I spend half my day working with coding agents, so Plenary ships with a 22-command CLI and a 22-tool MCP server out of the box. Point Claude, Codex, or a CI job at your workspace and it can spin up a board, drop in a Mermaid diagram from your repo, wire up GitHub or Jira link cards, choreograph entrance animations, save a version snapshot, and hand back a passcode-protected share link in seconds.
+            </p>
+            <p>
+              And nobody wants to dig bearer tokens out of browser DevTools. Run <code>plenary login</code> once, click your normal Google or Microsoft SSO login, and both the CLI and MCP server stay signed in automatically.
+            </p>
+          </div>
+
+          <div class="cli-box">
+            <div class="cli-bar">
+              <span class="mono-pill">CLI + MCP · One-click SSO</span>
+              <button class="copy-btn" id="copyCliBtn" type="button">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                <span id="copyCliLabel">Copy</span>
+              </button>
+            </div>
+            <pre class="cli-code" id="cliSnippet"><code><span class="c-dim"># 1. Sign in once through your browser</span>
+plenary login --url https://p5y.omni.ooo
+
+<span class="c-dim"># 2. Create a board, import Mermaid, animate it, share it</span>
+plenary create-board --title "Q4 Edge Failover"
+plenary add-mermaid --board b-edge --file ./topology.mmd
+plenary set-animation --board b-edge --id gateway --preset pop --start 200
+plenary create-share-link --board b-edge --role viewer --passcode "allhands"
+
+<span class="c-dim"># 3. Or hand all 22 tools directly to your agent via MCP</span>
+bun scripts/plenary-mcp.js</code></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 4: HONEST COMPARE -->
+    <section class="section" id="compare">
+      <div class="shell">
+        <div class="section-head">
+          <div>
+            <p class="eyebrow">Honest Compare</p>
+            <h2>Where it wins, and where it doesn't yet</h2>
+          </div>
+          <p class="section-summary">
+            I'm not going to pretend a two-week project beats Miro's plugin marketplace. Plenary sits in a lane nobody else really owns: Excalidraw's feel and speed, self-hosted enterprise SSO and admin, and scaling to tens of thousands on a single board.
+          </p>
+        </div>
+
+        <div class="table-wrap">
+          <table class="data-table compare-table">
+            <thead>
+              <tr>
+                <th>What Matters</th>
+                <th class="col-plenary">Plenary</th>
+                <th>Miro</th>
+                <th>FigJam</th>
+                <th>Excalidraw / +</th>
+                <th>tldraw</th>
+                <th>Eraser</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Live room scale</strong></td>
+                <td class="col-plenary"><strong>Built for it.</strong> Scales to tens of thousands on a single board without bogging down the presenters.</td>
+                <td>~100 to 300 active before lag</td>
+                <td>~500 max</td>
+                <td>Small rooms</td>
+                <td>Small to medium rooms</td>
+                <td>Small rooms</td>
+              </tr>
+              <tr>
+                <td><strong>Huge boards</strong></td>
+                <td class="col-plenary"><strong>Buttery smooth.</strong> Stays at 120 fps even with 25,000 shapes on screen.</td>
+                <td>Gets sluggish on huge boards</td>
+                <td>Smooth up to ~5k to 10k</td>
+                <td>Slows past a few thousand</td>
+                <td>Very fast</td>
+                <td>Good for diagrams</td>
+              </tr>
+              <tr>
+                <td><strong>Self-hosting &amp; privacy</strong></td>
+                <td class="col-plenary"><strong>100% yours.</strong> Apache-2.0, zero third-party CDNs, runs on one box or scales to a cluster.</td>
+                <td>Cloud only</td>
+                <td>Cloud only</td>
+                <td>OSS canvas, SaaS for +</td>
+                <td>SDK (BYO backend)</td>
+                <td>Cloud / VPC</td>
+              </tr>
+              <tr>
+                <td><strong>SSO &amp; org admin</strong></td>
+                <td class="col-plenary"><strong>Included.</strong> Google + Entra + OIDC side by side, Spaces, 5-tier roles, offboarding, audit logs.</td>
+                <td>Enterprise tier only</td>
+                <td>Figma org tier</td>
+                <td>Basic workspaces</td>
+                <td>BYO</td>
+                <td>Enterprise SSO</td>
+              </tr>
+              <tr>
+                <td><strong>Audience safety</strong></td>
+                <td class="col-plenary"><strong>Isolated layers.</strong> Audience stickies and comments never wreck your diagram or show up in exports.</td>
+                <td>Single shared canvas</td>
+                <td>Single shared canvas</td>
+                <td>Single shared canvas</td>
+                <td>Single shared canvas</td>
+                <td>Single shared canvas</td>
+              </tr>
+              <tr>
+                <td><strong>Animation &amp; presenting</strong></td>
+                <td class="col-plenary"><strong>Built in.</strong> 7-track timeline (25 presets, cues), Present mode, Saved Views, laser, Lock Audience.</td>
+                <td>Frames + basic deck</td>
+                <td>Spotlight + sections</td>
+                <td>Frames only</td>
+                <td>None native</td>
+                <td>Basic presentation</td>
+              </tr>
+              <tr>
+                <td><strong>AI / Agent control</strong></td>
+                <td class="col-plenary"><strong>Native MCP + CLI.</strong> 22 tools with 1-click browser SSO so your agents can build boards headlessly.</td>
+                <td>Miro AI (in-canvas)</td>
+                <td>FigJam AI (in-canvas)</td>
+                <td>Text-to-diagram</td>
+                <td>SDK / Make Real</td>
+                <td>DiagramGPT</td>
+              </tr>
+              <tr>
+                <td><strong>Mobile experience</strong></td>
+                <td class="col-plenary"><strong>Real mobile web.</strong> Hand-first pan, landscape side-rails, Apple Pencil, 1-row Animate bar.</td>
+                <td>Native iOS / Android</td>
+                <td>iPad app</td>
+                <td>Mobile web</td>
+                <td>Mobile web</td>
+                <td>Desktop-first</td>
+              </tr>
+              <tr>
+                <td><strong>Facilitation &amp; plugins</strong></td>
+                <td class="col-plenary"><strong>Still catching up.</strong> Live polls and Q&amp;A are underway, but voting, timers, and plugins lag behind Miro.</td>
+                <td><strong>#1</strong> (massive marketplace)</td>
+                <td><strong>Strong</strong> (stamps, timer, widgets)</td>
+                <td>Minimal</td>
+                <td>SDK extensible</td>
+                <td>Minimal</td>
+              </tr>
+              <tr>
+                <td><strong>Diagram-as-code</strong></td>
+                <td class="col-plenary"><strong>Growing.</strong> Mermaid flowcharts work today; Sequence, ER, Class, State, D2, and PlantUML are next up in the UI.</td>
+                <td>Broad templates</td>
+                <td>Basic</td>
+                <td>Mermaid + .excalidraw</td>
+                <td>Basic</td>
+                <td><strong>#1</strong> (ERD, Seq, C4 sync)</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="honest-split">
+          <div class="honest-col">
+            <h3>What's coming next</h3>
+            <p>
+              A bunch of features are already halfway out the door and queued to land in the UI next: a public REST API with webhooks, Slack link unfurls, Microsoft Entra group-to-team sync, offline editing queue, session replay scrubbing, right-to-left localization, and full diagram-as-code for Sequence, ER, Class, State, D2, and PlantUML diagrams.
+            </p>
+          </div>
+          <div class="honest-col">
+            <h3>Still picking the tagline (tell me your favorite)</h3>
+            <div class="tagline-pills" role="group" aria-label="Tagline candidates">
+              <button class="tagline-chip is-active" type="button" data-tagline="One board. Every seat in the room.">Room Scale</button>
+              <button class="tagline-chip" type="button" data-tagline="Draw for ten. Present to a hundred thousand.">Broadcast Contrast</button>
+              <button class="tagline-chip" type="button" data-tagline="Excalidraw's feel. Enterprise governance. Broadcast scale.">Three-Beat Pitch</button>
+              <button class="tagline-chip" type="button" data-tagline="Own your whiteboard. SSO, RBAC, and tens of thousands on one board without the per-seat SaaS tax.">Enterprise / CISO</button>
+            </div>
+            <blockquote class="tagline-preview" id="taglinePreview">
+              "One board. Every seat in the room."
+            </blockquote>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="shell footer-inner">
+      <div class="footer-left">
+        <p class="footer-statement">
+          Fourteen days in, this isn't a prototype or a slide deck. Go poke at the live instance, break something if you can, and let me know what you think.
+        </p>
+        <p class="footer-meta">
+          Plenary · Open-Source (Apache-2.0) · <a href="https://github.com/ryanthedev/plenary" target="_blank" rel="noopener noreferrer">github.com/ryanthedev/plenary</a> · Live at <a href="https://p5y.omni.ooo" target="_blank" rel="noopener noreferrer">p5y.omni.ooo</a>
+        </p>
+      </div>
+      <div class="footer-right">
+        <a class="btn btn-ghost" href="https://github.com/ryanthedev/plenary" target="_blank" rel="noopener noreferrer">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56 0-.28-.01-1.02-.02-2-3.2.7-3.88-1.54-3.88-1.54-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.06 11.06 0 0 1 5.79 0c2.21-1.49 3.18-1.18 3.18-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.42-2.69 5.4-5.25 5.68.41.36.78 1.06.78 2.14 0 1.55-.01 2.8-.01 3.18 0 .31.21.68.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/>
+          </svg>
+          GitHub
+        </a>
+        <a class="btn btn-primary" href="https://p5y.omni.ooo" target="_blank" rel="noopener noreferrer">
+          Try Plenary Live
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M7 17L17 7M7 7h10v10"/>
+          </svg>
+        </a>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Full-size screenshot viewer (only opens on explicit zoom click) -->
+  <dialog class="lightbox" id="lightbox" aria-label="Full-size screenshot preview">
+    <div class="lightbox-bar">
+      <span class="lightbox-caption" id="lightboxCaption"></span>
+      <button class="icon-btn" id="lightboxClose" type="button" aria-label="Close preview">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <div class="lightbox-body">
+      <img id="lightboxImg" src="" alt="">
+    </div>
+  </dialog>
+
+  <script src="./app.js" defer></script>
+</body>
+</html>

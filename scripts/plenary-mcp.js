@@ -141,7 +141,7 @@ export const TOOLS = [
   },
   {
     name: "add_elements",
-    description: "Add one or more canvas elements (rectangle, ellipse, diamond, text, arrow, line, frame, freedraw) to a board via Protocol v1.1 WebSocket. Supports layer, anim, startBinding/endBinding, and crop; automatically chunks large batches into ≤512 KB ops.",
+    description: "Add one or more canvas elements (rectangle, ellipse, diamond, text, arrow, line, frame, freedraw) to a board via Protocol v1.1 WebSocket. Supports layer, anim, startBinding/endBinding, containerId (for bound text labels), and crop; automatically chunks large batches into ≤512 KB ops.",
     inputSchema: {
       type: "object",
       properties: {
@@ -160,6 +160,7 @@ export const TOOLS = [
               width: { type: "number" },
               height: { type: "number" },
               text: { type: "string" },
+              containerId: { type: ["string", "null"], description: "For text elements, ID of the host container (rectangle, ellipse, diamond, arrow, or line) in this batch or already on the board; boundElements is reconciled automatically." },
               name: { type: ["string", "null"] },
               strokeColor: { type: "string" },
               backgroundColor: { type: "string" },

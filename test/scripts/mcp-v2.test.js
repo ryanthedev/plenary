@@ -20,10 +20,13 @@ import { authPort } from "../../server/ports/auth.js";
 import { tenancy as makeTenancy } from "../../server/core/auth/tenancy.js";
 import { httpRoutes } from "../../server/adapters/driving/auth-http.js";
 import { utf8Bytes } from "../../packages/protocol/envelope.js";
+import { Doc } from "../../packages/core/doc.js";
+import { emptyScene, makeElement } from "../../packages/core/model.js";
 
 import {
   createPlenaryClient,
   normalizeElement,
+  reconcileAddedContainers,
   chunkElementsForOps,
   validateAnim,
   validateBinding,
@@ -97,6 +100,155 @@ describe("plenary-client v2 validators & normalizeElement", () => {
     expect(validateAnim(null, { allowNull: true })).toBeNull();
     expect(validateBinding(null)).toBeNull();
     expect(validateCrop(null)).toBeNull();
+  });
+
+  test("issue #123: normalizeElement allows containerId on text, rejects invalid containerId, and strips boundElements", () => {
+    const label = normalizeElement({
+      id: "lbl-1",
+      type: "text",
+      text: "Hello",
+      containerId: "rect-1",
+      boundElements: [{ id: "evil", type: "text" }],
+    });
+    expect(label.containerId).toBe("rect-1");
+    expect(label.textAlign).toBe("center");
+    expect(label.verticalAlign).toBe("middle");
+    expect(label.boundElements).toBeNull();
+
+    const customAlign = normalizeElement({
+      id: "lbl-2",
+      type: "text",
+      text: "Left",
+      containerId: "rect-1",
+      textAlign: "left",
+      verticalAlign: "top",
+    });
+    expect(customAlign.textAlign).toBe("left");
+    expect(customAlign.verticalAlign).toBe("top");
+
+    const unbound = normalizeElement({
+      id: "txt-1",
+      type: "text",
+      text: "Free",
+      containerId: null,
+    });
+    expect(unbound.containerId).toBeNull();
+    expect(unbound.textAlign).toBe("left");
+    expect(unbound.verticalAlign).toBe("top");
+
+    for (const bad of ["", "a".repeat(65), 123, {}]) {
+      expect(() => normalizeElement({ type: "text", text: "x", containerId: bad })).toThrow(PlenaryError);
+      try {
+        normalizeElement({ type: "text", text: "x", containerId: bad });
+      } catch (e) {
+        expect(e.code).toBe("bad-request");
+      }
+    }
+  });
+});
+
+describe("issue #123: reconcileAddedContainers (batch & existing doc containers)", () => {
+  test("reconciles boundElements for shape and arrow containers in the same batch", () => {
+    const doc = new Doc(emptyScene());
+    const built = [
+      normalizeElement({ id: "r1", type: "rectangle", x: 0, y: 0, width: 140, height: 60 }),
+      normalizeElement({ id: "t1", type: "text", text: "Node", containerId: "r1" }),
+      normalizeElement({ id: "a1", type: "arrow", points: [[0, 0], [100, 0]] }),
+      normalizeElement({ id: "t2", type: "text", text: "Edge", containerId: "a1" }),
+    ];
+    const toCommit = reconcileAddedContainers(built, doc);
+    expect(toCommit).toHaveLength(4);
+    expect(toCommit.find(e => e.id === "r1").boundElements).toEqual([{ id: "t1", type: "text" }]);
+    expect(toCommit.find(e => e.id === "a1").boundElements).toEqual([{ id: "t2", type: "text" }]);
+    expect(toCommit.find(e => e.id === "r1").version).toBe(1);
+  });
+
+  test("reconciles boundElements on an existing live container on doc (touched clone, preserves existing refs, deduped)", () => {
+    const existingRect = makeElement("rectangle", {
+      id: "host-1",
+      x: 10,
+      y: 20,
+      width: 160,
+      height: 80,
+      version: 3,
+      boundElements: [{ id: "arr-1", type: "arrow" }, { id: "lbl-existing", type: "text" }],
+    });
+    const doc = new Doc({ ...emptyScene(), elements: [existingRect] });
+    const built = [
+      normalizeElement({ id: "lbl-new", type: "text", text: "Attached", containerId: "host-1" }),
+    ];
+
+    const toCommit = reconcileAddedContainers(built, doc);
+    expect(toCommit).toHaveLength(2);
+    const updatedHost = toCommit.find(e => e.id === "host-1");
+    expect(updatedHost).toBeDefined();
+    expect(updatedHost.version).toBe(4);
+    expect(updatedHost.boundElements).toEqual([
+      { id: "arr-1", type: "arrow" },
+      { id: "lbl-existing", type: "text" },
+      { id: "lbl-new", type: "text" },
+    ]);
+    // Original doc element was not mutated in place
+    expect(doc.get("host-1").version).toBe(3);
+    expect(doc.get("host-1").boundElements).toHaveLength(2);
+
+    // Deduplication: if a ref with the same id/type already exists, do not duplicate it
+    const dedupBatch = [
+      normalizeElement({ id: "lbl-existing", type: "text", text: "Dup", containerId: "host-1" }),
+    ];
+    const dedupCommit = reconcileAddedContainers(dedupBatch, doc);
+    expect(dedupCommit.find(e => e.id === "host-1").boundElements).toEqual([
+      { id: "arr-1", type: "arrow" },
+      { id: "lbl-existing", type: "text" },
+    ]);
+  });
+
+  test("rejects missing, deleted, or unsupported containerId with bad-request naming containerId and leaves batch unmutated", () => {
+    const deletedRect = makeElement("rectangle", { id: "del-1", isDeleted: true });
+    const frameEl = makeElement("frame", { id: "frm-1", name: "Group" });
+    const imgEl = makeElement("image", { id: "img-1" });
+    const textEl = makeElement("text", { id: "txt-host", text: "Hello" });
+    const doc = new Doc({ ...emptyScene(), elements: [deletedRect, frameEl, imgEl, textEl] });
+
+    const cases = [
+      { containerId: "no-such-host", desc: "missing" },
+      { containerId: "del-1", desc: "deleted" },
+      { containerId: "frm-1", desc: "frame" },
+      { containerId: "img-1", desc: "image" },
+      { containerId: "txt-host", desc: "text" },
+    ];
+    for (const { containerId } of cases) {
+      const batch = [
+        normalizeElement({ id: "ok-r", type: "rectangle" }),
+        normalizeElement({ id: "ok-t", type: "text", text: "Valid", containerId: "ok-r" }),
+        normalizeElement({ id: "bad-t", type: "text", text: "Bad", containerId }),
+      ];
+      expect(() => reconcileAddedContainers(batch, doc)).toThrow(PlenaryError);
+      try {
+        reconcileAddedContainers(batch, doc);
+      } catch (e) {
+        expect(e.code).toBe("bad-request");
+        expect(e.message).toContain(containerId);
+      }
+      // Atomic validation: valid container in same batch was not mutated before throwing
+      expect(batch[0].boundElements).toBeNull();
+    }
+
+    // Self-reference and freedraw in batch are also rejected
+    for (const badBatch of [
+      [normalizeElement({ id: "self-t", type: "text", text: "Self", containerId: "self-t" })],
+      [
+        normalizeElement({ id: "fd-1", type: "freedraw", points: [[0, 0], [10, 10]] }),
+        normalizeElement({ id: "fd-t", type: "text", text: "Nope", containerId: "fd-1" }),
+      ],
+    ]) {
+      expect(() => reconcileAddedContainers(badBatch, doc)).toThrow(PlenaryError);
+      try {
+        reconcileAddedContainers(badBatch, doc);
+      } catch (e) {
+        expect(e.code).toBe("bad-request");
+      }
+    }
   });
 });
 
@@ -194,6 +346,8 @@ describe("MCP v2 handler", () => {
   test("exposes all 16 v0.2 tools (22 total in v0.3.0) and preserves structured version-conflict details", async () => {
     expect(SERVER_INFO.version).toBe("0.3.0");
     expect(TOOLS.length).toBe(22);
+    const addElementsTool = TOOLS.find(t => t.name === "add_elements");
+    expect(addElementsTool?.inputSchema?.properties?.elements?.items?.properties?.containerId).toBeDefined();
 
     const handle = createMcpHandler({
       clientFactory: () => ({
@@ -613,5 +767,49 @@ describe("live E2E: MCP v2 & CLI v2 against real Plenary server", () => {
     } finally {
       viewsServer.stop(true);
     }
+  });
+
+  test("issue #123: addElements preserves containerId and reconciles boundElements for batch and existing containers", async () => {
+    const client = createPlenaryClient({ url: server.url.toString(), token: ADMIN_TOKEN });
+
+    // 1. Add shape + bound label together in one batch
+    const batchRes = await client.addElements({
+      board: boardId,
+      elements: [
+        { id: "c123-rect", type: "rectangle", x: 100, y: 100, width: 160, height: 70 },
+        { id: "c123-lbl", type: "text", text: "Batch Label", containerId: "c123-rect" },
+      ],
+    });
+    expect(batchRes.ids).toEqual(["c123-rect", "c123-lbl"]);
+
+    let snap = await client.readBoard({ board: boardId });
+    const rect1 = snap.elements.find(e => e.id === "c123-rect");
+    const lbl1 = snap.elements.find(e => e.id === "c123-lbl");
+    expect(lbl1?.containerId).toBe("c123-rect");
+    expect(rect1?.boundElements).toEqual([{ id: "c123-lbl", type: "text" }]);
+
+    // 2. Add a second container alone, then attach a bound text label in a later call
+    await client.addElements({
+      board: boardId,
+      elements: [{ id: "c123-ell", type: "ellipse", x: 320, y: 100, width: 120, height: 80 }],
+    });
+    const attachRes = await client.addElements({
+      board: boardId,
+      elements: [{ id: "c123-lbl2", type: "text", text: "Later Label", containerId: "c123-ell" }],
+    });
+    expect(attachRes.ids).toEqual(["c123-lbl2"]);
+
+    snap = await client.readBoard({ board: boardId });
+    const ell = snap.elements.find(e => e.id === "c123-ell");
+    const lbl2 = snap.elements.find(e => e.id === "c123-lbl2");
+    expect(lbl2?.containerId).toBe("c123-ell");
+    expect(ell?.boundElements).toEqual([{ id: "c123-lbl2", type: "text" }]);
+    expect(ell?.version).toBeGreaterThan(1);
+
+    // 3. Reject dangling containerId with bad-request
+    await expect(client.addElements({
+      board: boardId,
+      elements: [{ id: "c123-bad", type: "text", text: "Orphan", containerId: "c123-missing" }],
+    })).rejects.toMatchObject({ code: "bad-request" });
   });
 });

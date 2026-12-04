@@ -11,6 +11,7 @@ import { jsonCodec } from "../packages/protocol/codec.js";
 import { ELEMENT_STREAMS, MAX_ID_CHARS, MAX_OP_BYTES, utf8Bytes } from "../packages/protocol/envelope.js";
 import { moderationOf, moderationProblem } from "../packages/protocol/moderation.js";
 import { BASE_LAYER, clone, isLabel, isShape, layerOf, layersOf, makeElement, newId, touch } from "../packages/core/model.js";
+import { TEXT_CONTAINERS } from "../packages/core/excalidraw.js";
 import { mermaidToElements } from "../packages/core/mermaid.js";
 import { getEasing, getPreset } from "../packages/core/anim.js";
 import { buildLinkCard, parseLinkCardUrl } from "../packages/core/link-card.js";
@@ -398,6 +399,13 @@ export function normalizeElement(raw) {
     if (raw.textAlign !== undefined) fields.textAlign = assertString(raw.textAlign, "textAlign");
     if (raw.verticalAlign !== undefined) fields.verticalAlign = assertString(raw.verticalAlign, "verticalAlign");
     if (raw.autoResize !== undefined) fields.autoResize = assertBoolean(raw.autoResize, "autoResize");
+    if (raw.containerId !== undefined) {
+      fields.containerId = raw.containerId === null ? null : assertId(raw.containerId, "containerId");
+      if (fields.containerId !== null) {
+        if (fields.textAlign === undefined) fields.textAlign = "center";
+        if (fields.verticalAlign === undefined) fields.verticalAlign = "middle";
+      }
+    }
   }
 
   if (type === "frame" && raw.name !== undefined) {
@@ -430,6 +438,60 @@ export function normalizeElement(raw) {
   }
 
   return makeElement(type, fields);
+}
+
+/**
+ * Validate `containerId` on newly added text elements and reconcile `boundElements` on their target containers.
+ * Targets may reside either in the same `built` batch or already live on `doc`.
+ * Returns the full list of elements to commit (the `built` elements plus any touched existing containers from `doc`).
+ * @param {any[]} built
+ * @param {{ get: (id: string) => any } | null | undefined} doc
+ * @returns {any[]}
+ */
+export function reconcileAddedContainers(built, doc) {
+  /** @type {Map<string, any>} */
+  const batchById = new Map(built.map(el => [el.id, el]));
+
+  // Pass 1: validate all text containerId references before mutating any element.
+  for (const el of built) {
+    if (el.type !== "text" || !el.containerId) continue;
+    const containerId = el.containerId;
+    const host = batchById.get(containerId) ?? doc?.get(containerId) ?? null;
+    if (!host) {
+      throw new PlenaryError(
+        `containerId "${containerId}" on text element "${el.id}" references a missing or deleted element`,
+        { code: "bad-request", details: { id: el.id, containerId } },
+      );
+    }
+    if (host.id === el.id || !TEXT_CONTAINERS.has(host.type)) {
+      throw new PlenaryError(
+        `containerId "${containerId}" on text element "${el.id}" cannot host bound text (unsupported type: ${host.type})`,
+        { code: "bad-request", details: { id: el.id, containerId, containerType: host.type } },
+      );
+    }
+  }
+
+  // Pass 2: reconcile boundElements on both in-batch containers and existing doc containers.
+  /** @type {Map<string, any>} */
+  const updatedHosts = new Map();
+  for (const el of built) {
+    if (el.type !== "text" || !el.containerId) continue;
+    const containerId = el.containerId;
+    const batchHost = batchById.get(containerId);
+    let host = batchHost ?? updatedHosts.get(containerId);
+    if (!host) {
+      host = clone(doc?.get(containerId));
+      updatedHosts.set(containerId, host);
+    }
+    const refs = Array.isArray(host.boundElements) ? host.boundElements : [];
+    if (!refs.some(b => b && b.id === el.id && b.type === "text")) {
+      host.boundElements = [...refs, { id: el.id, type: "text" }];
+    }
+  }
+
+  if (updatedHosts.size === 0) return built;
+  const touchedHosts = [...updatedHosts.values()].map(h => touch(h));
+  return [...built, ...touchedHosts];
 }
 
 /**
@@ -1008,7 +1070,9 @@ export function createPlenaryClient({ url, token, timeoutMs = DEFAULT_TIMEOUT_MS
             throw new PlenaryError(`element id already exists: ${el.id}`, { code: "conflict" });
           }
         }
-        const { opId, seq, chunks } = await commitElements(stream, built);
+        const toCommit = reconcileAddedContainers(built, doc);
+        chunkElementsForOps(toCommit);
+        const { opId, seq, chunks } = await commitElements(stream, toCommit);
         return {
           board: boardId,
           stream,

@@ -21,11 +21,25 @@ export const fontKind = ff => (ff === 1 || ff === 5 || ff === 8 ? "hand" : ff ==
 
 // Width of one line in scene px at this size, for a font class ("sans" | "hand" | "mono").
 export function lineWidth(line, fontSize, kind = "sans") {
+  const s = typeof line === "string" ? line : String(line ?? "");
+  const len = s.length;
+  if (!len) return 0;
   const table = GLYPH[kind];
   let w = 0;
-  for (const ch of String(line ?? "")) {
-    const c = ch.codePointAt(0);
-    w += wide(c) ? (kind === "mono" ? 2 * MONO : 1) : !table ? MONO : (table[c - 32] ?? OTHER);
+  for (let i = 0; i < len; i++) {
+    let c = s.charCodeAt(i);
+    if (c < 128) {
+      w += !table ? MONO : (c >= 32 && c <= 126 ? table[c - 32] : OTHER);
+      continue;
+    }
+    if (c >= 0xd800 && c <= 0xdbff && i + 1 < len) {
+      const lo = s.charCodeAt(i + 1);
+      if (lo >= 0xdc00 && lo <= 0xdfff) {
+        c = ((c - 0xd800) << 10) + (lo - 0xdc00) + 0x10000;
+        i++;
+      }
+    }
+    w += wide(c) ? (kind === "mono" ? 2 * MONO : 1) : !table ? MONO : OTHER;
   }
   return w * fontSize;
 }

@@ -15,8 +15,12 @@ const root = resolve(arg("--root", new URL("..", import.meta.url).pathname));
 const sizes = arg("--mb", "10,27,50").split(",").map(Number), strokes = +arg("--strokes", 0), strokePoints = +arg("--stroke-points", 30_000), clients = +arg("--clients", 0);
 const { Room } = await import(`${root}/packages/protocol/room.js`);
 const { makeElement } = await import(`${root}/packages/core/model.js`);
-const encodePath = `${root}/server/encode/sliced.js`;
-const encodeSliced = existsSync(encodePath) ? (await import(encodePath)).encodeSliced : null;
+const pickPath = (...rels) => {
+  for (const r of rels) { const p = `${root}/${r}`; if (existsSync(p)) return p; }
+  return null;
+};
+const encodePath = pickPath("server/adapters/support/encode/sliced.js", "server/encode/sliced.js");
+const encodeSliced = encodePath ? (await import(encodePath)).encodeSliced : null;
 const rect = (id, f = {}) => makeElement("rectangle", { id, x: 0, y: 0, width: 10, height: 10, ...f });
 const ms = t0 => performance.now() - t0;
 
@@ -59,7 +63,7 @@ for (const mb of sizes) {
     return +worst.toFixed(2);
   };
   if (process.env.DATABASE_URL) {
-    const { postgresStore } = await import(`${root}/server/store/postgres.js`), { SQL } = await import("bun");
+    const { postgresStore } = await import(pickPath("server/adapters/driven/store/postgres.js", "server/store/postgres.js")), { SQL } = await import("bun");
     const sql = new SQL({ url: process.env.DATABASE_URL, max: 2 }), schema = `fold_bench_${process.pid}`;
     try {
       const store = await postgresStore({ sql, schema });
@@ -69,7 +73,7 @@ for (const mb of sizes) {
   }
   const dir = mkdtempSync(join(tmpdir(), "fold-bench-"));
   try {
-    const { sqliteStore } = await import(`${root}/server/store/sqlite.js`);
+    const { sqliteStore } = await import(pickPath("server/adapters/driven/store/sqlite.js", "server/store/sqlite.js"));
     const store = sqliteStore({ path: join(dir, "p.db") });
     const epoch = await store.openEpoch("t-aaa", "b-one");
     out.sqlitePutMaxStallMs = await stall(() => store.putCheckpoint("t-aaa", "b-one", made, epoch));

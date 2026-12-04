@@ -4,7 +4,8 @@ import { test, expect } from "bun:test";
 import { Doc } from "../../packages/core/doc.js";
 import { makeElement, clone } from "../../packages/core/model.js";
 import { paintScene } from "../../packages/core/render.js";
-import { hitTest, hits, outlineDistance, bbox } from "../../packages/core/geometry.js";
+import { hitTest, hits, outlineDistance, bbox, bindingAt, perimeterAt, bindTargetAt, portAt, shapeAt } from "../../packages/core/geometry.js";
+import { spatialIndex, SpatialIndex } from "../../packages/core/spatial.js";
 import { Editor } from "../../packages/core/editor.js";
 import { cappedDpr, MAX_CANVAS_PIXELS, THEMES } from "../../web/adapters/dom/paint.js";
 
@@ -217,4 +218,61 @@ test("cappedDpr: keeps 3x iPhone crisp and caps giant viewports within MAX_CANVA
   expect(d).toBeLessThan(3);
   expect(d).toBeGreaterThanOrEqual(1);
   expect(2560 * 1440 * d * d).toBeLessThanOrEqual(MAX_CANVAS_PIXELS + 1);
+});
+
+test("incremental SpatialIndex patching matches fresh SpatialIndex across cell moves, label hosts, and structural changes", () => {
+  const doc = makeGridDoc(40); // 1,600 shapes
+  const host = doc.get("el-5-5");
+  const label = makeElement("text", {
+    id: "lbl-5-5", x: host.x, y: host.y, width: 80, height: 30,
+    text: "Host 5,5", originalText: "Host 5,5", containerId: host.id, seed: 500, version: 1, versionNonce: 500,
+  });
+  doc.apply({ elements: [label] });
+
+  // Warm the spatial index and label cache.
+  const idxBefore = spatialIndex(doc);
+  expect(doc.labelOf(host)?.id).toBe("lbl-5-5");
+
+  // 1. Move host far across grid cells: incremental patch must reuse the same SpatialIndex instance and move both host & label.
+  const moved = clone(host);
+  moved.x = 7500; moved.y = 7500; moved.version = 2; moved.versionNonce = 2001;
+  doc.apply({ elements: [moved] });
+  const idxAfter = spatialIndex(doc);
+  expect(idxAfter).toBe(idxBefore);
+
+  const fresh = new SpatialIndex(doc);
+  expect(idxAfter.queryRect(7400, 7400, 7700, 7700).map(e => e.id)).toEqual(fresh.queryRect(7400, 7400, 7700, 7700).map(e => e.id));
+  expect(idxAfter.queryRect(950, 950, 1150, 1150).map(e => e.id)).toEqual(fresh.queryRect(950, 950, 1150, 1150).map(e => e.id));
+  expect(idxAfter.queryRect(7400, 7400, 7700, 7700).some(e => e.id === "lbl-5-5")).toBe(true);
+  expect(idxAfter.queryRect(950, 950, 1150, 1150).some(e => e.id === "lbl-5-5")).toBe(false);
+
+  // 2. Delete the label: Doc.labelOf must immediately reflect deletion and SpatialIndex must rebuild cleanly.
+  const delLbl = clone(label);
+  delLbl.isDeleted = true; delLbl.version = 2; delLbl.versionNonce = 2002;
+  doc.apply({ elements: [delLbl] });
+  expect(doc.labelOf(moved)).toBeNull();
+  expect(spatialIndex(doc)).not.toBe(idxAfter);
+});
+
+test("spatial bindingAt/perimeterAt/bindTargetAt/portAt/shapeAt match linear scan and bbox handles 100k-point strokes without stack overflow", () => {
+  const doc = makeGridDoc(30); // 900 shapes
+  const rotated = makeElement("rectangle", { id: "rot-1", x: 1200, y: 1200, width: 140, height: 80, angle: 0.7, seed: 77, version: 1, versionNonce: 77 });
+  doc.apply({ elements: [rotated] });
+
+  const ptEdge = { x: 200 + 80 + 2, y: 200 + 30 };
+  expect(bindingAt(doc, ptEdge)?.el.id).toBe("el-1-1");
+  expect(perimeterAt(doc, ptEdge, 12)?.el.id).toBe("el-1-1");
+  expect(portAt(doc, ptEdge, 12)?.el.id).toBe("el-1-1");
+  expect(bindTargetAt(doc, { x: 1270, y: 1240 })?.id).toBe("rot-1");
+  expect(shapeAt(doc, { x: 1270, y: 1240 })?.id).toBe("rot-1");
+
+  // Large 100,000-point freedraw stroke must not throw RangeError in bbox().
+  const pts = new Array(100_000);
+  for (let i = 0; i < pts.length; i++) pts[i] = [i * 0.1, (i % 50) - 25];
+  const stroke = makeElement("freedraw", { id: "huge-stroke", x: 10, y: 20, points: pts });
+  const b = bbox(stroke);
+  expect(b.x).toBeCloseTo(10, 5);
+  expect(b.y).toBeCloseTo(-5, 5);
+  expect(b.w).toBeCloseTo(9999.9, 1);
+  expect(b.h).toBeCloseTo(49, 5);
 });

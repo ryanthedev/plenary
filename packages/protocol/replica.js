@@ -660,27 +660,57 @@ export class Replica {
       data = this.confirmedRecords.toJSON();
     } else {
       const touched = new Set();
+      const touchedPolls = new Set();
+      const touchedQuestions = new Set();
       for (const { op } of pending) {
         if (!op) continue;
         if (op.do === "thread" || op.do === "resolve" || op.do === "reopen" || op.do === "move") {
           if (this.confirmedRecords.threads.has(op.id)) touched.add(op.id);
         } else if (op.do === "reply") {
           if (this.confirmedRecords.threads.has(op.thread)) touched.add(op.thread);
+        } else if (op.do === "poll.create" || op.do === "poll.vote" || op.do === "poll.close") {
+          const pid = op.pollId ?? op.id;
+          if (this.confirmedRecords.polls.has(pid)) touchedPolls.add(pid);
+        } else if (op.do === "qa.ask" || op.do === "qa.upvote" || op.do === "qa.answer") {
+          const qid = op.questionId ?? op.id;
+          if (this.confirmedRecords.questions.has(qid)) touchedQuestions.add(qid);
         } else {
           const tid = this.confirmedRecords.comments.get(op.id)?.thread.id;
           if (tid) touched.add(tid);
         }
       }
-      const seed = [];
-      for (const tid of touched) seed.push(this.confirmedRecords.threadJSON(tid));
-      const overlay = new Records({ threads: seed }), t = this.now();
+      const seedThreads = [];
+      for (const tid of touched) seedThreads.push(this.confirmedRecords.threadJSON(tid));
+      const seedPolls = [];
+      for (const pid of touchedPolls) seedPolls.push(this.confirmedRecords.pollJSON(pid));
+      const seedQuestions = [];
+      for (const qid of touchedQuestions) seedQuestions.push(this.confirmedRecords.questionJSON(qid));
+      const overlay = new Records({ threads: seedThreads, polls: seedPolls, questions: seedQuestions }), t = this.now();
+      overlay.questionSeq = this.confirmedRecords.questionSeq;
       for (const p of pending) overlay.apply(p.op, this.user, t, null);
       const threads = [];
       for (const tid of this.confirmedRecords.threads.keys()) {
         threads.push(touched.has(tid) ? overlay.threadJSON(tid) : this.confirmedRecords.threadJSON(tid));
       }
       for (const tid of overlay.threads.keys()) if (!touched.has(tid)) threads.push(overlay.threadJSON(tid));
+      /** @type {{ threads: object[], polls?: object[], questions?: object[] }} */
       data = { threads };
+      if (this.confirmedRecords.polls.size || overlay.polls.size) {
+        const polls = [];
+        for (const pid of this.confirmedRecords.polls.keys()) {
+          polls.push(touchedPolls.has(pid) ? overlay.pollJSON(pid) : this.confirmedRecords.pollJSON(pid));
+        }
+        for (const pid of overlay.polls.keys()) if (!touchedPolls.has(pid)) polls.push(overlay.pollJSON(pid));
+        data.polls = polls;
+      }
+      if (this.confirmedRecords.questions.size || overlay.questions.size) {
+        const questions = [];
+        for (const qid of this.confirmedRecords.questions.keys()) {
+          questions.push(touchedQuestions.has(qid) ? overlay.questionJSON(qid) : this.confirmedRecords.questionJSON(qid));
+        }
+        for (const qid of overlay.questions.keys()) if (!touchedQuestions.has(qid)) questions.push(overlay.questionJSON(qid));
+        data.questions = questions;
+      }
     }
     this.recordsShown = { rev: this.recordsRev, data };
     return data;

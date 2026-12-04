@@ -65,7 +65,32 @@ export function makeElement(type, fields = {}) {
   return el;
 }
 
-export const clone = el => JSON.parse(JSON.stringify(el));
+/** Fast JSON-equivalent deep clone (avoids JSON.stringify + JSON.parse overhead and temporary strings). */
+export function clone(v) {
+  if (v === null || typeof v !== "object") {
+    return typeof v === "number" && !Number.isFinite(v) ? null : v;
+  }
+  if (Array.isArray(v)) {
+    const len = v.length;
+    const out = new Array(len);
+    for (let i = 0; i < len; i++) {
+      const item = v[i];
+      if (item === undefined || typeof item === "function" || typeof item === "symbol") out[i] = null;
+      else out[i] = clone(item);
+    }
+    return out;
+  }
+  if (typeof v.toJSON === "function") return clone(v.toJSON());
+  const out = {};
+  for (const k in v) {
+    if (!Object.prototype.hasOwnProperty.call(v, k)) continue;
+    const val = v[k];
+    if (val === undefined || typeof val === "function" || typeof val === "symbol") continue;
+    if (k === "__proto__") Object.defineProperty(out, k, { value: clone(val), enumerable: true, writable: true, configurable: true });
+    else out[k] = clone(val);
+  }
+  return out;
+}
 
 // Every change to an element bumps its version: that is how two copies of a
 // board decide which edit wins (Excalidraw's own reconcile rule).

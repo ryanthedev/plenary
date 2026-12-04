@@ -45,20 +45,30 @@ export function createPresence({ now, me, role, flags = FLAGS, tauMs = SMOOTH_TA
   let lastStepAt = now(), lastScale = 1;
   const key = (u, c) => `${u}\n${c}`;
   const isMe = (u, c) => u === me.user && c === me.client;
-  const cursorDist = p => (p.cursor && p.cursorTarget ? Math.hypot(p.cursorTarget.x - p.cursor.x, p.cursorTarget.y - p.cursor.y) * lastScale : 0);
-  const previewDist = pr => Math.max(
-    Math.hypot(pr.target.x - pr.display.x, pr.target.y - pr.display.y),
-    Math.hypot(pr.target.width - pr.display.width, pr.target.height - pr.display.height),
-  ) * lastScale;
+  const cursorMoved = (p, epsSq) => {
+    if (!p.cursor || !p.cursorTarget) return false;
+    const dx = (p.cursorTarget.x - p.cursor.x) * lastScale;
+    const dy = (p.cursorTarget.y - p.cursor.y) * lastScale;
+    return dx * dx + dy * dy >= epsSq;
+  };
+  const previewMoved = (pr, epsSq) => {
+    const dx = (pr.target.x - pr.display.x) * lastScale;
+    const dy = (pr.target.y - pr.display.y) * lastScale;
+    if (dx * dx + dy * dy >= epsSq) return true;
+    const dw = (pr.target.width - pr.display.width) * lastScale;
+    const dh = (pr.target.height - pr.display.height) * lastScale;
+    return dw * dw + dh * dh >= epsSq;
+  };
 
   function hasPendingMotion() {
     if (floaters.length > 0) return true;
+    const epsSq = settleEps * settleEps;
     for (const p of peers.values()) {
       if (p.lasers.length > 0) return true;
-      if (model.shows(p.user) && cursorDist(p) >= settleEps) return true;
+      if (model.shows(p.user) && cursorMoved(p, epsSq)) return true;
     }
     for (const pr of previews.values()) {
-      if (model.shows(pr.entry.user) && previewDist(pr) >= settleEps) return true;
+      if (model.shows(pr.entry.user) && previewMoved(pr, epsSq)) return true;
     }
     return false;
   }
@@ -82,8 +92,9 @@ export function createPresence({ now, me, role, flags = FLAGS, tauMs = SMOOTH_TA
         if (!m || typeof m.user !== "string" || typeof m.client !== "string" || isMe(m.user, m.client)) continue;
         if (m.k === "leave") { model.leave(m.user, m.client); continue; }
         const k = key(m.user, m.client);
-        const p = peers.get(k) ?? { user: m.user, client: m.client, at: t, lasers: [] };
-        peers.set(k, p); p.at = t;
+        let p = peers.get(k);
+        if (!p) { p = { user: m.user, client: m.client, color: colorOf(m.user), at: t, lasers: [] }; peers.set(k, p); }
+        else p.at = t;
         if (m.k === "cursor" && Number.isFinite(m.x) && Number.isFinite(m.y)) {
           p.cursorTarget = { x: m.x, y: m.y };
           // First cursor for this peer snaps immediately so it never flies in from (0, 0).
@@ -100,7 +111,7 @@ export function createPresence({ now, me, role, flags = FLAGS, tauMs = SMOOTH_TA
             const target = { x: el.x, y: el.y, width: Number.isFinite(el.width) ? el.width : 0, height: Number.isFinite(el.height) ? el.height : 0 };
             const cur = previews.get(pk);
             const entry = { el, user: m.user, client: m.client, stream: m.stream ?? "board" };
-            if (!cur) previews.set(pk, { key: pk, entry, target, display: { ...target } });
+            if (!cur) previews.set(pk, { key: pk, entry, color: p.color, target, display: { ...target } });
             else { cur.entry = entry; cur.target = target; }
           }
         }
@@ -122,14 +133,14 @@ export function createPresence({ now, me, role, flags = FLAGS, tauMs = SMOOTH_TA
         const target = { x: el.x, y: el.y, width: Number.isFinite(el.width) ? el.width : 0, height: Number.isFinite(el.height) ? el.height : 0 };
         const cur = previews.get(pk);
         if (!cur) {
-          previews.set(pk, { key: pk, entry, target, display: { ...target } });
+          previews.set(pk, { key: pk, entry, color: colorOf(entry.user), target, display: { ...target } });
           changed = true;
         } else {
           if (cur.target.x !== target.x || cur.target.y !== target.y || cur.target.width !== target.width || cur.target.height !== target.height) changed = true;
           cur.entry = entry; cur.target = target;
         }
       }
-      for (const pk of [...previews.keys()]) if (!keep.has(pk)) { previews.delete(pk); changed = true; }
+      for (const pk of previews.keys()) if (!keep.has(pk)) { previews.delete(pk); changed = true; }
       if (!wasActive && hasPendingMotion()) lastStepAt = t;
       return changed;
     },
@@ -137,7 +148,7 @@ export function createPresence({ now, me, role, flags = FLAGS, tauMs = SMOOTH_TA
     leave(user, client) {
       peers.delete(key(user, client));
       const pre = `${user}\n${client}\n`;
-      for (const pk of [...previews.keys()]) if (pk.startsWith(pre)) previews.delete(pk);
+      for (const pk of previews.keys()) if (pk.startsWith(pre)) previews.delete(pk);
     },
 
     /** A floating emote (a writer's, mine or another's). */
@@ -177,13 +188,14 @@ export function createPresence({ now, me, role, flags = FLAGS, tauMs = SMOOTH_TA
       const dt = Number.isFinite(dtMs) ? Math.max(0, dtMs) : Math.max(0, Math.min(250, t - lastStepAt));
       lastStepAt = t;
       const alpha = dt > 0 && tauMs > 0 ? 1 - Math.exp(-dt / tauMs) : (dt > 0 ? 1 : 0);
+      const epsSq = settleEps * settleEps;
       for (const p of peers.values()) {
         if (!p.cursor || !p.cursorTarget) continue;
         if (alpha > 0) {
           p.cursor.x += (p.cursorTarget.x - p.cursor.x) * alpha;
           p.cursor.y += (p.cursorTarget.y - p.cursor.y) * alpha;
         }
-        if (cursorDist(p) < settleEps) { p.cursor.x = p.cursorTarget.x; p.cursor.y = p.cursorTarget.y; }
+        if (!cursorMoved(p, epsSq)) { p.cursor.x = p.cursorTarget.x; p.cursor.y = p.cursorTarget.y; }
       }
       for (const pr of previews.values()) {
         const d = pr.display, tgt = pr.target;
@@ -193,7 +205,7 @@ export function createPresence({ now, me, role, flags = FLAGS, tauMs = SMOOTH_TA
           d.width += (tgt.width - d.width) * alpha;
           d.height += (tgt.height - d.height) * alpha;
         }
-        if (previewDist(pr) < settleEps) { d.x = tgt.x; d.y = tgt.y; d.width = tgt.width; d.height = tgt.height; }
+        if (!previewMoved(pr, epsSq)) { d.x = tgt.x; d.y = tgt.y; d.width = tgt.width; d.height = tgt.height; }
       }
       model.prune();
       return hasPendingMotion();
@@ -213,20 +225,29 @@ export function createPresence({ now, me, role, flags = FLAGS, tauMs = SMOOTH_TA
         if (t - p.at >= PRESENCE_SILENCE_MS) {
           peers.delete(k);
           const pre = `${p.user}\n${p.client}\n`;
-          for (const pk of [...previews.keys()]) if (pk.startsWith(pre)) previews.delete(pk);
+          for (const pk of previews.keys()) if (pk.startsWith(pre)) previews.delete(pk);
           changed = true;
           continue;
         }
-        const before = p.lasers.length;
-        p.lasers = p.lasers.filter(l => t - l.at < LASER_FADE_MS);
-        if (p.lasers.length !== before) changed = true;
+        if (p.lasers.length) {
+          const before = p.lasers.length;
+          let keep = 0;
+          for (let i = 0; i < before; i++) {
+            if (t - p.lasers[i].at < LASER_FADE_MS) p.lasers[keep++] = p.lasers[i];
+          }
+          if (keep !== before) { p.lasers.length = keep; changed = true; }
+        }
       }
-      const fBefore = floaters.length;
-      floaters = floaters.filter(f => t - f.at < FLOAT_MS);
-      if (floaters.length !== fBefore) changed = true;
-      const wBefore = windows.length;
-      windows = windows.filter(w => t - w.at < COUNT_WINDOW_MS);
-      if (windows.length !== wBefore) changed = true;
+      if (floaters.length) {
+        const fBefore = floaters.length;
+        floaters = floaters.filter(f => t - f.at < FLOAT_MS);
+        if (floaters.length !== fBefore) changed = true;
+      }
+      if (windows.length) {
+        const wBefore = windows.length;
+        windows = windows.filter(w => t - w.at < COUNT_WINDOW_MS);
+        if (windows.length !== wBefore) changed = true;
+      }
       return changed;
     },
 
@@ -238,10 +259,13 @@ export function createPresence({ now, me, role, flags = FLAGS, tauMs = SMOOTH_TA
       model.prune();
       const t = now(), cursors = [], selections = [], lasers = [], smoothedPreviews = [];
       for (const p of peers.values()) {
-        const name = model.nameOf(p.user) ?? "Someone", color = colorOf(p.user), show = model.shows(p.user);
+        const show = model.shows(p.user);
+        if (!show && !p.lasers.length) continue;
+        const name = model.nameOf(p.user) ?? "Someone", color = p.color;
         if (show && p.cursor) cursors.push({ user: p.user, client: p.client, name, color, x: p.cursor.x, y: p.cursor.y, targetX: p.cursorTarget.x, targetY: p.cursorTarget.y });
         if (show && p.select?.ids.length) selections.push({ user: p.user, client: p.client, name, color, stream: p.select.stream, ids: p.select.ids });
-        for (const l of p.lasers) {
+        for (let li = 0; li < p.lasers.length; li++) {
+          const l = p.lasers[li];
           // Points keep their spacing in time: the batch's last point arrived at `l.at`.
           const tLast = l.pts[l.pts.length - 1][2];
           lasers.push({
@@ -257,7 +281,7 @@ export function createPresence({ now, me, role, flags = FLAGS, tauMs = SMOOTH_TA
         if (!model.shows(pr.entry.user)) continue;
         const name = pr.entry.name ?? model.nameOf(pr.entry.user) ?? "Someone";
         const d = pr.display;
-        smoothedPreviews.push({ ...pr.entry, name, color: colorOf(pr.entry.user), el: { ...pr.entry.el, x: d.x, y: d.y, width: d.width, height: d.height } });
+        smoothedPreviews.push({ ...pr.entry, name, color: pr.color, el: { ...pr.entry.el, x: d.x, y: d.y, width: d.width, height: d.height } });
       }
       const counts = {};
       for (const w of windows) for (const [e, n] of Object.entries(w.counts)) counts[e] = (counts[e] ?? 0) + n;

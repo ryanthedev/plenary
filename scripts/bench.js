@@ -16,12 +16,14 @@ import { execFileSync } from "node:child_process";
 import { Doc } from "../packages/core/doc.js";
 import { makeElement, clone, emptyScene } from "../packages/core/model.js";
 import { paintScene } from "../packages/core/render.js";
-import { hitTest, hits, outlineDistance, bbox } from "../packages/core/geometry.js";
+import { hitTest, hits, outlineDistance, bbox, bindingAt } from "../packages/core/geometry.js";
+import { SpatialIndex } from "../packages/core/spatial.js";
 import { Room, snapshotOf } from "../packages/protocol/room.js";
 import { Replica } from "../packages/protocol/replica.js";
 import { MemoryLog } from "../packages/protocol/ports.js";
 import { jsonCodec } from "../packages/protocol/codec.js";
 import { PROTOCOL_VERSION } from "../packages/protocol/envelope.js";
+import { presenceCoalescer } from "../packages/protocol/presence.js";
 import { createPresence } from "../web/core/collab/presence-model.js";
 
 const REPO_ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -721,6 +723,118 @@ function benchPresence(quick) {
   return results;
 }
 
+// ── Section 4: Critical Hotspots & Memory Allocations ───────────────────────
+
+function benchHotspotsAndMemory(quick) {
+  // 4a. Arrow binding / perimeter snapping (`bindingAt`) on a 10,000-element board.
+  const count = 10_000;
+  const { elements, worldSpan } = generateBoardElements(count, 4040);
+  const doc = new Doc({ elements });
+  paintScene(doc, { x: -2000, y: -2000, scale: 1 }, LIGHT_THEME, { clip: VIEWPORT });
+
+  const shapes = elements.filter(e => e.type === "rectangle" || e.type === "ellipse" || e.type === "diamond");
+  const snapIters = quick ? 10 : 60;
+  const snapPoints = Array.from({ length: snapIters }, (_, i) => {
+    const s = shapes[(i * 97) % shapes.length];
+    return { x: s.x + s.width + 2, y: s.y + s.height / 2 };
+  });
+  let snapHits = 0;
+  const bindingSnap = measure(quick ? 2 : 8, snapIters, i => {
+    const hit = bindingAt(doc, snapPoints[i % snapPoints.length]);
+    if (hit) snapHits++;
+  });
+
+  // 4b. `doc.labelOf(shape)` lookup on 10,000-element board (100 lookups per timed sample).
+  const labelBatch = 100;
+  const labelTargets = Array.from({ length: labelBatch }, (_, i) => shapes[(i * 71) % shapes.length]);
+  let labelsFound = 0;
+  const labelLookup = measure(quick ? 2 : 6, quick ? 8 : 40, () => {
+    for (let i = 0; i < labelBatch; i++) {
+      if (doc.labelOf(labelTargets[i])) labelsFound++;
+    }
+  });
+
+  // 4c. `clone(el)` throughput on mixed elements (500 elements per sample).
+  const cloneBatch = elements.slice(0, 500);
+  let cloneSink = 0;
+  const cloneStats = measure(quick ? 2 : 8, quick ? 10 : 50, () => {
+    for (let i = 0; i < cloneBatch.length; i++) {
+      const c = clone(cloneBatch[i]);
+      cloneSink += c.x;
+    }
+  });
+  const clonePerSec = cloneStats.mean > 0 ? Math.round((cloneBatch.length / cloneStats.mean) * 1000) : 0;
+
+  // 4d. `presenceCoalescer` add + flush (200 peers × cursor + preview per tick).
+  const coalescer = presenceCoalescer();
+  const peerCount = 200;
+  const cursorMsgs = Array.from({ length: peerCount }, (_, i) => ({ k: "cursor", x: i * 10, y: i * 5 }));
+  const previewMsgs = Array.from({ length: peerCount }, (_, i) => ({
+    k: "preview",
+    stream: "board",
+    elements: [{ id: `p-${i}`, type: "rectangle", x: i * 10, y: i * 5, width: 80, height: 40 }],
+  }));
+  let coalescedSink = 0;
+  const coalescerStats = measure(quick ? 5 : 20, quick ? 20 : 120, () => {
+    for (let i = 0; i < peerCount; i++) {
+      coalescer.add(`u-${i}`, `c-${i}`, cursorMsgs[i]);
+      coalescer.add(`u-${i}`, `c-${i}`, previewMsgs[i]);
+    }
+    const batch = coalescer.flush();
+    coalescedSink += batch.length;
+  });
+
+  // 4e. Memory footprint of SpatialIndex (10k elements) and heap growth per 1-element edit repaint (25k elements).
+  runGc();
+  const heapIdxBefore = process.memoryUsage().heapUsed;
+  const heldIndexes = [];
+  const idxCopies = quick ? 2 : 4;
+  for (let i = 0; i < idxCopies; i++) heldIndexes.push(new SpatialIndex(doc));
+  runGc();
+  const heapIdxAfter = process.memoryUsage().heapUsed;
+  const spatialIndexBytes = Math.max(0, Math.round((heapIdxAfter - heapIdxBefore) / idxCopies));
+  const spatialCellCount = heldIndexes[0].cells.size;
+  heldIndexes.length = 0;
+
+  const { elements: els25k, worldSpan: span25k } = generateBoardElements(25_000, 9999);
+  const doc25k = new Doc({ elements: els25k });
+  const view25k = { x: -Math.floor(span25k * 0.4), y: -Math.floor(span25k * 0.4), scale: 1 };
+  const sample25k = paintScene(doc25k, view25k, LIGHT_THEME, { clip: VIEWPORT });
+  const editId25k = sample25k.find(it => it.id && !it.id.includes(":") && doc25k.get(it.id)?.type === "rectangle")?.id ?? els25k[1].id;
+  const editMemIters = quick ? 10 : 30;
+  let ver25k = 2;
+  // Warmup
+  for (let i = 0; i < 3; i++) {
+    const cur = clone(doc25k.get(editId25k));
+    cur.x += 2; cur.version = ver25k++; cur.versionNonce = ver25k * 17;
+    doc25k.apply({ elements: [cur] });
+    paintScene(doc25k, view25k, LIGHT_THEME, { clip: VIEWPORT });
+  }
+  runGc();
+  const heapEditBefore = process.memoryUsage().heapUsed;
+  for (let i = 0; i < editMemIters; i++) {
+    const cur = clone(doc25k.get(editId25k));
+    cur.x += (i % 2 === 0 ? 4 : -4); cur.version = ver25k++; cur.versionNonce = ver25k * 17;
+    doc25k.apply({ elements: [cur] });
+    paintScene(doc25k, view25k, LIGHT_THEME, { clip: VIEWPORT });
+  }
+  const heapEditAfter = process.memoryUsage().heapUsed;
+  const editRepaintHeapDeltaPerOpBytes = Math.round((heapEditAfter - heapEditBefore) / editMemIters);
+
+  return {
+    bindingSnap: { elements: count, hits: snapHits, latencyMs: bindingSnap },
+    labelLookup: { elements: count, batchSize: labelBatch, found: labelsFound, latencyMs: labelLookup },
+    elementClone: { batchSize: cloneBatch.length, clonesPerSec: clonePerSec, sink: cloneSink, latencyMs: cloneStats },
+    presenceCoalescer: { peers: peerCount, opsPerTick: peerCount * 2, sink: coalescedSink, latencyMs: coalescerStats },
+    memory: {
+      spatialIndex10kBytes: spatialIndexBytes,
+      spatialIndex10kCells: spatialCellCount,
+      editRepaint25kHeapBytesPerOp: editRepaintHeapDeltaPerOpBytes,
+      editRepaint25kIters: editMemIters,
+    },
+  };
+}
+
 // ── Runner & Markdown Report Formatter ──────────────────────────────────────
 
 function runGc() {
@@ -736,6 +850,7 @@ export function runBenchmarks({ quick = false } = {}) {
   const renderSpatial = benchCoreRender(quick);
   const protocolSnapshot = benchProtocolAndSnapshot(quick);
   const presence = benchPresence(quick);
+  const hotspots = benchHotspotsAndMemory(quick);
 
   const totalDurationMs = Number((performance.now() - startedAt).toFixed(1));
   runGc();
@@ -759,6 +874,7 @@ export function runBenchmarks({ quick = false } = {}) {
     renderSpatial,
     protocolSnapshot,
     presence,
+    hotspots,
   };
 }
 
@@ -781,7 +897,7 @@ function fmtP99Ms(stats) {
 const badge = ok => (ok ? "PASS" : "FAIL");
 
 export function formatMarkdown(report) {
-  const { meta, renderSpatial, protocolSnapshot, presence } = report;
+  const { meta, renderSpatial, protocolSnapshot, presence, hotspots } = report;
   const r10k = renderSpatial.find(r => r.elements === 10_000) ?? renderSpatial[0];
   const r25k = renderSpatial.find(r => r.elements === 25_000) ?? renderSpatial[renderSpatial.length - 1];
   const snap10k = protocolSnapshot.f9Snapshots.find(s => s.elements === 10_000) ?? protocolSnapshot.f9Snapshots[0];
@@ -839,7 +955,7 @@ export function formatMarkdown(report) {
 
   lines.push(
     "",
-    "> **Note on 25,000-element 1-element edit repaint**: `Doc.apply()` bumps `doc.rev` and clears `doc._sorted`, which triggers a full `SpatialIndex` grid rebuild across all 25,000 elements on the next `paintScene()` call. Consequently, single-edit repaint latency tracks cold-paint latency at 25k elements (passing 60 Hz, exceeding 120 Hz), whereas warm pan/zoom stays under 1.5 ms.",
+    "> **Note on 25,000-element 1-element edit repaint**: `Doc.apply()` patches in-place edits directly into `doc._sorted` and records a bounded dirty-edit log, letting `SpatialIndex` update only the modified element (and any bound container labels) instead of rebuilding all 25,000 elements. Single-edit repaints now track warm pan/zoom latency and stay well inside the 120 Hz budget.",
     "",
     "### Spatial `hitTest` vs Linear Scan",
     "",
@@ -900,6 +1016,27 @@ export function formatMarkdown(report) {
   for (const p of presence) {
     const p99Cell = p.stepMs.n < 100 ? "—" : `${p.stepUs.p99} µs (${fmtMs(p.stepMs.p99)})`;
     lines.push(`| ${p.peers} | ${p.stepMs.n} | ${p.activeCursors} + ${p.activeStrokePreviews} | ${p.stepUs.p50} µs (${fmtMs(p.stepMs.p50)}) | ${p.stepUs.p95} µs (${fmtMs(p.stepMs.p95)}) | ${p99Cell} | ${p.stepUs.mean} µs | ${p.pctOf120HzBudgetP50}% / ${p.pctOf120HzBudgetP95}% | ${badge(p.pass120Hz)} |`);
+  }
+
+  if (hotspots) {
+    lines.push(
+      "",
+      "---",
+      "",
+      "## 4. Critical Hotspots & Memory",
+      "",
+      "| Workload | Scale | n | p50 | p95 | mean | Notes |",
+      "| :--- | :--- | ---: | ---: | ---: | ---: | :--- |",
+      `| Arrow snapping (\`bindingAt\`) | ${hotspots.bindingSnap.elements.toLocaleString("en-US")} els | ${hotspots.bindingSnap.latencyMs.n} | ${fmtMs(hotspots.bindingSnap.latencyMs.p50)} | ${fmtMs(hotspots.bindingSnap.latencyMs.p95)} | ${fmtMs(hotspots.bindingSnap.latencyMs.mean)} | ${hotspots.bindingSnap.hits} snaps |`,
+      `| Container label lookup (\`doc.labelOf\` ×${hotspots.labelLookup.batchSize}) | ${hotspots.labelLookup.elements.toLocaleString("en-US")} els | ${hotspots.labelLookup.latencyMs.n} | ${fmtMs(hotspots.labelLookup.latencyMs.p50)} | ${fmtMs(hotspots.labelLookup.latencyMs.p95)} | ${fmtMs(hotspots.labelLookup.latencyMs.mean)} | ${hotspots.labelLookup.found} found |`,
+      `| Element \`clone()\` (×${hotspots.elementClone.batchSize} mixed els) | ${hotspots.elementClone.clonesPerSec.toLocaleString("en-US")} clones/s | ${hotspots.elementClone.latencyMs.n} | ${fmtMs(hotspots.elementClone.latencyMs.p50)} | ${fmtMs(hotspots.elementClone.latencyMs.p95)} | ${fmtMs(hotspots.elementClone.latencyMs.mean)} | mixed scene elements |`,
+      `| \`presenceCoalescer\` add + flush | ${hotspots.presenceCoalescer.peers} peers (${hotspots.presenceCoalescer.opsPerTick} msgs/tick) | ${hotspots.presenceCoalescer.latencyMs.n} | ${fmtMs(hotspots.presenceCoalescer.latencyMs.p50)} | ${fmtMs(hotspots.presenceCoalescer.latencyMs.p95)} | ${fmtMs(hotspots.presenceCoalescer.latencyMs.mean)} | cursors + previews |`,
+      "",
+      "### Memory Footprint & Allocation Rate",
+      "",
+      `- **\`SpatialIndex\` retained heap (10,000 elements, ${hotspots.memory.spatialIndex10kCells.toLocaleString("en-US")} grid cells)**: **${fmtBytes(hotspots.memory.spatialIndex10kBytes)}**`,
+      `- **25,000-element 1-edit repaint heap allocation (uncollected delta / op across ${hotspots.memory.editRepaint25kIters} edits)**: **${fmtBytes(hotspots.memory.editRepaint25kHeapBytesPerOp)}**`,
+    );
   }
 
   lines.push(

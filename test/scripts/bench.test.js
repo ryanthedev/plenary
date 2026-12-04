@@ -71,6 +71,18 @@ function assertReportShape(report) {
     expect(Number.isFinite(p.pctOf120HzBudgetP95)).toBe(true);
     expect(typeof p.pass120Hz).toBe("boolean");
   }
+
+  // Section 4: Critical Hotspots & Memory
+  expect(report.hotspots).toBeDefined();
+  assertStats(report.hotspots.bindingSnap.latencyMs);
+  assertStats(report.hotspots.labelLookup.latencyMs);
+  assertStats(report.hotspots.elementClone.latencyMs);
+  assertStats(report.hotspots.presenceCoalescer.latencyMs);
+  expect(report.hotspots.bindingSnap.hits).toBeGreaterThan(0);
+  expect(report.hotspots.labelLookup.found).toBeGreaterThan(0);
+  expect(report.hotspots.elementClone.clonesPerSec).toBeGreaterThan(0);
+  expect(Number.isFinite(report.hotspots.memory.spatialIndex10kBytes)).toBe(true);
+  expect(Number.isFinite(report.hotspots.memory.editRepaint25kHeapBytesPerOp)).toBe(true);
 }
 
 describe("scripts/bench.js", () => {
@@ -88,6 +100,7 @@ describe("scripts/bench.js", () => {
     expect(md).toContain("## 1. Core Render & Spatial Index");
     expect(md).toContain("## 2. Protocol & F9 Snapshot");
     expect(md).toContain("## 3. Presence Interpolation");
+    expect(md).toContain("## 4. Critical Hotspots & Memory");
     expect(md).toContain("MemoryLog");
     expect(md).toContain("bun scripts/bench.js --out docs/benchmarks/report.md");
   });

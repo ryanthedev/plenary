@@ -15,6 +15,7 @@
 // process; times the server-side loop of ws.send(string) per socket and the time until every client has it, for three frame sizes, and
 // server.publish(topic, text) (uWS pub/sub), which the gateway does not use (it would bypass the per-connection queue and budgets).
 // A client that errors or a trial that takes over 5 s fails the run at once.
+import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 
 const arg = (k, d) => { const i = process.argv.indexOf(k); return i > 0 ? process.argv[i + 1] : d; };
@@ -41,8 +42,13 @@ if (process.argv.includes("--real-sockets")) {
   for (const c of clients) c.close();
   server.stop(true); process.exit(0);
 }
-const { gateway } = await import(`${root}/server/gateway.js`);
-const { memoryBus, subjects } = await import(`${root}/server/bus/memory.js`);
+const pickPath = (...rels) => {
+  for (const r of rels) { const p = `${root}/${r}`; if (existsSync(p)) return p; }
+  return `${root}/${rels[0]}`;
+};
+const { gateway } = await import(pickPath("server/core/gateway.js", "server/gateway.js"));
+const { memoryBus } = await import(pickPath("server/adapters/driven/bus/memory.js", "server/bus/memory.js"));
+const { subjects } = await import(pickPath("server/ports/bus.js", "server/bus/memory.js"));
 
 const PRESENCE_MS = 7777;   // a period no other timer of the gateway has: the harness holds that one
 const TENANT = "t-bench000000000000", BOARD = "b-bench000000000000";
@@ -56,7 +62,7 @@ async function scenario(n) {
   const bus = memoryBus();
   const timers = { setTimeout, clearTimeout, clearInterval, setInterval: (fn, ms) => { if (ms === PRESENCE_MS) { tick = fn; return 0; } return setInterval(fn, ms); } };
   let tick = null;
-  const gw = gateway({ timers, auth, registry, store, bus, rooms: { open: async () => {} }, limits: { maxConnsPerUser: 1e9, presenceMs: presence ? PRESENCE_MS : 1e9, hereMs: 1e9, herePublishMs: 1e9, hereBigMs: 1e9, roleRecheckMs: 1e9, connListMs: 1e9, sweepMs: 1e9 } });
+  const gw = gateway({ timers, auth, registry, store, bus, rooms: { open: async () => {} }, limits: { maxConnsPerUser: 1e9, presenceMs: presence ? PRESENCE_MS : 1e9, viewerPresenceMs: presence ? 0 : 1e9, hereMs: 1e9, herePublishMs: 1e9, hereBigMs: 1e9, roleRecheckMs: 1e9, connListMs: 1e9, sweepMs: 1e9 } });
   let got = 0, bytes = 0, frameWaiter = null, want = 0;
   const sockets = [];
   for (let i = 0; i < n; i++) {
@@ -75,7 +81,7 @@ async function scenario(n) {
     const s = ++seq; want = got + n;
     const done = presence ? null : new Promise(r => { frameWaiter = r; });
     if (presence) {
-      bus.publish(subjects.presence(TENANT, BOARD), { gateway: "other", user: "writer", client: "w", msg: { k: "cursor", x: s, y: s } });
+      bus.publish(subjects.presence(TENANT, BOARD), { gateway: "other", user: "writer", client: "w", role: "editor", msg: { k: "cursor", x: s, y: s } });
       await new Promise(r => setImmediate(r));   // the Bus delivers it to the board's coalescer
       const t0 = performance.now(), c0 = process.cpuUsage();
       tick();

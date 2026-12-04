@@ -64,6 +64,8 @@ export function toSvgBlendMode(mode) {
   return m === "normal" ? null : m;
 }
 
+const DEFAULT_EFFECTS = Object.freeze(/** @type {ElementEffects} */ ({ blendMode: "normal", clipShape: "none" }));
+
 /**
  * Normalize raw effects metadata into a validated `{ blendMode, clipShape, clipRadius? }` object.
  * @param {any} raw
@@ -71,15 +73,15 @@ export function toSvgBlendMode(mode) {
  */
 export function normalizeEffects(raw) {
   if (!raw || typeof raw !== "object") {
-    return { blendMode: "normal", clipShape: "none" };
+    return DEFAULT_EFFECTS;
   }
   const blendMode = normalizeBlendMode(raw.blendMode);
   const clipShape = normalizeClipShape(raw.clipShape);
+  const hasRadius = typeof raw.clipRadius === "number" && Number.isFinite(raw.clipRadius) && raw.clipRadius >= 0;
+  if (blendMode === "normal" && clipShape === "none" && !hasRadius) return DEFAULT_EFFECTS;
   /** @type {ElementEffects} */
   const out = { blendMode, clipShape };
-  if (typeof raw.clipRadius === "number" && Number.isFinite(raw.clipRadius) && raw.clipRadius >= 0) {
-    out.clipRadius = raw.clipRadius;
-  }
+  if (hasRadius) out.clipRadius = raw.clipRadius;
   return out;
 }
 

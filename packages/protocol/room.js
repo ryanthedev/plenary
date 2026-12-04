@@ -107,12 +107,17 @@ export class Room {
 
   /** Replace the whole state with a checkpoint's (null = an empty board). */
   load(cp) {
-    this.streams = {}; this.appSeq = {}; this.chars = {};
+    this.streams = {}; this.appSeq = {}; this.chars = {}; this.elChars = {};
     for (const s of ELEMENT_STREAMS) {
       const sc = cp?.streams?.[s];
       const doc = new Doc(sc ? { elements: clone(sc.elements), appState: clone(sc.appState) } : emptyScene());
       this.streams[s] = doc; this.appSeq[s] = { ...(cp?.appSeq?.[s] ?? {}) };
-      let n = 0; for (const el of doc.byId.values()) n += chars(el);
+      const sizes = new Map();
+      let n = 0;
+      if (this.measure) {
+        for (const el of doc.byId.values()) { const sz = chars(el); sizes.set(el.id, sz); n += sz; }
+      }
+      this.elChars[s] = sizes;
       this.chars[s] = n;      // JSON size of the stream's elements, tombstones included (§ Limits)
     }
     this.records = new Records(cp?.records);
@@ -139,7 +144,7 @@ export class Room {
    * The one step live ops and replay share (§ Recovery, "One step"): merge into the stream or the records,
    * record the op id, record note authors, run eviction. No role or limit checks: the entry was accepted.
    */
-  applyEntry(e) {
+  applyEntry(e, precomputedSizes = null) {
     const rules = this.rules[e.rv], id = parseOpId(e.id);
     if (!rules) throw fail("unknown-rules", `entry ${e.seq} was accepted under rules version ${e.rv}, which this room doesn't know`);
     if (!id) throw fail("corrupt-log", `entry ${e.seq} has no op id`);
@@ -147,11 +152,26 @@ export class Room {
     else {
       const doc = this.streams[e.stream];
       if (!doc) throw fail("corrupt-log", `entry ${e.seq} names an unknown stream`);
-      for (const el of e.op.elements ?? []) {
-        const cur = doc.getAny(el.id);
-        if (wins(el, cur)) { if (this.measure) this.chars[e.stream] += chars(el) - (cur ? chars(cur) : 0); doc.apply({ elements: [el] }); }
-        // An author outlives its note's tombstone, so no one can revive and claim another's note.
-        if (e.stream === "notes" && !this.noteAuthor.has(el.id)) this.noteAuthor.set(el.id, e.by);
+      const els = e.op.elements;
+      if (els && els.length) {
+        const sizes = this.elChars[e.stream];
+        const winning = [];
+        for (let i = 0; i < els.length; i++) {
+          const el = els[i];
+          const cur = doc.getAny(el.id);
+          if (wins(el, cur)) {
+            if (this.measure) {
+              const prevSz = cur ? (sizes.get(el.id) ?? chars(cur)) : 0;
+              const nextSz = precomputedSizes ? precomputedSizes[i] : chars(el);
+              this.chars[e.stream] += nextSz - prevSz;
+              sizes.set(el.id, nextSz);
+            }
+            winning.push(el);
+          }
+          // An author outlives its note's tombstone, so no one can revive and claim another's note.
+          if (e.stream === "notes" && !this.noteAuthor.has(el.id)) this.noteAuthor.set(el.id, e.by);
+        }
+        if (winning.length) doc.apply({ elements: winning });
       }
       if (e.op.appState) {
         const next = { ...doc.appState.herdr };
@@ -239,7 +259,7 @@ export class Room {
   }
 
   /** A resolved entry joins the kept tail (catch-up serves it; the next fold drops it). */
-  keep(e) { const n = chars(e.op); this.tail.push(e); this.tailSizes.push(n); this.tailChars += n; }
+  keep(e, opChars = null) { const n = opChars ?? chars(e.op); this.tail.push(e); this.tailSizes.push(n); this.tailChars += n; }
 
   /**
    * Take a checkpoint of the resolved state now, whole (a clean stop, tests, a pure runtime with no `schedule`):
@@ -438,6 +458,7 @@ export class Room {
     }
 
     const mod = canModerate(c.role);
+    let precomputedSizes = null;
     if (msg.stream === "notes" || msg.stream === "records") {
       const modCheck = canWriteUnderModeration(c.role, c.user, moderationOf(this.streams.board.appState));
       if (!modCheck.allowed) return this.answer(c, { t: "refused", ...id, reason: modCheck.reason }, this.seq);
@@ -455,27 +476,43 @@ export class Room {
         for (const k of Object.keys(msg.op.appState)) if (msg.op.appBase[k] !== (seqs[k] ?? 0))
           return refuse(no("stale-setting", `${k} changed since your copy (appSeq ${seqs[k] ?? 0}, your base ${msg.op.appBase[k]}): re-read it`), this.seq);
       }
-      const doc = this.streams[msg.stream], cap = CAPS[msg.stream], fresh = new Set();
+      const doc = this.streams[msg.stream], cap = CAPS[msg.stream], sizes = this.elChars[msg.stream];
+      const els = msg.op.elements;
+      let fresh = null;
       let size = this.chars[msg.stream];
-      for (const el of msg.op.elements ?? []) {
-        const cur = doc.getAny(el.id);
-        if (el.version > (cur?.version ?? 0) + MAX_VERSION_JUMP) return refuse(no("bad-op", `version of ${el.id} jumps too far`), this.seq);
-        // Annotators change only the notes they made; owners and editors moderate everyone's.
-        const author = msg.stream === "notes" && this.noteAuthor.get(el.id);
-        if (author && author !== c.user && !mod) return refuse(no("forbidden", "that note is someone else's"), this.seq);
-        if (!cur) fresh.add(el.id);
-        if (wins(el, cur)) size += chars(el) - (cur ? chars(cur) : 0);
+      if (els && els.length) {
+        precomputedSizes = new Array(els.length);
+        for (let i = 0; i < els.length; i++) {
+          const el = els[i];
+          const cur = doc.getAny(el.id);
+          if (el.version > (cur?.version ?? 0) + MAX_VERSION_JUMP) return refuse(no("bad-op", `version of ${el.id} jumps too far`), this.seq);
+          // Annotators change only the notes they made; owners and editors moderate everyone's.
+          const author = msg.stream === "notes" && this.noteAuthor.get(el.id);
+          if (author && author !== c.user && !mod) return refuse(no("forbidden", "that note is someone else's"), this.seq);
+          if (!cur) (fresh ??= new Set()).add(el.id);
+          if (wins(el, cur)) {
+            const nextSz = chars(el);
+            precomputedSizes[i] = nextSz;
+            size += nextSz - (cur ? (sizes.get(el.id) ?? chars(cur)) : 0);
+          } else {
+            precomputedSizes[i] = 0;
+          }
+        }
       }
-      if (fresh.size && doc.byId.size + fresh.size > cap.ids) return refuse(no("limit", `${msg.stream} holds at most ${cap.ids} elements`), this.seq);
+      if (fresh && fresh.size && doc.byId.size + fresh.size > cap.ids) return refuse(no("limit", `${msg.stream} holds at most ${cap.ids} elements`), this.seq);
       if (size > this.chars[msg.stream] && size > cap.chars) return refuse(no("limit", `${msg.stream} is full`), this.seq);
     }
 
+    // Exact JSON length of `{"elements":[...]}` (15 wrapper chars + commas) when `elements` is the only key, avoiding a second JSON.stringify in keep().
+    const opChars = (precomputedSizes && Object.keys(msg.op).length === 1)
+      ? 15 + precomputedSizes.reduce((s, n, i) => s + (n || chars(msg.op.elements[i])), 0) + Math.max(0, precomputedSizes.length - 1)
+      : null;
     const entry = { seq: this.seq + 1, board: this.board, tenant: this.tenant, stream: msg.stream, op: msg.op, by: c.user, id: msg.id, at: this.now(), rv: RULES_VERSION };
     if (msg.stream === "records") entry.name = c.name;   // the author's name when it was written (§ Records)
     const waiting = this.unresolved.get(key) ?? { n: 0, high: rec ? rec.high : 0 };
     waiting.n++; this.unresolved.set(key, waiting);
-    this.applyEntry(entry);
-    this.queue.push({ entry, c, key, counter, horizon: this.horizon });
+    this.applyEntry(entry, precomputedSizes);
+    this.queue.push({ entry, c, key, counter, horizon: this.horizon, opChars });
     this.pump();
   }
 
@@ -499,7 +536,7 @@ export class Room {
     const entries = [];
     for (const b of batch) {
       this.resolved = b.entry.seq; this.resolvedHorizon = b.horizon;
-      this.keep(b.entry); entries.push(b.entry);
+      this.keep(b.entry, b.opChars); entries.push(b.entry);
       const waiting = this.unresolved.get(b.key);
       if (--waiting.n === 0) this.unresolved.delete(b.key); else waiting.high = b.counter;
       if (!b.c.closed) b.c.send({ t: "ack", id: b.entry.id, seq: b.entry.seq });

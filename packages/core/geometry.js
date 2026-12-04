@@ -8,22 +8,39 @@ import { spatialIndex } from "./spatial.js";
 
 export function bbox(el) {
   if (isLinear(el)) {
-    const xs = el.points.map(p => p[0] + el.x), ys = el.points.map(p => p[1] + el.y);
-    const x = Math.min(...xs), y = Math.min(...ys);
-    return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y };
+    const pts = el.points, ex = el.x, ey = el.y;
+    if (!pts || !pts.length) return { x: ex, y: ey, w: 0, h: 0 };
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (let i = 0; i < pts.length; i++) {
+      const px = pts[i][0] + ex, py = pts[i][1] + ey;
+      if (px < x0) x0 = px;
+      if (px > x1) x1 = px;
+      if (py < y0) y0 = py;
+      if (py > y1) y1 = py;
+    }
+    return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
   }
   if (el.type === "text" && !el.containerId) {
     const s = textSize(el.text, el.fontSize, el.lineHeight, el.fontFamily);
     return { x: el.x, y: el.y, w: Math.max(el.width, s.w), h: Math.max(el.height, s.h) };
   }
-  const x = Math.min(el.x, el.x + el.width), y = Math.min(el.y, el.y + el.height);
-  return { x, y, w: Math.abs(el.width), h: Math.abs(el.height) };
+  const x = el.width < 0 ? el.x + el.width : el.x;
+  const y = el.height < 0 ? el.y + el.height : el.y;
+  return { x, y, w: el.width < 0 ? -el.width : el.width, h: el.height < 0 ? -el.height : el.height };
 }
 
 export function unionBox(boxes) {
-  if (!boxes.length) return null;
-  const x0 = Math.min(...boxes.map(b => b.x)), y0 = Math.min(...boxes.map(b => b.y));
-  const x1 = Math.max(...boxes.map(b => b.x + b.w)), y1 = Math.max(...boxes.map(b => b.y + b.h));
+  const len = boxes.length;
+  if (!len) return null;
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (let i = 0; i < len; i++) {
+    const b = boxes[i];
+    if (b.x < x0) x0 = b.x;
+    if (b.y < y0) y0 = b.y;
+    const bx1 = b.x + b.w, by1 = b.y + b.h;
+    if (bx1 > x1) x1 = bx1;
+    if (by1 > y1) y1 = by1;
+  }
   return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
 }
 
@@ -159,7 +176,7 @@ export function hitTest(doc, p, tol = 6, opts) {
 
 // The topmost shape whose box contains p (arrow binding targets).
 export function shapeAt(doc, p, except) {
-  const els = doc.visible();
+  const els = spatialIndex(doc).queryPoint(p.x, p.y, 20);
   for (let i = els.length - 1; i >= 0; i--) {
     const el = els[i];
     if (!isShape(el) || el.type === "frame" || el.id === except) continue;
@@ -173,7 +190,7 @@ export const bindable = el => isShape(el) || isMedia(el);
 // On the shape itself (inside, or within `pad` of its outline): a diamond's or an ellipse's
 // empty box corners don't count; frames are hollow containers so only their outline binds.
 export function bindTargetAt(doc, p, except, pad = 4) {
-  const els = doc.visible();
+  const els = spatialIndex(doc).queryPoint(p.x, p.y, pad + 16);
   for (let i = els.length - 1; i >= 0; i--) {
     const el = els[i];
     if (!bindable(el) || el.id === except) continue;
@@ -326,7 +343,7 @@ export function portsOf(el, gap = 6) {
 // The connection point within `tol` of p, on any bindable shape but `except`.
 export function portAt(doc, p, tol, except) {
   let best = null;
-  for (const el of doc.visible()) {
+  for (const el of spatialIndex(doc).queryPoint(p.x, p.y, tol + 16)) {
     if (!bindable(el) || el.id === except) continue;
     for (const port of portsOf(el)) {
       const d = Math.hypot(port.at[0] - p.x, port.at[1] - p.y);
@@ -347,7 +364,7 @@ export function portAt(doc, p, tol, except) {
  */
 export function perimeterAt(doc, p, tol, except = null, { portTol, cornerTol } = {}) {
   let best = null;
-  for (const el of doc.visible()) {
+  for (const el of spatialIndex(doc).queryPoint(p.x, p.y, tol + 16)) {
     if (!bindable(el) || el.id === except) continue;
     const hit = closestPerimeterPoint(el, p);
     if (hit.d <= tol && (!best || hit.d <= best.d + 1e-6)) best = { el, ...hit };

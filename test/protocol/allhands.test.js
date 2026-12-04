@@ -21,6 +21,9 @@ import {
   maskAuthor,
 } from "../../packages/protocol/allhands.js";
 import { Records } from "../../packages/protocol/records.js";
+import { Room } from "../../packages/protocol/room.js";
+import { Replica } from "../../packages/protocol/replica.js";
+import { MemoryLog } from "../../packages/protocol/ports.js";
 
 // ---- Live Polls ----
 
@@ -312,4 +315,54 @@ test("Records validates, applies, snapshots, and restores poll & Q&A actions wit
   const rebuilt = new Records(snap);
   expect(rebuilt.toJSON()).toEqual(r.toJSON());
   expect(rebuilt.chars).toBe(r.chars);
+});
+
+test("Folder checkpoint and Replica.recordsState preserve polls and questions across checkpoints and pending ops", () => {
+  // 1. Incremental fold / checkpoint must preserve polls and questions on rebuild.
+  const log = new MemoryLog();
+  const room = new Room({ board: "b-ah", tenant: "t-ah", log, now: () => 1000, auto: false });
+  const entry1 = {
+    seq: 1, board: "b-ah", tenant: "t-ah", stream: "records", by: "u-ed", name: "Ed", id: "c1:1", at: 1000, rv: 1,
+    op: createPollRecord({ id: "p1", question: "Ship it?", options: ["Yes", "No"] }),
+  };
+  const entry2 = {
+    seq: 2, board: "b-ah", tenant: "t-ah", stream: "records", by: "u-com", name: "Cy", id: "c2:1", at: 1001, rv: 1,
+    op: votePollRecord({ pollId: "p1", optionIndex: 0 }),
+  };
+  const entry3 = {
+    seq: 3, board: "b-ah", tenant: "t-ah", stream: "records", by: "u-com", name: "Cy", id: "c2:2", at: 1002, rv: 1,
+    op: createQuestionRecord({ id: "q1", text: "Any ETA?" }),
+  };
+  log.append([entry1, entry2, entry3], 0);
+  for (const e of [entry1, entry2, entry3]) { room.applyEntry(e); room.keep(e); }
+  room.resolved = 3;
+
+  const cp = room.checkpoint();
+  expect(cp.records.polls).toHaveLength(1);
+  expect(cp.records.polls[0].votes).toEqual({ "u-com": 0 });
+  expect(cp.records.questions).toHaveLength(1);
+  expect(cp.records.questions[0].text).toBe("Any ETA?");
+
+  const rebuilt = Room.rebuild({ checkpoint: cp, entries: [entry3], board: "b-ah", tenant: "t-ah", log, auto: false });
+  expect(rebuilt.state().records).toEqual(room.state().records);
+
+  // 2. Replica.recordsState() with pending record ops must preserve polls/questions AND overlay pending poll/qa actions.
+  const rep = new Replica({ client: "web", session: "s1", now: () => 2000 });
+  rep.connectMessages("tok", "b-ah");
+  rep.receive({ t: "welcome", seq: 3, role: "editor", user: "u-ed", high: 0, horizon: 0, rv: 1, room: { board: "b-ah", epoch: 1 } });
+  rep.receive({ t: "snapshot", seq: 3, streams: cp.streams, appSeq: cp.appSeq, records: cp.records, noteAuthor: [] });
+
+  // Pending comment thread op must NOT wipe confirmed polls/questions.
+  rep.local("records", { do: "thread", id: "th-1", anchor: { point: { x: 10, y: 20 } }, text: "Hi" });
+  const s1 = rep.recordsState();
+  expect(s1.threads).toHaveLength(1);
+  expect(s1.polls).toHaveLength(1);
+  expect(s1.questions).toHaveLength(1);
+
+  // Pending poll.vote and qa.upvote must reflect optimistically in recordsState().
+  rep.local("records", votePollRecord({ pollId: "p1", optionIndex: 1 }));
+  rep.local("records", upvoteQuestionRecord({ questionId: "q1" }));
+  const s2 = rep.recordsState();
+  expect(s2.polls[0].votes).toEqual({ "u-com": 0, "u-ed": 1 });
+  expect(s2.questions[0].upvoters).toEqual(["u-ed"]);
 });

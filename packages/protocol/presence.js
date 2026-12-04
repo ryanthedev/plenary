@@ -75,12 +75,19 @@ export function presenceLimiter(now) {
  */
 export function presenceCoalescer() {
   let latest = new Map(), each = [];
-  const key = (user, client, rest) => JSON.stringify([user, client, rest]);
+  // Length-prefixed injective keys: collision-free for arbitrary strings without JSON.stringify overhead.
+  const baseKey = (user, client) => `${user.length}:${user}|${client.length}:${client}`;
   return {
     add(user, client, msg) {
-      if (msg.k === "cursor") latest.set(key(user, client, "cursor"), { user, client, k: "cursor", x: msg.x, y: msg.y });
-      else if (msg.k === "select") latest.set(key(user, client, "select"), { user, client, k: "select", stream: msg.stream, ids: msg.ids });
-      else if (msg.k === "preview") for (const el of msg.elements) latest.set(key(user, client, ["preview", msg.stream, el.id]), { user, client, k: "preview", stream: msg.stream, elements: [el] });
+      if (msg.k === "cursor") latest.set(`${baseKey(user, client)}|c`, { user, client, k: "cursor", x: msg.x, y: msg.y });
+      else if (msg.k === "select") latest.set(`${baseKey(user, client)}|s`, { user, client, k: "select", stream: msg.stream, ids: msg.ids });
+      else if (msg.k === "preview") {
+        const pre = `${baseKey(user, client)}|p|${msg.stream.length}:${msg.stream}|`;
+        for (let i = 0; i < msg.elements.length; i++) {
+          const el = msg.elements[i];
+          latest.set(pre + el.id, { user, client, k: "preview", stream: msg.stream, elements: [el] });
+        }
+      }
       else if (msg.k === "laser") each.push({ user, client, k: "laser", pts: msg.pts });
       else if (msg.k === "emote") each.push({ user, client, k: "emote", e: msg.e });
     },

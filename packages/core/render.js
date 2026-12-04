@@ -22,8 +22,9 @@ import { metaOf, formatMetaBadgeText } from "./metadata.js";
 const geoCache = new WeakMap();
 const _f64 = new Float64Array(1);
 const _u32 = new Uint32Array(_f64.buffer);
-function pointsSig(pts) {
-  if (!pts || !pts.length) return "";
+const _ptHash = new Uint32Array(2);
+function hashPoints(pts) {
+  if (!pts || !pts.length) { _ptHash[0] = 0; _ptHash[1] = 0; return 0; }
   let h1 = 2166136261 >>> 0, h2 = 335903614 >>> 0;
   for (let i = 0; i < pts.length; i++) {
     const p = pts[i];
@@ -36,20 +37,35 @@ function pointsSig(pts) {
     h1 = Math.imul(h1 ^ _u32[1], 16777619) >>> 0;
     h2 = Math.imul(h2 ^ (_u32[1] ^ (i << 5)), 3266489917) >>> 0;
   }
-  return `${pts.length}:${h1.toString(36)}:${h2.toString(36)}`;
+  _ptHash[0] = h1; _ptHash[1] = h2;
+  return pts.length;
 }
-const geoSig = el => `${el.version ?? 0}:${el.versionNonce ?? 0}:${el.x}:${el.y}:${el.width}:${el.height}:${el.angle ?? 0}:${el.roundness?.type ?? ""}:${el.elbowed ? 1 : 0}:${pointsSig(el.points)}`;
+function scalarMatch(hit, el) {
+  return (
+    hit.ver === (el.version ?? 0) &&
+    hit.nonce === (el.versionNonce ?? 0) &&
+    hit.x === el.x && hit.y === el.y &&
+    hit.w === el.width && hit.h === el.height &&
+    hit.a === (el.angle ?? 0) &&
+    hit.rt === (el.roundness?.type ?? "") &&
+    hit.eb === (el.elbowed ? 1 : 0)
+  );
+}
 
 function cachedOutline(el, stats) {
-  const sig = geoSig(el);
   const hit = geoCache.get(el);
-  if (hit && hit.sig === sig && hit.outline) {
+  if (hit && hit.outline && scalarMatch(hit, el)) {
     if (stats) stats.cacheHits = (stats.cacheHits ?? 0) + 1;
     return hit.outline;
   }
   if (stats) stats.cacheMisses = (stats.cacheMisses ?? 0) + 1;
   const pts = outlinePoints(el);
-  geoCache.set(el, { ...(hit?.sig === sig ? hit : { sig }), outline: pts });
+  geoCache.set(el, {
+    ver: el.version ?? 0, nonce: el.versionNonce ?? 0,
+    x: el.x, y: el.y, w: el.width, h: el.height,
+    a: el.angle ?? 0, rt: el.roundness?.type ?? "", eb: el.elbowed ? 1 : 0,
+    outline: pts,
+  });
   return pts;
 }
 
@@ -59,15 +75,21 @@ function cachedLinear(doc, el, stats) {
     if (stats) stats.cacheMisses = (stats.cacheMisses ?? 0) + 1;
     return el.type === "freedraw" ? resolvedPoints(doc, el) : drawnPoints(doc, el);
   }
-  const sig = geoSig(el);
+  const pLen = hashPoints(el.points);
+  const h1 = _ptHash[0], h2 = _ptHash[1];
   const hit = geoCache.get(el);
-  if (hit && hit.sig === sig && hit.linear) {
+  if (hit && hit.linear && hit.pLen === pLen && hit.h1 === h1 && hit.h2 === h2 && scalarMatch(hit, el)) {
     if (stats) stats.cacheHits = (stats.cacheHits ?? 0) + 1;
     return hit.linear;
   }
   if (stats) stats.cacheMisses = (stats.cacheMisses ?? 0) + 1;
   const pts = el.type === "freedraw" ? resolvedPoints(doc, el) : drawnPoints(doc, el);
-  geoCache.set(el, { ...(hit?.sig === sig ? hit : { sig }), linear: pts });
+  geoCache.set(el, {
+    ver: el.version ?? 0, nonce: el.versionNonce ?? 0,
+    x: el.x, y: el.y, w: el.width, h: el.height,
+    a: el.angle ?? 0, rt: el.roundness?.type ?? "", eb: el.elbowed ? 1 : 0,
+    pLen, h1, h2, linear: pts,
+  });
   return pts;
 }
 

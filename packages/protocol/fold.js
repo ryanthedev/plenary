@@ -76,6 +76,18 @@ export class Folder {
     }
     const threads = [];
     for (const t of sh.records.threads.values()) { threads.push(Records.threadJSON(t)); if (this.spend(1 + t.comments.length)) yield; }
+    /** @type {{ threads: object[], polls?: object[], questions?: object[] }} */
+    const records = { threads };
+    if (sh.records.polls.size) {
+      const polls = [];
+      for (const p of sh.records.polls.values()) { polls.push(Records.pollJSON(p)); if (this.spend(1 + p.votes.size)) yield; }
+      records.polls = polls;
+    }
+    if (sh.records.questions.size) {
+      const questions = [];
+      for (const q of sh.records.questions.values()) { questions.push(Records.questionJSON(q)); if (this.spend(1 + q.upvoters.size)) yield; }
+      records.questions = questions;
+    }
     const list = [];
     for (const r of sh.clients.values()) {
       list.push({ user: r.user, client: r.client, high: r.high, last: r.last, recent: r.recent });   // the shadow dies with the job: its arrays are the checkpoint's
@@ -85,7 +97,7 @@ export class Folder {
     for (const p of sh.noteAuthor) { noteAuthor.push(p); if (this.spend(1)) yield; }
     return {
       seq: sh.seq, id: sh.last.id, by: sh.last.by, at: sh.last.at, rv: RULES_VERSION,
-      streams, appSeq: clone(sh.appSeq), records: { threads },
+      streams, appSeq: clone(sh.appSeq), records,
       clients: { horizon: sh.horizon, list }, noteAuthor,
     };
   }
@@ -99,6 +111,8 @@ export class Folder {
       sh.appSeq[s] = { ...(cp.appSeq?.[s] ?? {}) };
     }
     for (const raw of cp.records?.threads ?? []) { sh.records.addRaw(raw); if (this.spend(1 + (raw.comments?.length ?? 0))) yield; }
+    for (const raw of cp.records?.polls ?? []) { sh.records.addRawPoll(raw); if (this.spend(1 + Object.keys(raw.votes ?? {}).length)) yield; }
+    for (const raw of cp.records?.questions ?? []) { sh.records.addRawQuestion(raw); if (this.spend(1 + (raw.upvoters?.length ?? 0))) yield; }
     for (const r of cp.clients?.list ?? []) {
       sh.clients.set(keyOf(r.user, r.client), { user: r.user, client: r.client, high: r.high, last: r.last, recent: r.recent.map(p => [p[0], p[1]]) });   // a copy: applyEntry mutates it
       if (this.spend(1 + r.recent.length)) yield;

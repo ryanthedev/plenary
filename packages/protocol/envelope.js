@@ -131,7 +131,18 @@ export function deeperThan(value, max) {
     const v = values.pop(), d = depths.pop();
     if (!v || typeof v !== "object") continue;
     if (d > max) return true;
-    for (const k in v) { const inner = v[k]; if (inner && typeof inner === "object") { values.push(inner); depths.push(d + 1); } }
+    const next = d + 1;
+    if (Array.isArray(v)) {
+      for (let i = 0; i < v.length; i++) {
+        const inner = v[i];
+        if (inner && typeof inner === "object") { values.push(inner); depths.push(next); }
+      }
+    } else {
+      for (const k in v) {
+        const inner = v[k];
+        if (inner && typeof inner === "object") { values.push(inner); depths.push(next); }
+      }
+    }
   }
   return false;
 }

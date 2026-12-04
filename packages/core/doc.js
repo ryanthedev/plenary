@@ -17,10 +17,16 @@ export function wins(incoming, current) {
   return (incoming.versionNonce ?? 0) < (current.versionNonce ?? 0);
 }
 
+const MAX_EDIT_LOG = 256;
+
 export class Doc {
   constructor(scene) {
     /** @type {((layerId: string) => boolean) | null} */
     this._localLayerFilter = null;
+    /** @type {number} */
+    this._structRev = 0;
+    /** @type {{ rev: number, id: string, idx: number, el: any }[]} */
+    this._edits = [];
     this.load(scene);
   }
 
@@ -32,22 +38,56 @@ export class Doc {
     this.appState.herdr.layers = layersOf(this.appState);
     this.files = { ...(scene.files ?? {}) };
     this.rev = (this.rev ?? 0) + 1;
+    this._structRev++;
     this._sorted = null;
+    this._sortedPos = null;
+    this._visible = null;
+    this._visibleRev = -1;
+    this._labels = null;
+    this._edits.length = 0;
   }
 
   get(id) { const el = this.byId.get(id); return el && !el.isDeleted ? el : null; }
   getAny(id) { return this.byId.get(id) ?? null; }
   get layers() { return this.appState.herdr.layers; }
-  layer(id) { return this.layers.find(l => l.id === id) ?? this.layers[0]; }
+  layer(id) {
+    const ls = this.layers;
+    if (ls.length === 1) return ls[0];
+    for (let i = 0; i < ls.length; i++) if (ls[i].id === id) return ls[i];
+    return ls[0];
+  }
 
   // Live elements in paint order: layer order (first is bottom), then z.
   live() {
     if (!this._sorted) {
-      const rank = new Map(this.layers.map((l, i) => [l.id, i]));
-      const arr = [...this.byId.values()].filter(e => !e.isDeleted);
-      const pos = new Map(arr.map((e, i) => [e.id, i]));
-      arr.sort((a, b) => ((rank.get(layerOf(a)) ?? 0) - (rank.get(layerOf(b)) ?? 0)) || (zOf(a) - zOf(b)) || (pos.get(a.id) - pos.get(b.id)));
+      const ls = this.layers;
+      const singleLayer = ls.length === 1;
+      const rank = singleLayer ? null : new Map(ls.map((l, i) => [l.id, i]));
+      const arr = [];
+      let isSorted = true;
+      let prevRank = -Infinity;
+      let prevZ = -Infinity;
+      for (const e of this.byId.values()) {
+        if (!e.isDeleted) {
+          arr.push(e);
+          if (isSorted) {
+            const r = singleLayer ? 0 : (rank.get(layerOf(e)) ?? 0);
+            const z = zOf(e);
+            if (r < prevRank || (r === prevRank && z < prevZ)) isSorted = false;
+            else { prevRank = r; prevZ = z; }
+          }
+        }
+      }
+      if (!isSorted) {
+        // JS Array.prototype.sort is guaranteed stable since ES2019 (preserves insertion order on ties).
+        if (singleLayer) {
+          arr.sort((a, b) => zOf(a) - zOf(b));
+        } else {
+          arr.sort((a, b) => ((rank.get(layerOf(a)) ?? 0) - (rank.get(layerOf(b)) ?? 0)) || (zOf(a) - zOf(b)));
+        }
+      }
       this._sorted = arr;
+      this._sortedPos = null;   // populated lazily on first incremental edit (saves O(N) Map build on read-only/cold paint)
     }
     return this._sorted;
   }
@@ -62,6 +102,10 @@ export class Doc {
     if (this._localLayerFilter === next) return;
     this._localLayerFilter = next;
     this.rev++;
+    this._structRev++;
+    this._visible = null;
+    this._visibleRev = -1;
+    this._edits.length = 0;
   }
 
   /** Effective visibility of a layer for this viewer (respecting any local override without mutating shared state). */
@@ -73,16 +117,39 @@ export class Doc {
 
   // Elements a person can see and touch (visible, unlocked layers).
   visible() {
+    if (this._visible && this._visibleRev === this.rev && this._sorted) return this._visible;
+    const live = this.live();
+    let vis;
     if (this._localLayerFilter) {
       const fn = this._localLayerFilter;
-      return this.live().filter(e => Boolean(fn(layerOf(e))));
+      vis = live.filter(e => Boolean(fn(layerOf(e))));
+    } else {
+      const ls = this.layers;
+      let anyHidden = false;
+      for (let i = 0; i < ls.length; i++) if (!ls[i].visible) { anyHidden = true; break; }
+      if (!anyHidden) vis = live;
+      else {
+        const hidden = new Set();
+        for (let i = 0; i < ls.length; i++) if (!ls[i].visible) hidden.add(ls[i].id);
+        vis = live.filter(e => !hidden.has(layerOf(e)));
+      }
     }
-    const hidden = new Set(this.layers.filter(l => !l.visible).map(l => l.id));
-    return this.live().filter(e => !hidden.has(layerOf(e)));
+    this._visible = vis;
+    this._visibleRev = this.rev;
+    return vis;
   }
   editable(el) { const id = layerOf(el); const l = this.layer(id); return this.isLayerVisible(id) && !l.locked && !el.locked; }
 
-  labelOf(shape) { for (const el of this.byId.values()) if (!el.isDeleted && isLabel(el) && el.containerId === shape.id) return el; return null; }
+  labelOf(shape) {
+    if (!this._labels) {
+      const m = new Map();
+      for (const el of this.byId.values()) {
+        if (!el.isDeleted && isLabel(el) && !m.has(el.containerId)) m.set(el.containerId, el);
+      }
+      this._labels = m;
+    }
+    return this._labels.get(shape.id) ?? null;
+  }
 
   maxZ(layer = BASE_LAYER) { let z = 0; for (const el of this.byId.values()) if (!el.isDeleted && layerOf(el) === layer) z = Math.max(z, zOf(el)); return z; }
   minZ(layer = BASE_LAYER) { let z = 0; for (const el of this.byId.values()) if (!el.isDeleted && layerOf(el) === layer) z = Math.min(z, zOf(el)); return z; }
@@ -91,10 +158,50 @@ export class Doc {
   // just built from the current state). Returns the ids that changed.
   apply(op, { force = false } = {}) {
     const changed = [];
+    let canPatch = this._sorted !== null && !op.appState && (!this._visible || this._visible === this._sorted);
+    /** @type {{ id: string, idx: number, el: any }[] | null} */
+    let patched = canPatch ? [] : null;
     for (const el of op.elements ?? []) {
-      if (!force && !wins(el, this.byId.get(el.id))) continue;
-      this.byId.set(el.id, clone(el));
+      const prev = this.byId.get(el.id);
+      if (!force && !wins(el, prev)) continue;
+      const cloned = clone(el);
+      this.byId.set(el.id, cloned);
       changed.push(el.id);
+
+      // Maintain O(1) containerId -> label cache when populated.
+      if (this._labels && ((prev && isLabel(prev)) || isLabel(cloned))) {
+        if (!cloned.isDeleted && isLabel(cloned) && (!prev || (isLabel(prev) && prev.containerId === cloned.containerId))) {
+          const curLbl = this._labels.get(cloned.containerId);
+          if (!curLbl || curLbl === prev) this._labels.set(cloned.containerId, cloned);
+          else this._labels = null;
+        } else {
+          this._labels = null;
+        }
+      }
+
+      if (canPatch) {
+        if (
+          prev && !prev.isDeleted && !cloned.isDeleted &&
+          layerOf(prev) === layerOf(cloned) &&
+          zOf(prev) === zOf(cloned) &&
+          prev.containerId === cloned.containerId
+        ) {
+          if (!this._sortedPos) {
+            const pos = new Map();
+            const s = this._sorted;
+            for (let i = 0; i < s.length; i++) pos.set(s[i].id, i);
+            this._sortedPos = pos;
+          }
+          const idx = this._sortedPos.get(el.id);
+          if (idx !== undefined) {
+            patched.push({ id: el.id, idx, el: cloned });
+          } else {
+            canPatch = false;
+          }
+        } else {
+          canPatch = false;
+        }
+      }
     }
     for (const [id, f] of Object.entries(op.files ?? {})) {
       if (this.files[id] || !f || (typeof f.dataURL !== "string" && typeof f.url !== "string" && !(f.bytes instanceof Uint8Array))) continue;
@@ -104,8 +211,34 @@ export class Doc {
     if (op.appState) {
       this.appState.herdr = { ...this.appState.herdr, ...op.appState };
       changed.push("$appState");
+      canPatch = false;
     }
-    if (changed.length) { this.rev++; this._sorted = null; }
+    if (changed.length) {
+      this.rev++;
+      if (canPatch && patched && (!this._visible || this._visible === this._sorted)) {
+        for (let i = 0; i < patched.length; i++) {
+          const p = patched[i];
+          this._sorted[p.idx] = p.el;
+        }
+        if (this._visible === this._sorted) this._visibleRev = this.rev;
+        if (this._edits.length + patched.length <= MAX_EDIT_LOG) {
+          for (let i = 0; i < patched.length; i++) {
+            const p = patched[i];
+            this._edits.push({ rev: this.rev, id: p.id, idx: p.idx, el: p.el });
+          }
+        } else {
+          this._structRev++;
+          this._edits.length = 0;
+        }
+      } else {
+        this._sorted = null;
+        this._sortedPos = null;
+        this._visible = null;
+        this._visibleRev = -1;
+        this._structRev++;
+        this._edits.length = 0;
+      }
+    }
     return changed;
   }
 

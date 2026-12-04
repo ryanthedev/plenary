@@ -7,11 +7,12 @@
 
 import { CAPS, canModerate } from "./envelope.js";
 import { isAllHandsAction, allhandsProblem, MAX_POLLS, MAX_QUESTIONS } from "./allhands.js";
+import { clone } from "../core/model.js";
 
 const bad = message => ({ code: "bad-op", message });
 const limit = message => ({ code: "limit", message });
 const forbidden = message => ({ code: "forbidden", message });
-const copy = v => JSON.parse(JSON.stringify(v));
+const copy = clone;
 
 // Size is a function of the state alone (not of how it was reached), so a rebuilt room counts the same.
 const THREAD_CHARS = 64, COMMENT_CHARS = 64, REACTION_CHARS = 8;
@@ -121,6 +122,20 @@ export class Records {
     return t._json ?? (t._json = threadToJSON(t));
   }
 
+  /** Plain snapshot JSON for one poll, cached per poll until it mutates. */
+  pollJSON(id) {
+    const p = this.polls.get(id);
+    if (!p) return null;
+    return p._json ?? (p._json = pollToJSON(p));
+  }
+
+  /** Plain snapshot JSON for one Q&A question, cached per question until it mutates. */
+  questionJSON(id) {
+    const q = this.questions.get(id);
+    if (!q) return null;
+    return q._json ?? (q._json = questionToJSON(q));
+  }
+
   /** The snapshot shape: plain data, tombstones included. Reuses cached per-thread JSON for untouched threads. */
   toJSON() {
     const threads = [];
@@ -144,6 +159,16 @@ export class Records {
   /** One thread in the snapshot shape (a copy; the incremental fold calls it a slice of threads at a time). */
   static threadJSON(t) {
     return threadToJSON(t);
+  }
+
+  /** One poll in the snapshot shape (a copy; used by incremental fold). */
+  static pollJSON(p) {
+    return pollToJSON(p);
+  }
+
+  /** One Q&A question in the snapshot shape (a copy; used by incremental fold). */
+  static questionJSON(q) {
+    return questionToJSON(q);
   }
 
   static hidden(t) { return t.comments[0].deleted !== undefined; }

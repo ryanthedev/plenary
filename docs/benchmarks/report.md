@@ -4,12 +4,12 @@
 
 ## Summary Highlights
 
-- **10,000-element warm pan/zoom**: **0.409 ms** p50 / **0.976 ms** p95 (60 Hz: **PASS**, 120 Hz: **PASS**), spatial `hitTest` **10.34×** faster than linear scan.
-- **25,000-element warm pan/zoom**: **0.910 ms** p50 / **1.412 ms** p95 (60 Hz: **PASS**, 120 Hz: **PASS**), spatial `hitTest` **12.83×** faster than linear scan.
-- **Protocol `Room` throughput**: **78,902 ops/s** (0.012 ms p50 / 0.016 ms p95 per op; 3,200 acks, 0 refused; in-memory `MemoryLog`, single connection).
-- **`Replica.recordsState()` incremental cache**: **16.15×** faster than cold cache on 1,200 comments (400 threads, 1 pending op).
-- **F9 Snapshot (10,000 elements)**: **5.02 MiB** raw JSON → **287.7 KiB** gzip (**17.86×** ratio, **94.4%** smaller); gzip in **14.19 ms**, gunzip in **2.031 ms**.
-- **Presence overlay frame (`step() + view()`, 200 concurrent peers + live strokes)**: **48.3 µs** p50 / **57.5 µs** p95 per frame (**0.69%** of 120 Hz budget).
+- **10,000-element warm pan/zoom**: **0.368 ms** p50 / **0.849 ms** p95 (60 Hz: **PASS**, 120 Hz: **PASS**), spatial `hitTest` **10.33×** faster than linear scan.
+- **25,000-element warm pan/zoom**: **0.840 ms** p50 / **1.092 ms** p95 (60 Hz: **PASS**, 120 Hz: **PASS**), spatial `hitTest` **11.79×** faster than linear scan.
+- **Protocol `Room` throughput**: **182,239 ops/s** (0.004 ms p50 / 0.005 ms p95 per op; 3,200 acks, 0 refused; in-memory `MemoryLog`, single connection).
+- **`Replica.recordsState()` incremental cache**: **12.71×** faster than cold cache on 1,200 comments (400 threads, 1 pending op).
+- **F9 Snapshot (10,000 elements)**: **5.02 MiB** raw JSON → **287.7 KiB** gzip (**17.86×** ratio, **94.4%** smaller); gzip in **14.61 ms**, gunzip in **2.102 ms**.
+- **Presence overlay frame (`step() + view()`, 200 concurrent peers + live strokes)**: **27.1 µs** p50 / **45.9 µs** p95 per frame (**0.55%** of 120 Hz budget).
 
 ## Environment
 
@@ -18,11 +18,11 @@
 | Platform / Arch | `darwin/arm64` |
 | CPU | Apple M2 Max (12 logical cores) |
 | System Memory | 64.00 GiB |
-| Runtime | Bun `1.4.4` |
-| Git Commit | `f191019` |
-| Timestamp (UTC) | `2026-11-23T13:48:05.751Z` |
-| Benchmark Mode | `full` (3194.4 ms wall time) |
-| Process Memory Delta (post-GC) | RSS 56.75 MiB (10.73 MiB → 67.49 MiB), Heap 2.96 MiB |
+| Runtime | Bun `1.4.5` |
+| Git Commit | `395f2b3` |
+| Timestamp (UTC) | `2026-11-25T14:22:46.543Z` |
+| Benchmark Mode | `full` (2152.3 ms wall time) |
+| Process Memory Delta (post-GC) | RSS 129.70 MiB (13.03 MiB → 142.74 MiB), Heap 28.64 MiB |
 
 ---
 
@@ -34,25 +34,25 @@ Deterministic mixed-element boards (rectangles, ellipses, diamonds, bound & unbo
 
 | Elements | Operation | n | p50 | p95 | p99 | min | max | mean | 60 Hz (16.67 ms) | 120 Hz (8.33 ms) |
 | ---: | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: | :---: |
-| 1,000 | Cold paint (fresh Doc) | 15 | 0.853 ms | 1.738 ms | — | 0.733 ms | 1.765 ms | 1.030 ms | PASS | PASS |
-| 1,000 | Warm pan/zoom (~87 visited) | 100 | 0.155 ms | 0.294 ms | 1.010 ms | 0.094 ms | 1.212 ms | 0.191 ms | PASS | PASS |
-| 1,000 | 1-element edit repaint | 100 | 0.679 ms | 1.334 ms | 1.499 ms | 0.592 ms | 1.568 ms | 0.756 ms | PASS | PASS |
-| 10,000 | Cold paint (fresh Doc) | 15 | 4.472 ms | 6.744 ms | — | 3.564 ms | 6.795 ms | 4.914 ms | PASS | PASS |
-| 10,000 | Warm pan/zoom (~543 visited) | 100 | 0.409 ms | 0.976 ms | 1.156 ms | 0.363 ms | 1.519 ms | 0.472 ms | PASS | PASS |
-| 10,000 | 1-element edit repaint | 100 | 4.269 ms | 5.887 ms | 6.005 ms | 3.436 ms | 7.387 ms | 4.518 ms | PASS | PASS |
-| 25,000 | Cold paint (fresh Doc) | 7 | 12.10 ms | 13.56 ms | — | 10.45 ms | 13.93 ms | 11.92 ms | PASS | FAIL |
-| 25,000 | Warm pan/zoom (~1290 visited) | 100 | 0.910 ms | 1.412 ms | 1.770 ms | 0.785 ms | 1.970 ms | 0.992 ms | PASS | PASS |
-| 25,000 | 1-element edit repaint | 30 | 11.95 ms | 14.05 ms | — | 9.765 ms | 14.57 ms | 11.99 ms | PASS | FAIL |
+| 1,000 | Cold paint (fresh Doc) | 15 | 0.582 ms | 1.723 ms | — | 0.430 ms | 1.836 ms | 0.759 ms | PASS | PASS |
+| 1,000 | Warm pan/zoom (~87 visited) | 100 | 0.150 ms | 0.478 ms | 1.558 ms | 0.095 ms | 4.498 ms | 0.244 ms | PASS | PASS |
+| 1,000 | 1-element edit repaint | 100 | 0.117 ms | 0.224 ms | 0.683 ms | 0.097 ms | 0.856 ms | 0.143 ms | PASS | PASS |
+| 10,000 | Cold paint (fresh Doc) | 15 | 2.475 ms | 3.688 ms | — | 1.847 ms | 4.882 ms | 2.602 ms | PASS | PASS |
+| 10,000 | Warm pan/zoom (~543 visited) | 100 | 0.368 ms | 0.849 ms | 1.466 ms | 0.328 ms | 1.543 ms | 0.432 ms | PASS | PASS |
+| 10,000 | 1-element edit repaint | 100 | 0.358 ms | 0.706 ms | 1.028 ms | 0.319 ms | 1.325 ms | 0.407 ms | PASS | PASS |
+| 25,000 | Cold paint (fresh Doc) | 7 | 5.253 ms | 5.440 ms | — | 4.415 ms | 5.466 ms | 5.069 ms | PASS | PASS |
+| 25,000 | Warm pan/zoom (~1290 visited) | 100 | 0.840 ms | 1.092 ms | 1.808 ms | 0.747 ms | 2.434 ms | 0.911 ms | PASS | PASS |
+| 25,000 | 1-element edit repaint | 30 | 0.848 ms | 1.459 ms | — | 0.735 ms | 1.942 ms | 0.928 ms | PASS | PASS |
 
-> **Note on 25,000-element 1-element edit repaint**: `Doc.apply()` bumps `doc.rev` and clears `doc._sorted`, which triggers a full `SpatialIndex` grid rebuild across all 25,000 elements on the next `paintScene()` call. Consequently, single-edit repaint latency tracks cold-paint latency at 25k elements (passing 60 Hz, exceeding 120 Hz), whereas warm pan/zoom stays under 1.5 ms.
+> **Note on 25,000-element 1-element edit repaint**: `Doc.apply()` patches in-place edits directly into `doc._sorted` and records a bounded dirty-edit log, letting `SpatialIndex` update only the modified element (and any bound container labels) instead of rebuilding all 25,000 elements. Single-edit repaints now track warm pan/zoom latency and stay well inside the 120 Hz budget.
 
 ### Spatial `hitTest` vs Linear Scan
 
 | Elements | n | Avg Checked | Spatial p50 | Spatial p95 | Spatial p99 | Linear p50 | Linear p95 | Speedup (p50) | Speedup (mean) |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1,000 | 100 | 54 | 0.025 ms | 0.044 ms | 0.058 ms | 0.182 ms | 0.299 ms | **7.14×** | 7.18× |
-| 10,000 | 100 | 504 | 0.147 ms | 0.193 ms | 0.566 ms | 1.519 ms | 2.174 ms | **10.34×** | 9.4× |
-| 25,000 | 100 | 1254 | 0.333 ms | 0.496 ms | 1.044 ms | 4.276 ms | 4.983 ms | **12.83×** | 11.32× |
+| 1,000 | 100 | 54 | 0.025 ms | 0.048 ms | 0.161 ms | 0.165 ms | 0.321 ms | **6.58×** | 5.46× |
+| 10,000 | 100 | 504 | 0.134 ms | 0.155 ms | 0.191 ms | 1.381 ms | 2.029 ms | **10.33×** | 10.11× |
+| 25,000 | 100 | 1254 | 0.308 ms | 0.435 ms | 0.714 ms | 3.634 ms | 4.120 ms | **11.79×** | 10.58× |
 
 ---
 
@@ -64,7 +64,7 @@ Deterministic mixed-element boards (rectangles, ellipses, diamonds, bound & unbo
 
 | Throughput Ops | Latency n | Throughput | p50 | p95 | p99 | min | max | mean |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 2,000 | 1000 | **78,902 ops/s** | 0.012 ms | 0.016 ms | 0.028 ms | 0.010 ms | 0.077 ms | 0.013 ms |
+| 2,000 | 1000 | **182,239 ops/s** | 0.004 ms | 0.005 ms | 0.007 ms | 0.003 ms | 0.019 ms | 0.004 ms |
 
 ### `Replica.recordsState()` Incremental Cache
 
@@ -72,15 +72,15 @@ Dataset: **400 threads** / **1,200 comments** with reactions. Both paths execute
 
 | Path | n | p50 | p95 | p99 | min | max | mean | Speedup |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Cold cache (first call after snapshot) | 100 | 0.262 ms | 0.336 ms | 0.928 ms | 0.217 ms | 1.001 ms | 0.277 ms | 1.00× |
-| Warm incremental cache (1 pending op) | 100 | 0.016 ms | 0.021 ms | 0.026 ms | 0.015 ms | 0.055 ms | 0.017 ms | **16.15×** (16.2× mean) |
+| Cold cache (first call after snapshot) | 100 | 0.197 ms | 0.252 ms | 0.319 ms | 0.167 ms | 0.334 ms | 0.201 ms | 1.00× |
+| Warm incremental cache (1 pending op) | 100 | 0.015 ms | 0.020 ms | 0.027 ms | 0.014 ms | 0.028 ms | 0.016 ms | **12.71×** (12.41× mean) |
 
 ### F9 Snapshot Codec & Compression (`Bun.gzipSync`)
 
 | Elements | n | Raw JSON | Gzipped | Ratio | Savings | JSON Encode (p50 / p95) | Gzip (p50 / p95) | Gunzip (p50 / p95) | JSON Decode (p50 / p95) |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1,000 | 30 | 513.9 KiB | 30.3 KiB | **16.95×** | 94.1% | 1.508 ms / 1.772 ms | 1.435 ms / 1.576 ms | 0.224 ms / 0.247 ms | 0.764 ms / 0.828 ms |
-| 10,000 | 15 | 5.02 MiB | 287.7 KiB | **17.86×** | 94.4% | 15.21 ms / 15.95 ms | 14.19 ms / 14.78 ms | 2.031 ms / 2.336 ms | 6.974 ms / 7.854 ms |
+| 1,000 | 30 | 513.9 KiB | 30.3 KiB | **16.95×** | 94.1% | 1.584 ms / 1.774 ms | 1.408 ms / 1.482 ms | 0.211 ms / 0.227 ms | 0.747 ms / 0.795 ms |
+| 10,000 | 15 | 5.02 MiB | 287.7 KiB | **17.86×** | 94.4% | 15.50 ms / 15.89 ms | 14.61 ms / 14.87 ms | 2.102 ms / 2.271 ms | 7.074 ms / 8.291 ms |
 
 ---
 
@@ -90,8 +90,24 @@ Concurrent remote editors with actively moving cursors and live freedraw stroke 
 
 | Concurrent Peers | n | Cursors + Previews | p50 (µs / ms) | p95 (µs / ms) | p99 (µs / ms) | mean (µs) | % of 120 Hz Budget (p50 / p95) | 120 Hz |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |
-| 50 | 300 | 50 + 50 | 20.9 µs (0.021 ms) | 28.3 µs (0.028 ms) | 32.5 µs (0.033 ms) | 19.2 µs | 0.25% / 0.34% | PASS |
-| 200 | 300 | 200 + 200 | 48.3 µs (0.048 ms) | 57.5 µs (0.058 ms) | 62.7 µs (0.063 ms) | 52.3 µs | 0.58% / 0.69% | PASS |
+| 50 | 300 | 50 + 50 | 15 µs (0.015 ms) | 21.5 µs (0.021 ms) | 25.8 µs (0.026 ms) | 14.1 µs | 0.18% / 0.26% | PASS |
+| 200 | 300 | 200 + 200 | 27.1 µs (0.027 ms) | 45.9 µs (0.046 ms) | 50.7 µs (0.051 ms) | 31.5 µs | 0.33% / 0.55% | PASS |
+
+---
+
+## 4. Critical Hotspots & Memory
+
+| Workload | Scale | n | p50 | p95 | mean | Notes |
+| :--- | :--- | ---: | ---: | ---: | ---: | :--- |
+| Arrow snapping (`bindingAt`) | 10,000 els | 60 | 0.025 ms | 0.045 ms | 0.028 ms | 68 snaps |
+| Container label lookup (`doc.labelOf` ×100) | 10,000 els | 40 | 0.007 ms | 0.008 ms | 0.005 ms | 414 found |
+| Element `clone()` (×500 mixed els) | 2,501,251 clones/s | 50 | 0.199 ms | 0.213 ms | 0.200 ms | mixed scene elements |
+| `presenceCoalescer` add + flush | 200 peers (400 msgs/tick) | 120 | 0.052 ms | 0.063 ms | 0.053 ms | cursors + previews |
+
+### Memory Footprint & Allocation Rate
+
+- **`SpatialIndex` retained heap (10,000 elements, 7,111 grid cells)**: **1.29 MiB**
+- **25,000-element 1-edit repaint heap allocation (uncollected delta / op across 30 edits)**: **6.1 KiB**
 
 ---
 

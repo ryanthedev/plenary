@@ -220,7 +220,11 @@ export function gateway({ auth, registry, store, bus, rooms, log = quietLogger, 
   /** Forget everything queued for a connection. */
   /** The welcome's `can` (PROTOCOL.md § Messages): each key only when true; null when neither holds. */
   const canOf = c => (c.share || c.move ? { ...(c.share ? { share: true } : {}), ...(c.move ? { move: true } : {}) } : null);
-  const dropQueue = c => { if (!c.out) return; for (const item of c.out) if (item.shared) release(item.shared); c.out.length = 0; c.outBytes = 0; c.waitSince = 0; };
+  const dropQueue = c => {
+    if (!c.out) return;
+    for (let i = c.outHead ?? 0; i < c.out.length; i++) if (c.out[i].shared) release(c.out[i].shared);
+    c.out.length = 0; c.outHead = 0; c.outBytes = 0; c.waitSince = 0;
+  };
 
   const end = (ws, code, reason) => {
     const c = ws.data;
@@ -271,8 +275,9 @@ export function gateway({ auth, registry, store, bus, rooms, log = quietLogger, 
     if (c.flushing) return;
     c.flushing = true;
     try {
-      while (c.state === "live" && c.out.length && !c.blocked) {
-        const item = c.out[0];
+      let observed = false;
+      while (c.state === "live" && c.outHead < c.out.length && !c.blocked) {
+        const item = c.out[c.outHead];
         if (item.shared) {
           const scope = noRoom(c, item.len);
           if (scope) {
@@ -295,14 +300,17 @@ export function gateway({ auth, registry, store, bus, rooms, log = quietLogger, 
         try { sent = ws.send(item.data); } catch { cut(ws, "send failed"); return; }
         if (sent === 0) { log.error("outbound frame dropped by the transport", { conn: c.id, board: c.board, bytes: item.len, buffered: c.buffered, backpressureLimit }); cut(ws, "frame dropped by the transport"); return; }   // never a silent gap: it reconnects and catches up
         c.lastOut = now();
-        c.out.shift();
+        c.out[c.outHead++] = null;
+        if (c.outHead === c.out.length) { c.out.length = 0; c.outHead = 0; }
+        else if (c.outHead >= 64) { c.out.splice(0, c.outHead); c.outHead = 0; }
         if (item.shared) release(item.shared); else c.outBytes -= item.len;
         if (sent === -1) c.blocked = true;
         observe(ws);                                     // the next frame is judged against what this one left behind
+        observed = true;
       }
       if (c.state === "live") {
-        if (!c.out.length || !c.out[0].shared || c.blocked) { c.waitSince = 0; waiters.delete(ws); }
-        observe(ws);
+        if (c.outHead >= c.out.length || !c.out[c.outHead].shared || c.blocked) { c.waitSince = 0; waiters.delete(ws); }
+        if (!observed) observe(ws);
       }
     } finally { c.flushing = false; }
   }
@@ -443,7 +451,7 @@ export function gateway({ auth, registry, store, bus, rooms, log = quietLogger, 
         if (c.state !== "live") continue;
         observe(ws);
         if (c.buffered === 0 && c.blocked) c.blocked = false;
-        if (c.out.length && !c.blocked) flush(ws);
+        if (c.outHead < c.out.length && !c.blocked) flush(ws);
         if (c.state !== "live") continue;
         if (c.buffered > 0 && t - c.progressAt > lim.stallMs) { cut(ws, "stalled: owed bytes, none read"); continue; }
         // The pace is measured over a recent window, so a reader that picked up speed isn't judged on its past.
@@ -451,7 +459,7 @@ export function gateway({ auth, registry, store, bus, rooms, log = quietLogger, 
         // A joiner that has waited this long for room is told to come back later rather than wait for ever.
         if (c.waitSince && t - c.waitSince > lim.maxCatchUpWaitMs) { turnAway(ws, "no room for its catch-up in time"); continue; }
         // § Pacing: downstream heartbeat on an idle welcomed connection so the client's 25 s watchdog stays fed.
-        if (c.welcomed && lim.hbIdleMs > 0 && !c.out.length && !c.blocked && c.buffered === 0 && t - (c.lastOut ?? 0) >= lim.hbIdleMs) push(ws, hbFrame);
+        if (c.welcomed && lim.hbIdleMs > 0 && c.outHead >= c.out.length && !c.blocked && c.buffered === 0 && t - (c.lastOut ?? 0) >= lim.hbIdleMs) push(ws, hbFrame);
       }
       // Slow readers of live traffic can add up without any one of them stalling yet.
       // (A joiner still waiting for room is owed only what queued behind its catch-up: it is told, not reset.)
@@ -476,7 +484,6 @@ export function gateway({ auth, registry, store, bus, rooms, log = quietLogger, 
 
   /** @type {Map<string, any>} "tenant/board" → board state */
   const boards = new Map();
-  const welcomedOn = b => [...b.conns].filter(ws => ws.data.state === "live" && ws.data.welcomed);
 
   function onLive(b, { from, to, at = undefined, data }) {
     if (Number.isFinite(at)) fanoutLag.observe(Math.max(0, now() - at) / 1000);
@@ -495,7 +502,7 @@ export function gateway({ auth, registry, store, bus, rooms, log = quietLogger, 
     const key = `${tenant}/${board}`;
     let b = boards.get(key);
     if (!b) {
-      b = { key, tenant, board, conns: new Set(), refs: 0, coalescer: presenceCoalescer(), viewerCoalescer: presenceCoalescer(), viewerPresenceAt: 0, mine: {}, sums: new Map(), unsubs: [], rc: newRecheck(),
+      b = { key, tenant, board, conns: new Set(), writers: new Set(), viewers: new Set(), forwarded: new Set(), refs: 0, coalescer: presenceCoalescer(), viewerCoalescer: presenceCoalescer(), viewerPresenceAt: 0, mine: {}, sums: new Map(), unsubs: [], rc: newRecheck(),
         // `here` (§ Presence): this gateway's writer users and viewer connections, the latest `.here` per gateway, what was sent.
         hw: new Map(), hv: 0, hvTabs: new Map(), hFrom: new Map(), hChanged: false, hPubAt: 0, hText: null, hCountText: null, hKey: null, hVer: 0, hOut: false, hSentAt: 0, hSending: false };
       b.feed = feedOf({ tenant, board, store, bus, log, codec, deflate, now, timers, onLive: e => onLive(b, e), ...lim.feed });
@@ -525,7 +532,7 @@ export function gateway({ auth, registry, store, bus, rooms, log = quietLogger, 
   function leaveBoard(ws) {
     const c = ws.data, b = c.b;
     if (!b) return;
-    c.b = null; b.conns.delete(ws);
+    c.b = null; b.conns.delete(ws); b.writers.delete(ws); b.viewers.delete(ws); b.forwarded.delete(ws);
     if (--b.refs > 0) return;
     boards.delete(b.key); b.feed.close(); for (const u of b.unsubs) u();
     clearTimeout(b.rc.retryTimer); b.rc.retryTimer = null;
@@ -760,6 +767,7 @@ export function gateway({ auth, registry, store, bus, rooms, log = quietLogger, 
         const useHttp = offloaded && b.feed.base.seq === offloaded.seq;
         push(ws, attachSnapshot(welcomeData, useHttp ? offloaded : null));
         c.welcomed = true;
+        if (c.role === "viewer") b.viewers.add(ws); else b.writers.add(ws);
         try { onWelcomed?.(c.user, c.board); } catch (err) { log.warn("onWelcomed failed", { err }); }
         for (const f of b.feed.catchUp(useHttp ? offloaded.seq : since, c.z)) pushShared(ws, f);
         c.next = b.feed.seq + 1;
@@ -904,15 +912,22 @@ export function gateway({ auth, registry, store, bus, rooms, log = quietLogger, 
           const vb = b.viewerCoalescer.flush();
           if (vb.length) { viewerFull = codec.encode({ t: "presence", batch: vb }); viewerLen = bytesOf(viewerFull); }
         }
-        for (const ws of welcomedOn(b)) {
-          const c = ws.data;
-          if (c.outBytes > lim.maxConnQueuedBytes / 2) continue;   // presence may drop: a reader this far behind skips it
-          if (c.role === "viewer") { if (viewerFull) push(ws, viewerFull, viewerLen); continue; }
-          if (!doWriters) continue;
-          const mine = x => x.user === c.user && x.client === c.client;
-          if (!senders.has(`${c.user}\n${c.client}`)) { push(ws, full, fullLen); continue; }
-          const rest = batch.filter(x => !mine(x));
-          if (rest.length) push(ws, codec.encode({ t: "presence", batch: rest }));
+        const halfCap = lim.maxConnQueuedBytes / 2;
+        if (doWriters) {
+          for (const ws of b.writers) {
+            const c = ws.data;
+            if (c.state !== "live" || c.outBytes > halfCap) continue;   // presence may drop: a reader this far behind skips it
+            if (!senders.has(`${c.user}\n${c.client}`)) { push(ws, full, fullLen); continue; }
+            const rest = batch.filter(x => x.user !== c.user || x.client !== c.client);
+            if (rest.length) push(ws, codec.encode({ t: "presence", batch: rest }));
+          }
+        }
+        if (viewerFull) {
+          for (const ws of b.viewers) {
+            const c = ws.data;
+            if (c.state !== "live" || c.outBytes > halfCap) continue;
+            push(ws, viewerFull, viewerLen);
+          }
         }
       }
     } catch (err) { log.error("gateway: presence flush failed", { err }); }
@@ -935,7 +950,8 @@ export function gateway({ auth, registry, store, bus, rooms, log = quietLogger, 
           b.sums.delete(win);
           const data = codec.encode({ t: "emotes", counts });
           const len = bytesOf(data);
-          for (const ws of welcomedOn(b)) push(ws, data, len);
+          for (const ws of b.writers) if (ws.data.state === "live") push(ws, data, len);
+          for (const ws of b.viewers) if (ws.data.state === "live") push(ws, data, len);
         }
       }
     } catch (err) { log.error("gateway: emote tick failed", { err }); }
@@ -945,7 +961,9 @@ export function gateway({ auth, registry, store, bus, rooms, log = quietLogger, 
   // Rule 6: every 5 s, each board's open writer connections, so a room drops the ones whose close notice was lost.
   const listTimer = setInterval(() => {
     for (const b of boards.values()) {
-      const list = [...b.conns].filter(ws => ws.data.state === "live" && ws.data.forwarded).map(ws => ws.data.id);
+      if (!b.forwarded.size) continue;
+      const list = [];
+      for (const ws of b.forwarded) if (ws.data.state === "live") list.push(ws.data.id);
       if (list.length) bus.publish(subjects.inbox(b.tenant, b.board), { gateway: id, conns: list })?.catch?.(() => {});
     }
   }, lim.connListMs);
@@ -1022,7 +1040,7 @@ export function gateway({ auth, registry, store, bus, rooms, log = quietLogger, 
 
     Object.assign(c, { state: "live", tenant: board.tenant, board: board.id, user: identity.user, identity, name: typeof identity.name === "string" ? identity.name.slice(0, 200) : null, role, share: share === true, move: move === true, client: msg.client,
       since: msg.since ?? 0, snapHttp: msg.snap === "http", welcomed: false, next: undefined, wkey: writer ? wkey : null, tkey: writer ? tkey : null, tabKey,
-      out: [], outBytes: 0, buffered: 0, owed: 0, blocked: false, flushing: false, waitSince: 0, progressAt: now(), winStart: now(), winDrained: 0,
+      out: [], outHead: 0, outBytes: 0, buffered: 0, owed: 0, blocked: false, flushing: false, waitSince: 0, progressAt: now(), winStart: now(), winDrained: 0,
       opq: [], opqBytes: 0, tokens: lim.opBurst, tokenAt: now(), opTimer: null, limiter: presenceLimiter(now) });
     c.b.conns.add(ws);
     hereCount(c, +1);
@@ -1045,6 +1063,7 @@ export function gateway({ auth, registry, store, bus, rooms, log = quietLogger, 
     }
     // The hello timer keeps running until the room's welcome arrives (the bus may drop a hello).
     c.forwarded = true;
+    c.b.forwarded.add(ws);
     forward(ws, { t: "hello", v: PROTOCOL_VERSION, board: board.id, client: msg.client });   // no token past this line
   }
 

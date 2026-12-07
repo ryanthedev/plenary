@@ -7,8 +7,8 @@
 //   { t: "image", fileId, mimeType, x, y, w, h, angle, cx, cy, opacity? }   pixels: doc.files[fileId]
 // Colors arrive as #rrggbb or #rrggbbaa; the theme decides what "default ink" is.
 
-import { DEFAULT_STROKE, isShape, isLinear, isLabel, textSize, MIN_PRESSURE, MAX_PRESSURE } from "./model.js";
-import { bbox, bounds, resolvedPoints, drawnPoints, toWorld, angleOf, centerOf, labelAnchor, portsOf } from "./geometry.js";
+import { DEFAULT_STROKE, isShape, isLinear, isLabel, isMedia, textSize, MIN_PRESSURE, MAX_PRESSURE } from "./model.js";
+import { bbox, bounds, resolvedPoints, drawnPoints, inBox, toLocal, toWorld, angleOf, centerOf, outlineDistance, labelAnchor, portsOf } from "./geometry.js";
 import { spatialIndex } from "./spatial.js";
 import { animState } from "./anim.js";
 import { labelLines, textWidth } from "./text.js";
@@ -17,7 +17,7 @@ import { parseLinkCardFromElement, linkCardOpenBadgeRect } from "./link-card.js"
 import { parseEmbedFromElement } from "./embed.js";
 import { effectsOf, clipPathCommands } from "./effects.js";
 import { metaOf, formatMetaBadgeText } from "./metadata.js";
-import { hexToRgba, blendOver, relativeLuminance } from "./color.js";
+import { hexToRgba, relativeLuminance } from "./color.js";
 
 /** View-independent world-space geometry cache keyed by element object (auto-GC'd on doc edits). */
 const geoCache = new WeakMap();
@@ -102,23 +102,192 @@ export function rng(seed) {
 const INK = new Set([DEFAULT_STROKE, "#000000", "#000", "black"]);
 const LIGHT_LABEL_INK = "#F4F4F5";
 const LUMINANCE_THRESHOLD = 0.179;
-export function ink(c, theme) {
-  if (!c || c === "transparent") return null;
-  return INK.has(c) ? theme.fg : c;
+// Only rewrite dark text to light when we are positive the rendered surface behind it is
+// near-black / canvas-dark (contrast against #1e1e1e <= ~1.43:1). Colored fills such as red
+// (#ffc9c9, #e03131, #dc2626, #b91c1c, #7f1d1d, #800000) stay above this and keep dark text.
+const UNREADABLE_DARK_LUMINANCE = 0.04;
+
+function isInkColor(c) {
+  return typeof c === "string" && INK.has(c.toLowerCase());
 }
-function labelInk(box, doc, el, theme) {
-  if (!INK.has(el.strokeColor)) return ink(el.strokeColor, theme);
-  if (!isShape(box) || box.type === "frame") return ink(el.strokeColor, theme);
-  if (box.fillStyle && box.fillStyle !== "solid") return ink(el.strokeColor, theme);
-  const boxFill = ink(box.backgroundColor, theme);
-  if (!boxFill) return ink(el.strokeColor, theme);
-  const boxLayer = doc.layer(box.customData?.layer);
-  const boxOpacity = ((box.opacity ?? 100) / 100) * ((boxLayer?.opacity ?? 100) / 100);
-  const surface = blendOver(boxFill, theme?.bg, boxOpacity);
-  if (!surface) return ink(el.strokeColor, theme);
-  if (relativeLuminance(surface) > LUMINANCE_THRESHOLD) return DEFAULT_STROKE;
+
+function rawDarkInk(c) {
+  return typeof c === "string" && c.toLowerCase() === "black" ? "#000000" : c;
+}
+
+function lightInkFor(theme) {
   const fgRgb = hexToRgba(theme?.fg);
   return fgRgb && relativeLuminance(fgRgb) > LUMINANCE_THRESHOLD ? theme.fg : LIGHT_LABEL_INK;
+}
+
+function darkInkFor(c, theme) {
+  const fgRgb = hexToRgba(theme?.fg);
+  if (fgRgb && relativeLuminance(fgRgb) <= LUMINANCE_THRESHOLD) return theme.fg;
+  return rawDarkInk(c);
+}
+
+function compositeOver(fg, bg, opacity = 1) {
+  const a = fg.a * Math.max(0, Math.min(1, opacity));
+  if (a >= 1) return { r: fg.r, g: fg.g, b: fg.b };
+  if (a <= 0) return bg;
+  return {
+    r: fg.r * a + bg.r * (1 - a),
+    g: fg.g * a + bg.g * (1 - a),
+    b: fg.b * a + bg.b * (1 - a),
+  };
+}
+
+function elementOpacity(doc, el) {
+  const layer = doc.layer(el.customData?.layer);
+  return ((el.opacity ?? 100) / 100) * ((layer?.opacity ?? 100) / 100);
+}
+
+// Determine how a backdrop element `cand` affects the surface at world point `p`.
+// Returns null to skip, "unknown" when pixel colors cannot be determined reliably
+// (images, videos, embeds, non-normal blend modes, clipped backdrops, unparseable colors),
+// or `{ fg, opacity }` for a known solid surface.
+function backdropContribution(doc, cand, p, theme) {
+  if (cand.type === "frame" || cand.type === "text" || isLinear(cand)) return null;
+  const op = elementOpacity(doc, cand);
+  if (op <= 0) return null;
+  if (isMedia(cand)) {
+    if (!inBox(toLocal(cand, p), bbox(cand), 0)) return null;
+    if (cand.type === "image" && typeof doc.files?.[cand.fileId]?.dataURL !== "string") return null;
+    return "unknown";
+  }
+  if (!isShape(cand)) return null;
+  if (outlineDistance(cand, p) > 0) return null;
+  if (cand.type === "rectangle") {
+    if (parseLinkCardFromElement(cand)) {
+      const fx = effectsOf(cand);
+      if (fx.blendMode !== "normal" || fx.clipShape !== "none") return "unknown";
+      const fg = hexToRgba(isDarkTheme(theme) ? "#1C1C20" : "#FFFFFF");
+      return fg ? { fg, opacity: op } : "unknown";
+    }
+    if (parseEmbedFromElement(cand)) return "unknown";
+  }
+  if (cand.fillStyle && cand.fillStyle !== "solid") return null;
+  const fillHex = ink(cand.backgroundColor, theme);
+  if (!fillHex) return null;
+  const fx = effectsOf(cand);
+  if (fx.blendMode !== "normal" || fx.clipShape !== "none") return "unknown";
+  const fg = hexToRgba(fillHex);
+  return fg ? { fg, opacity: op } : "unknown";
+}
+
+function isPotentialBackdrop(cand) {
+  if (cand.type === "frame" || cand.type === "text" || isLinear(cand)) return false;
+  if (isMedia(cand)) return true;
+  if (!isShape(cand)) return false;
+  if (cand.type === "rectangle" && (parseLinkCardFromElement(cand) || parseEmbedFromElement(cand))) return true;
+  if (cand.fillStyle && cand.fillStyle !== "solid") return false;
+  return !!cand.backgroundColor && cand.backgroundColor !== "transparent";
+}
+
+function backdropsBefore(doc, target, x0, y0, x1, y1) {
+  const cands = spatialIndex(doc).queryRect(x0, y0, x1, y1);
+  let stop = -1;
+  for (let i = 0; i < cands.length; i++) {
+    if (cands[i].id === target.id) { stop = i; break; }
+  }
+  if (stop <= 0) return null;
+  let out = null;
+  for (let i = 0; i < stop; i++) {
+    const cand = cands[i];
+    if (!isPotentialBackdrop(cand)) continue;
+    if (!out) out = [];
+    out.push(cand);
+  }
+  return out;
+}
+
+export function ink(c, theme) {
+  if (!c || c === "transparent") return null;
+  return isInkColor(c) ? theme.fg : c;
+}
+
+function labelInk(box, doc, el, theme) {
+  if (!isInkColor(el.strokeColor)) return ink(el.strokeColor, theme);
+  if (!isShape(box) || box.type === "frame") return ink(el.strokeColor, theme);
+  const solid = !box.fillStyle || box.fillStyle === "solid";
+  const boxFill = solid ? ink(box.backgroundColor, theme) : null;
+  const boxOp = elementOpacity(doc, box);
+  const boxFg = boxFill && boxOp > 0 ? hexToRgba(boxFill) : null;
+  if (boxFill && boxOp > 0 && (!boxFg || effectsOf(box).blendMode !== "normal")) {
+    return rawDarkInk(el.strokeColor);
+  }
+  const boxAlpha = boxFg ? boxFg.a * Math.max(0, Math.min(1, boxOp)) : 0;
+  if (boxFg && boxAlpha >= 1) {
+    return relativeLuminance(boxFg) <= UNREADABLE_DARK_LUMINANCE
+      ? lightInkFor(theme)
+      : rawDarkInk(el.strokeColor);
+  }
+  const baseBg = hexToRgba(theme?.bg);
+  if (!baseBg) return rawDarkInk(el.strokeColor);
+  const c = centerOf(box);
+  const behind = backdropsBefore(doc, box, c.x, c.y, c.x, c.y);
+  let surface = baseBg;
+  let covered = false;
+  if (behind) {
+    for (let i = 0; i < behind.length; i++) {
+      const contrib = backdropContribution(doc, behind[i], c, theme);
+      if (contrib === "unknown") return rawDarkInk(el.strokeColor);
+      if (contrib) { surface = compositeOver(contrib.fg, surface, contrib.opacity); covered = true; }
+    }
+  }
+  if (boxFg && boxAlpha > 0) {
+    surface = compositeOver(boxFg, surface, boxOp);
+    return relativeLuminance(surface) <= UNREADABLE_DARK_LUMINANCE
+      ? lightInkFor(theme)
+      : rawDarkInk(el.strokeColor);
+  }
+  if (!covered) {
+    return relativeLuminance(surface) <= UNREADABLE_DARK_LUMINANCE
+      ? lightInkFor(theme)
+      : darkInkFor(el.strokeColor, theme);
+  }
+  return relativeLuminance(surface) <= UNREADABLE_DARK_LUMINANCE
+    ? lightInkFor(theme)
+    : rawDarkInk(el.strokeColor);
+}
+
+function standaloneTextInk(doc, el, theme) {
+  if (!isInkColor(el.strokeColor)) return ink(el.strokeColor, theme);
+  const baseBg = hexToRgba(theme?.bg);
+  if (!baseBg) return rawDarkInk(el.strokeColor);
+  const wb = bounds(el);
+  const behind = backdropsBefore(doc, el, wb.x, wb.y, wb.x + wb.w, wb.y + wb.h);
+  if (!behind) {
+    return relativeLuminance(baseBg) <= UNREADABLE_DARK_LUMINANCE
+      ? lightInkFor(theme)
+      : darkInkFor(el.strokeColor, theme);
+  }
+  const b = bbox(el);
+  const ang = angleOf(el);
+  const rawPts = [
+    { x: b.x + b.w * 0.5, y: b.y + b.h * 0.5 },
+    { x: b.x + b.w * 0.15, y: b.y + b.h * 0.5 },
+    { x: b.x + b.w * 0.85, y: b.y + b.h * 0.5 },
+    { x: b.x + b.w * 0.5, y: b.y + b.h * 0.2 },
+    { x: b.x + b.w * 0.5, y: b.y + b.h * 0.8 },
+  ];
+  const pts = ang ? rawPts.map(pt => toWorld(el, pt)) : rawPts;
+  let anyCovered = false;
+  let allDark = true;
+  for (let pi = 0; pi < pts.length; pi++) {
+    const p = pts[pi];
+    let surface = baseBg;
+    for (let i = 0; i < behind.length; i++) {
+      const contrib = backdropContribution(doc, behind[i], p, theme);
+      if (contrib === "unknown") return rawDarkInk(el.strokeColor);
+      if (contrib) { surface = compositeOver(contrib.fg, surface, contrib.opacity); anyCovered = true; }
+    }
+    if (relativeLuminance(surface) > UNREADABLE_DARK_LUMINANCE) {
+      allDark = false;
+    }
+  }
+  if (allDark) return lightInkFor(theme);
+  return anyCovered ? rawDarkInk(el.strokeColor) : darkInkFor(el.strokeColor, theme);
 }
 export function withAlpha(c, a) {
   if (!c || a >= 1) return c;
@@ -405,7 +574,8 @@ export function paintElement(doc, el, P, view, theme, out, opts = {}) {
       out.push({ t: "text", id: el.id, font: fontClass(el.fontFamily), angle: angleOf(box) + aRot, cx, cy, x: x0, y: y0, text, size: el.fontSize * s * aScale, color, align: "center", box: { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }, lineHeight: el.lineHeight ?? 1.25, opacity, reveal: progress });
     } else {
       const [x, y] = QNoRot(el.x, el.y), c = centerOf(el), [cx, cy] = QNoRot(c.x, c.y);
-      out.push({ t: "text", id: el.id, font: fontClass(el.fontFamily), angle: angleOf(el) + aRot, cx, cy, x, y, text: el.text, size: el.fontSize * s * aScale, color: ink(el.strokeColor, theme), align: "left", lineHeight: el.lineHeight ?? 1.25, opacity, reveal: progress });
+      const color = standaloneTextInk(doc, el, theme);
+      out.push({ t: "text", id: el.id, font: fontClass(el.fontFamily), angle: angleOf(el) + aRot, cx, cy, x, y, text: el.text, size: el.fontSize * s * aScale, color, align: "left", lineHeight: el.lineHeight ?? 1.25, opacity, reveal: progress });
     }
     return;
   }

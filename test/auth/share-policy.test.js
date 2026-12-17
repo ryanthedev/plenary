@@ -63,15 +63,15 @@ describe("share-policy: validateSharePolicy", () => {
   test("accepts defaults and valid combinations", () => {
     expect(validateSharePolicy({}, T0)).toEqual({
       ok: true,
-      policy: { passcode: null, noDownload: false, expiresAt: null },
+      policy: { passcode: null, noDownload: false, allowAnonymous: false, expiresAt: null },
     });
-    expect(validateSharePolicy({ passcode: "1234", noDownload: true, expiresAt: T0 + 60_000 }, T0)).toEqual({
+    expect(validateSharePolicy({ passcode: "1234", noDownload: true, allowAnonymous: true, expiresAt: T0 + 60_000 }, T0)).toEqual({
       ok: true,
-      policy: { passcode: "1234", noDownload: true, expiresAt: T0 + 60_000 },
+      policy: { passcode: "1234", noDownload: true, allowAnonymous: true, expiresAt: T0 + 60_000 },
     });
-    expect(validateSharePolicy({ passcode: null, noDownload: false, expiresAt: null }, T0)).toEqual({
+    expect(validateSharePolicy({ passcode: null, noDownload: false, allowAnonymous: false, expiresAt: null }, T0)).toEqual({
       ok: true,
-      policy: { passcode: null, noDownload: false, expiresAt: null },
+      policy: { passcode: null, noDownload: false, allowAnonymous: false, expiresAt: null },
     });
   });
 
@@ -95,12 +95,12 @@ describe("share-policy: checkLinkPolicy & brute-force rate limiting", () => {
 
     expect(checkLinkPolicy({ id: "lnk1", expiresAt: null, noDownload: false, hasPasscode: false }, { now: T0 })).toEqual({
       ok: true,
-      policy: { noDownload: false, expiresAt: null, hasPasscode: false },
+      policy: { noDownload: false, allowAnonymous: false, expiresAt: null, hasPasscode: false },
     });
 
     expect(checkLinkPolicy({ id: "lnk1", expiresAt: T0 + 1000, noDownload: true, hasPasscode: false }, { now: T0 })).toEqual({
       ok: true,
-      policy: { noDownload: true, expiresAt: T0 + 1000, hasPasscode: false },
+      policy: { noDownload: true, allowAnonymous: false, expiresAt: T0 + 1000, hasPasscode: false },
     });
 
     expect(checkLinkPolicy({ id: "lnk1", expiresAt: T0, noDownload: false, hasPasscode: false }, { now: T0 })).toEqual({
@@ -135,7 +135,7 @@ describe("share-policy: checkLinkPolicy & brute-force rate limiting", () => {
     const ok = checkLinkPolicy({ id: "lnk2", expiresAt: T0 + 5000, hasPasscode: true, noDownload: true }, { passcode: "open-sesame", passcodeHash: hash, now: T0 });
     expect(ok).toEqual({
       ok: true,
-      policy: { noDownload: true, expiresAt: T0 + 5000, hasPasscode: true },
+      policy: { noDownload: true, allowAnonymous: false, expiresAt: T0 + 5000, hasPasscode: true },
     });
     expect(JSON.stringify(ok)).not.toContain("scrypt$");
     expect(JSON.stringify(ok)).not.toContain("open-sesame");
@@ -175,7 +175,7 @@ describe("share-policy: checkLinkPolicy & brute-force rate limiting", () => {
     t += 2_000;
     expect(checkLinkPolicy(link, { passcode: "correct-horse", passcodeHash: hash, now: t, rateLimiter: rl })).toEqual({
       ok: true,
-      policy: { noDownload: false, expiresAt: null, hasPasscode: true },
+      policy: { noDownload: false, allowAnonymous: false, expiresAt: null, hasPasscode: true },
     });
     expect(rl.size()).toBe(0);
 
@@ -251,7 +251,7 @@ describe("share-policy: registry & admin createLink persistence (memory & sqlite
           ok: true,
           board: board.id,
           role: "viewer",
-          policy: { noDownload: true, expiresAt: T0 + 3_600_000, hasPasscode: true },
+          policy: { noDownload: true, allowAnonymous: false, expiresAt: T0 + 3_600_000, hasPasscode: true },
         });
         expect(JSON.stringify(verified)).not.toContain("scrypt$");
         expect(JSON.stringify(verified)).not.toContain("board-pin-99");

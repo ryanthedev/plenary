@@ -15,12 +15,12 @@ export const SHARE_ERRORS = Object.freeze(["auth", "forbidden", "notfound", "inv
 
 /**
  * @typedef {{ id: string, email: string, role: string, expiresAt: number|null, createdAt: number, guest: boolean }} Invite
- * @typedef {{ id: string, role: string, expiresAt: number|null, createdAt: number, url?: string }} Link
+ * @typedef {{ id: string, role: string, expiresAt: number|null, createdAt: number, url?: string, allowAnonymous?: boolean }} Link
  * @typedef {{ board: { id: string, title: string }, unit: { domains: string[] }|null, limits: { inviteRoles: string[], linkRoles: string[], inviteTtlMs: number }, invites: Invite[], links: Link[], more: boolean }} ShareView
  * @typedef {object} SharePort
  * @property {(board: string) => Promise<Record<string, any>>} view
  * @property {(board: string, o: { email: string, role: string, expiresAt?: number|null }, key?: string|null) => Promise<Record<string, any>>} invite
- * @property {(board: string, o: { role: string, expiresAt?: number|null }, key?: string|null) => Promise<Record<string, any>>} link
+ * @property {(board: string, o: { role: string, expiresAt?: number|null, allowAnonymous?: boolean }, key?: string|null) => Promise<Record<string, any>>} link
  * @property {(board: string, id: string) => Promise<Record<string, any>>} revokeInvite
  * @property {(board: string, id: string) => Promise<Record<string, any>>} revokeLink
  */

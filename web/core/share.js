@@ -37,7 +37,7 @@ export function createShareModel({ share, access = null, board, urls, now, newKe
   const S = {
     status: "loading",            // loading | ready | forbidden | notfound | signed-out | error
     view: null, page: null, pageStatus: "none",   // pageStatus: ok | unavailable (the access page: not for a guest)
-    form: { email: "", role: "viewer", inviteDays: 30, linkRole: "viewer", linkDays: 7 },
+    form: { email: "", role: "viewer", inviteDays: 30, linkRole: "viewer", linkDays: 7, linkAnonymous: false },
     busy: false, notice: null, said: null, sent: null,
   };
   const subs = new Set();
@@ -101,14 +101,16 @@ export function createShareModel({ share, access = null, board, urls, now, newKe
         r => `Invite created for ${email}${r.invite.guest ? ", a guest" : ""}. They get ${roleName(role)} on this board. Copy the board address and send it to them.`, failCreate);
     },
 
-    /** A share link with the chosen role and expiry. */
+    /** A share link with the chosen role, expiry, and optional anonymous access. */
     async makeLink() {
-      const { linkRole, linkDays } = S.form;
+      const { linkRole, linkDays, linkAnonymous } = S.form;
       if (!S.view.limits.linkRoles.includes(linkRole)) { S.notice = "You can't give that role here."; S.said = S.notice; emit(); return false; }
-      const f = freeze(JSON.stringify(["l", linkRole, linkDays]), () => ({ role: linkRole, expiresAt: expiryOf(linkDays) }));
+      const f = freeze(JSON.stringify(["l", linkRole, linkDays, Boolean(linkAnonymous)]), () => ({ role: linkRole, expiresAt: expiryOf(linkDays), ...(linkAnonymous ? { allowAnonymous: true } : {}) }));
       return act(() => share.link(board, f.body, f.key),
         r => { forget(); S.view.links = [r.link, ...S.view.links.filter(l => l.id !== r.link.id)]; },
-        () => `Link created. Anyone with it who signs in gets ${roleName(linkRole)} on this board. Copy it from the list.`, failCreate);
+        () => linkAnonymous
+          ? `Anonymous link created. Anyone with it gets ${roleName(linkRole)} on this board without signing in. Copy it from the list.`
+          : `Link created. Anyone with it who signs in gets ${roleName(linkRole)} on this board. Copy it from the list.`, failCreate);
     },
 
     revokeInvite(id) {

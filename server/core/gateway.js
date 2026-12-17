@@ -35,6 +35,7 @@ import { breathe } from "./breather.js";
 import { noopMetrics, FANOUT_BUCKETS } from "../ports/metrics.js";
 import { BLOB_PENDING_MS } from "../ports/blobs.js";
 import { identityKey } from "./auth/tenancy.js";   // the one spelling of the re-check grouping key (p5-load)
+import { isGuestIdentity } from "./auth/guest-token.js";
 
 export const LIMITS = {
   maxFrameBytes: 4 * 1024 * 1024,   // transport cap: an op is ≤ 1,000,000 chars (≤ 3 bytes each); above this Bun closes with 1009
@@ -71,6 +72,8 @@ export const LIMITS = {
   sweepMs: 1_000,                           // how often stalls and budgets are re-read from the sockets
   // § Pacing and § Limits (v1.1).
   opRate: 20, opBurst: 100,                 // durable ops per connection: a token bucket; over-rate ops wait in order
+  guestOpRate: 5, guestOpBurst: 20,         // tighter durable op pacing for anonymous guest connections
+  maxGuestConns: 100,                       // total concurrent anonymous guest connections on this gateway
   maxOpQueue: 500,                          // ops waiting for a token, per connection…
   maxOpQueueBytes: 8 * 1024 * 1024,         // …or their bytes: past either, `unavailable` and close
   maxLiveQueuedBytes: 8 * 1024 * 1024,      // frames read from a live socket and not yet handled
@@ -176,6 +179,7 @@ export function gateway({ auth, registry, store, bus, rooms, log = quietLogger, 
   /** @type {Map<string, number>} */ const socketByUser = new Map();
   /** @type {Map<string, number>} */ const owedByUser = new Map();
   /** @type {Map<string, number>} */ const connsByUser = new Map();
+  let guestConns = 0;
   metrics.gauge("plenary_connections", "WebSockets open on this gateway now.", () => conns.size);
   const fanoutLag = metrics.histogram("plenary_fanout_lag_seconds", "Seconds from the room sequencing entries to this gateway handing their frame to its viewers' queues (includes clock skew between nodes).", { buckets: FANOUT_BUCKETS });
   const bump = (map, key, by) => { const v = (map.get(key) ?? 0) + by; if (v > 0) map.set(key, v); else map.delete(key); };
@@ -235,6 +239,7 @@ export function gateway({ auth, registry, store, bus, rooms, log = quietLogger, 
     if (c.q) { queuedTotal -= c.qBytes; c.q.length = 0; c.qBytes = 0; }   // frames still waiting are dropped with the socket, not held
     if (wasLive) {
       owedTotal -= c.owed; bump(owedByUser, c.user, -c.owed); bump(connsByUser, c.user, -1);
+      if (c.isGuest) guestConns = Math.max(0, guestConns - 1);
       if (c.tkey) { bump(tabConns, c.tkey, -1); if (!tabConns.has(c.tkey)) bump(writersBy, c.wkey, -1); }   // the tab's last connection
       hereCount(c, -1);
       socketTotal -= c.buffered; bump(socketByUser, c.user, -c.buffered); c.buffered = 0;
@@ -768,7 +773,7 @@ export function gateway({ auth, registry, store, bus, rooms, log = quietLogger, 
         push(ws, attachSnapshot(welcomeData, useHttp ? offloaded : null));
         c.welcomed = true;
         if (c.role === "viewer") b.viewers.add(ws); else b.writers.add(ws);
-        try { onWelcomed?.(c.user, c.board); } catch (err) { log.warn("onWelcomed failed", { err }); }
+        if (!c.isGuest) try { onWelcomed?.(c.user, c.board); } catch (err) { log.warn("onWelcomed failed", { err }); }
         for (const f of b.feed.catchUp(useHttp ? offloaded.seq : since, c.z)) pushShared(ws, f);
         c.next = b.feed.seq + 1;
         // Who's here, right after the catch-up: the full list. A board this gateway hasn't published for yet gets its
@@ -1003,10 +1008,12 @@ export function gateway({ auth, registry, store, bus, rooms, log = quietLogger, 
     try { if (typeof auth.access === "function") ({ role, share, move } = await auth.access(identity, board.id)); else role = await auth.role(identity, board.id); } catch (err) { return down("role", err); }
     if (c.state !== "auth") return;
     if (!ROLES.includes(role)) return deny("role");
+    const isGuest = isGuestIdentity(identity);
     const writer = role !== "viewer", wkey = `${identity.user}|${board.id}`;
     const tabKey = msg.tab !== undefined ? `t:${msg.tab}` : `c:${c.id}`, tkey = `${wkey}|${tabKey}`;
     // My choice (no spec cap across boards): one account can't hold every socket of the process. Configurable.
     if ((connsByUser.get(identity.user) ?? 0) >= lim.maxConnsPerUser) { log.warn("hello refused: too many connections for one user", { conn: c.id, user: identity.user }); return refuse(ws, "unavailable", "too many connections for this user", 1013, "user connection cap"); }
+    if (isGuest && guestConns >= lim.maxGuestConns) { log.warn("hello refused: guest connection cap", { conn: c.id, guestConns }); return refuse(ws, "unavailable", "guest capacity reached: try again shortly", 1013, "guest connection cap"); }
     // § Messages, hello.tab: at most 8 distinct writer tabs per (user, board) on this gateway, and 2 writer connections
     // per tab (the tab is client-chosen). Over either: `limit` (no id), closed. A tab already open passes the tab cap.
     const tooMany = () => {
@@ -1036,15 +1043,19 @@ export function gateway({ auth, registry, store, bus, rooms, log = quietLogger, 
     if (c.b?.feed.gapAt) { log.error("hello refused: the board's log has a gap", { conn: c.id, board: board.id, at: c.b.feed.gapAt }); return refuse(ws, "unavailable", "this board can't be served right now", 1013, "log gap"); }
     // The caps again, in the same step that counts this connection: hellos that waited together all passed the first check.
     if ((connsByUser.get(identity.user) ?? 0) >= lim.maxConnsPerUser) { log.warn("hello refused: too many connections for one user", { conn: c.id, user: identity.user }); return refuse(ws, "unavailable", "too many connections for this user", 1013, "user connection cap"); }
+    if (isGuest && guestConns >= lim.maxGuestConns) { log.warn("hello refused: guest connection cap", { conn: c.id, guestConns }); return refuse(ws, "unavailable", "guest capacity reached: try again shortly", 1013, "guest connection cap"); }
     if (tooMany()) return;
 
-    Object.assign(c, { state: "live", tenant: board.tenant, board: board.id, user: identity.user, identity, name: typeof identity.name === "string" ? identity.name.slice(0, 200) : null, role, share: share === true, move: move === true, client: msg.client,
+    const opRate = isGuest ? lim.guestOpRate : lim.opRate;
+    const opBurst = isGuest ? lim.guestOpBurst : lim.opBurst;
+    Object.assign(c, { state: "live", tenant: board.tenant, board: board.id, user: identity.user, identity, isGuest, opRate, opBurst, name: typeof identity.name === "string" ? identity.name.slice(0, 200) : null, role, share: share === true, move: move === true, client: msg.client,
       since: msg.since ?? 0, snapHttp: msg.snap === "http", welcomed: false, next: undefined, wkey: writer ? wkey : null, tkey: writer ? tkey : null, tabKey,
       out: [], outHead: 0, outBytes: 0, buffered: 0, owed: 0, blocked: false, flushing: false, waitSince: 0, progressAt: now(), winStart: now(), winDrained: 0,
-      opq: [], opqBytes: 0, tokens: lim.opBurst, tokenAt: now(), opTimer: null, limiter: presenceLimiter(now) });
+      opq: [], opqBytes: 0, tokens: opBurst, tokenAt: now(), opTimer: null, limiter: presenceLimiter(now) });
     c.b.conns.add(ws);
     hereCount(c, +1);
     bump(connsByUser, c.user, 1);
+    if (isGuest) guestConns++;
     if (writer) { if (!tabConns.has(tkey)) bump(writersBy, wkey, 1); bump(tabConns, tkey, 1); }   // a tab's first connection opens the tab
     counts.accepted++;
     if (Number.isFinite(identity.exp)) {
@@ -1083,7 +1094,9 @@ export function gateway({ auth, registry, store, bus, rooms, log = quietLogger, 
     const c = ws.data;
     if (c.state !== "live") return;
     const t = now();
-    c.tokens = Math.min(lim.opBurst, c.tokens + Math.max(0, t - c.tokenAt) * lim.opRate / 1000); c.tokenAt = t;
+    const rate = c.opRate ?? lim.opRate;
+    const burst = c.opBurst ?? lim.opBurst;
+    c.tokens = Math.min(burst, c.tokens + Math.max(0, t - c.tokenAt) * rate / 1000); c.tokenAt = t;
     while (c.opq.length && c.tokens >= 1) {
       const { msg, size } = c.opq.shift();
       c.opqBytes -= size; c.tokens -= 1;
@@ -1091,7 +1104,7 @@ export function gateway({ auth, registry, store, bus, rooms, log = quietLogger, 
       if (!forward(ws, msg)) push(ws, codec.encode({ t: "error", id: msg.id, code: "too-large", message: "that op is too large to forward" }));
     }
     if (c.opq.length && !c.opTimer) {
-      c.opTimer = setTimeout(() => { c.opTimer = null; pumpOps(ws); }, Math.max(1, Math.ceil((1 - c.tokens) * 1000 / lim.opRate)));
+      c.opTimer = setTimeout(() => { c.opTimer = null; pumpOps(ws); }, Math.max(1, Math.ceil((1 - c.tokens) * 1000 / rate)));
     }
   }
 
@@ -1144,6 +1157,7 @@ export function gateway({ auth, registry, store, bus, rooms, log = quietLogger, 
     c.blobTokens -= 1;
     if (!isSha1(msg.sha1) || (msg.put !== undefined && msg.put !== true)) return no("bad-op", "a blob request is { sha1: 40 lowercase hex, put?: true }");
     const put = msg.put === true;
+    if (put && c.isGuest) return no("forbidden", "anonymous guests can't upload files");
     if (put ? !(canWrite(c.role, "board") || canWrite(c.role, "notes")) : !c.role) return no("forbidden", put ? `${c.role} can't upload pictures` : "no role on this board");
     if (put && !putAllowed(`${c.tenant}/${c.board}/${c.user}`)) return no("limit", "too many uploads: ask again later");
     if (!blobUrl) return no("unavailable", "this server stores no pictures");

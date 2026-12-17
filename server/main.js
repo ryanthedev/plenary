@@ -100,6 +100,8 @@ import { authPort } from "./ports/auth.js";
 import { devAuth } from "./adapters/driven/auth/dev.js";
 import { sqliteRegistry } from "./adapters/driven/registry/sqlite.js";
 import { tenancy as makeTenancy, roleCache } from "./core/auth/tenancy.js";
+import { createGuestTokens, resolveGuestRole } from "./core/auth/guest-token.js";
+import { LINK_ROLES } from "./core/auth/util.js";
 import { offboardService } from "./core/auth/offboard.js";
 import { sessions as makeSessions } from "./adapters/driven/auth/session.js";
 import { googleOidc, microsoftOidc, genericOidc } from "./adapters/driven/auth/oidc.js";
@@ -423,9 +425,12 @@ export async function start(env = {}, { fetch: fetchFn = globalThis.fetch, write
   const blobs = openBlobs(env, dataDir, cluster, log);
   const quotaRaw = env.PLENARY_BLOB_QUOTA_BYTES;
   if (quotaRaw !== undefined && !/^[1-9]\d{0,15}$/.test(quotaRaw)) throw new Error("PLENARY_BLOB_QUOTA_BYTES must be a positive integer");
-  // Signed blob URLs: a subkey of the shared cookie key, so every node verifies every other node's URLs and the key
-  // itself never signs two kinds of thing.
-  const blobKey = new Uint8Array(await crypto.subtle.sign("HMAC", await crypto.subtle.importKey("raw", new TextEncoder().encode(cookieKey), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]), new TextEncoder().encode("plenary/blob-url/v1")));
+  // Signed blob URLs & guest tokens: domain-separated subkeys of the shared cookie key, so every node verifies every
+  // other node's tokens and the key itself never signs two kinds of thing.
+  const rootHmacKey = await crypto.subtle.importKey("raw", new TextEncoder().encode(cookieKey), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const blobKey = new Uint8Array(await crypto.subtle.sign("HMAC", rootHmacKey, new TextEncoder().encode("plenary/blob-url/v1")));
+  const guestKey = new Uint8Array(await crypto.subtle.sign("HMAC", rootHmacKey, new TextEncoder().encode("plenary/guest-token/v1")));
+  const guestTokens = await createGuestTokens({ key: guestKey });
   log.info("node", { node, roles, cluster, leaseTtlMs });
   const { store: rawStore, bus, rawRegistry, clusterId } = cluster ? await openCluster(env, node, log, adapters, requestDeadlineMs) : {
     store: sqliteStore({ path: join(dataDir, "plenary.db"), onSkip: skipped => log.error("checkpoint unreadable: parts missing; stepped back", skipped) }),
@@ -439,7 +444,13 @@ export async function start(env = {}, { fetch: fetchFn = globalThis.fetch, write
   const tenancy = makeTenancy({ registry });
   // Hellos read roles through a per-process cache; the gateway invalidates it on `grants` and its timed pass reads fresh (p5-load).
   const roleCached = roleCache({ registry, now: Date.now });
-  const auth = authPort({ sessions, dev, tenancy: roleCached });
+  /** @type {{ board: string, tenant: string, space: string, role: "viewer"|"commenter"|"annotator"|"editor" } | null} */
+  let playground = null;
+  const guestAuth = {
+    verify: token => guestTokens.verify(token),
+    role: (id, board) => resolveGuestRole(id, board, { registry: rawRegistry, playgroundBoard: playground?.board ?? null }),
+  };
+  const auth = authPort({ sessions, dev, guest: guestAuth, tenancy: roleCached });
   // Sign-in: Google, Microsoft Entra ID, and/or generic OIDC may be configured simultaneously.
   const hasGenericOidc = Boolean(env.OIDC_ISSUER_URL && env.OIDC_CLIENT_ID && env.OIDC_CLIENT_SECRET);
   const hasAnyGenericOidc = Boolean(env.OIDC_ISSUER_URL || env.OIDC_CLIENT_ID || env.OIDC_CLIENT_SECRET);
@@ -615,6 +626,47 @@ export async function start(env = {}, { fetch: fetchFn = globalThis.fetch, write
   } else if (oidc) log.info(hasGenericOidc ? "dev tokens are off: sign-in is OIDC only" : "dev tokens are off: sign-in is Google only");
   else log.warn("dev tokens are off and no OIDC/Google sign-in is configured (OIDC_ISSUER_URL or GOOGLE_CLIENT_ID/SECRET): every hello will be refused");
 
+  // Public Playground (PLENARY_PLAYGROUND=1): one isolated tenant, Space, and shared board for anonymous visitors.
+  const playgroundEnabled = env.PLENARY_PLAYGROUND === "1" || env.PLENARY_PLAYGROUND === "true";
+  if (playgroundEnabled && roles.gateway) {
+    const rawRole = String(env.PLENARY_PLAYGROUND_ROLE || "editor").trim().toLowerCase();
+    const pgRole = LINK_ROLES.includes(/** @type {any} */ (rawRole)) ? /** @type {"viewer"|"commenter"|"annotator"|"editor"} */ (rawRole) : "editor";
+    const pgFile = join(dataDir, "playground-board.json");
+    let saved = {};
+    if (existsSync(pgFile)) { try { saved = JSON.parse(readFileSync(pgFile, "utf8")) ?? {}; } catch { saved = {}; } }
+    const savePg = () => { writeFileSync(pgFile + ".tmp", JSON.stringify(saved)); renameSync(pgFile + ".tmp", pgFile); };
+    const str = v => (typeof v === "string" ? v : null);
+    let board = str(saved.board) ? await rawRegistry.board(saved.board) : null;
+    if (board?.trashedAt != null) board = null;
+    let space = null;
+    if (!board) {
+      let tenant = str(saved.tenant) ? await rawRegistry.tenant(saved.tenant) : null;
+      if (!tenant) { tenant = await registry.createTenant({ domain: null, name: "Public Playground" }); saved = { tenant: tenant.id }; savePg(); }
+      space = str(saved.space) ? await rawRegistry.space(saved.space) : null;
+      if (space?.tenant !== tenant.id || space?.trashedAt != null) {
+        space = await registry.createSpace({ tenant: tenant.id, name: "Playground", generalRole: null });
+        saved = { tenant: tenant.id, space: space.id }; savePg();
+      }
+      try {
+        board = await registry.createBoard({
+          tenant: tenant.id,
+          title: "Public Playground",
+          memberRole: null,
+          space: space.id,
+          idem: { user: "system:playground", key: `playground-board-${space.id}`, fp: "playground-board" },
+        });
+      } catch (err) {
+        if (err?.code !== "idem-replay") throw err;
+        board = await rawRegistry.board(err.ref);
+      }
+      saved = { tenant: tenant.id, space: space.id, board: board.id }; savePg();
+    } else {
+      space = await rawRegistry.space(board.space);
+    }
+    playground = { board: board.id, tenant: board.tenant, space: space?.id ?? board.space, role: pgRole };
+    log.info("public playground enabled", { board: playground.board, tenant: playground.tenant, role: playground.role });
+  }
+
   const perUser = Number(env.PLENARY_MAX_CONNS_PER_USER);
   const limits = Number.isSafeInteger(perUser) && perUser > 0 ? { maxConnsPerUser: perUser } : undefined;
   const publicHost = publicHostOf(origin);
@@ -653,7 +705,7 @@ export async function start(env = {}, { fetch: fetchFn = globalThis.fetch, write
   };
   let server;
   const snapshot = { get: (board, seq) => server?.gateway?.snapshot(board, seq) ?? null };
-  const http = httpRoutes({ registry, sessions, oidc, providers, tenancy, home, spaces, access, offboard, now: Date.now, config, log: log.child({ component: "auth" }), snapshot, snapshotTickets, ...(dev.enabled ? { dev } : {}) });
+  const http = httpRoutes({ registry, sessions, oidc, providers, tenancy, home, spaces, access, offboard, now: Date.now, config, log: log.child({ component: "auth" }), snapshot, snapshotTickets, guestTokens, playground, ...(dev.enabled ? { dev } : {}) });
   server = createServer({ auth, registry, store, bus, blobs, blobKey, snapshotTickets, ...(env.PUBLIC_URL || env.OIDC_REDIRECT_URI ? { publicUrl: origin } : {}), ...(quotaRaw ? { quotaBytes: Number(quotaRaw) } : {}), blobUsageTtlMs: Number(reapRaw ?? 600_000), log, limits, http, deflate: zlibDeflate(), onWelcomed: recentRecorder({ registry, log: log.child({ component: "home" }) }), port: Number(env.PORT ?? 8080), hostname: env.HOST || "127.0.0.1",
     roles, node, host: { hostname: node, leaseTtlMs }, metrics, ...(prom ? { metricsEndpoint: { token: metricsToken, render: prom.render } } : {}),
     static: { cache: isProd || isPublicOrigin }, hideHealthStats, trustProxy, rateLimit });
@@ -665,7 +717,7 @@ export async function start(env = {}, { fetch: fetchFn = globalThis.fetch, write
   const reaper = roles.gateway ? blobReaper({ store, blobs, clock: { now: Date.now }, log: log.child({ component: "blob-reaper" }), onDeleted: tenant => server.recountBlobs(tenant) }) : null;
   const reapTimer = reaper && setInterval(() => { reaper.sweep().then(r => { if (r.deleted || r.failed) log.info("blob sweep", r); }); }, Number(reapRaw ?? 600_000));
   reapTimer?.unref?.();
-  return { server, store, bus, registry, log, devBoard, sweeper, reaper, oidc, providers, node, roles, cluster, clusterId, leaseTtlMs,
+  return { server, store, bus, registry, log, devBoard, playground, sweeper, reaper, oidc, providers, node, roles, cluster, clusterId, leaseTtlMs,
     async stop() { clearInterval(sweepTimer); clearInterval(reapTimer); await server.stop(); await Promise.race([access.settled().then(() => spaces.settled()), new Promise(r => setTimeout(r, 2000).unref?.())]);   // let grants announcements finish (bounded)
       spaces.close();                                   // nothing more starts against the buses and stores closed below
       await bus.close(); await rawStore.close(); await rawRegistry.close(); } };

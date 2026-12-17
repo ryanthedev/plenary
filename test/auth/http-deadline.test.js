@@ -139,6 +139,7 @@ const ROUTES = {
   "DELETE /home/stars/:board": { path: `/home/stars/${B}` },
   "GET /links/:id": { path: "/links/abc" },
   "POST /links/:id": { path: "/links/abc", body: { passcode: "1234" } },
+  "POST /links/:id/guest": { path: "/links/abc/guest", body: { passcode: "1234" }, fast: 404 },
   "GET /teams": { path: "/teams" },
   "POST /teams": { path: "/teams", body: { name: "T" } },
   "GET /teams/:id": { path: "/teams/t1" },

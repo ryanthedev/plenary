@@ -93,6 +93,18 @@ export function httpAuth({ fetch, base = "", timeoutMs = 10_000, timers = null }
  * @returns {Promise<Array<{ id: string, label: string, href: string, text: string }> | null>}
  */
 export async function fetchAuthProviders({ fetch, base = "", timeoutMs = 5_000, timers = null }) {
+  const cfg = await fetchAuthConfig({ fetch, base, timeoutMs, timers });
+  return cfg ? cfg.providers : null;
+}
+
+/**
+ * Fetch enabled OIDC sign-in providers and optional public playground metadata from `GET /auth/providers`.
+ * Never rejects; returns `{ providers, playground }` on 200 JSON, or `null` if unavailable/malformed.
+ * @param {{ fetch: typeof globalThis.fetch, base?: string, timeoutMs?: number,
+ *   timers?: { set(fn: () => void, ms: number): any, clear(h: any): void } }} o
+ * @returns {Promise<{ providers: Array<{ id: string, label: string, href: string, text: string }>, playground: { url: string, board: string } | null } | null>}
+ */
+export async function fetchAuthConfig({ fetch, base = "", timeoutMs = 5_000, timers = null }) {
   if (typeof fetch !== "function") return null;
   const set = timers ? timers.set : (fn, ms) => setTimeout(fn, ms);
   const clear = timers ? timers.clear : h => clearTimeout(h);
@@ -123,7 +135,10 @@ export async function fetchAuthProviders({ fetch, base = "", timeoutMs = 5_000, 
       const label = typeof p.label === "string" && p.label.trim() ? p.label.trim().slice(0, 64) : id;
       out.push({ id, label, href: `${base}/auth/login?provider=${encodeURIComponent(id)}`, text: `Sign in with ${label}` });
     }
-    return out;
+    const pg = raw && !Array.isArray(raw) && raw.playground && typeof raw.playground.url === "string" && raw.playground.url.startsWith("/") && typeof raw.playground.board === "string"
+      ? { url: `${base}${raw.playground.url}`, board: raw.playground.board }
+      : null;
+    return { providers: out, playground: pg };
   }
   try {
     return await Promise.race([ask().catch(() => null), timeout]);

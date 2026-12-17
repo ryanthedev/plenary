@@ -12,7 +12,7 @@ const list = (v, max, f) => (Array.isArray(v) ? v.slice(0, max).map(f).filter(Bo
 const invite = i => (i && typeof i === "object" && isId(i.id) && typeof i.email === "string" && typeof i.role === "string" && time(i.expiresAt) !== undefined
   ? { id: i.id, email: str(i.email, 320), role: str(i.role, 32), expiresAt: i.expiresAt, createdAt: Number.isFinite(i.createdAt) ? i.createdAt : 0, guest: i.guest === true } : null);
 const link = l => (l && typeof l === "object" && isId(l.id) && typeof l.role === "string" && time(l.expiresAt) !== undefined
-  ? { id: l.id, role: str(l.role, 32), expiresAt: l.expiresAt, createdAt: Number.isFinite(l.createdAt) ? l.createdAt : 0, ...(typeof l.url === "string" && l.url.length <= 400 ? { url: l.url } : {}) } : null);
+  ? { id: l.id, role: str(l.role, 32), expiresAt: l.expiresAt, createdAt: Number.isFinite(l.createdAt) ? l.createdAt : 0, ...(l.allowAnonymous === true ? { allowAnonymous: true } : {}), ...(typeof l.url === "string" && l.url.length <= 400 ? { url: l.url } : {}) } : null);
 const roles = v => list(v, 8, r => (typeof r === "string" && r.length <= 32 ? r : null));
 
 /** @returns {import("../../ports/share.js").ShareView | null} */
@@ -70,9 +70,10 @@ export function httpShare({ fetch, token, base = "", timeoutMs = 10_000, timers 
       const x = invite(r.body?.invite);
       return x ? { invite: x } : bad();
     },
-    async link(board, { role, expiresAt }, key = null) {
+    async link(board, { role, expiresAt, allowAnonymous }, key = null) {
       if (!isId(board)) return { error: "forbidden" };
-      const r = await ask(`/boards/${q(board)}/links`, "POST", put({ role }, "expiresAt", expiresAt), key);
+      const body = put(put({ role }, "expiresAt", expiresAt), "allowAnonymous", allowAnonymous ? true : undefined);
+      const r = await ask(`/boards/${q(board)}/links`, "POST", body, key);
       if (r.error) return r;
       const x = link(r.body?.link);
       return x ? { link: { ...x, ...(typeof r.body?.url === "string" && r.body.url.length <= 400 ? { url: r.body.url } : {}) } } : bad();

@@ -76,15 +76,15 @@ export function verifyPasscode(passcode, storedHash) {
 
 /**
  * Validate share link policy inputs before creation.
- * @param {{ passcode?: unknown, noDownload?: unknown, expiresAt?: unknown }} [input]
+ * @param {{ passcode?: unknown, noDownload?: unknown, allowAnonymous?: unknown, expiresAt?: unknown }} [input]
  * @param {number} [now]
- * @returns {{ ok: true, policy: { passcode: string|null, noDownload: boolean, expiresAt: number|null } } | { ok: false, code: "bad-policy"|"bad-passcode"|"bad-no-download"|"bad-expiry", error: string }}
+ * @returns {{ ok: true, policy: { passcode: string|null, noDownload: boolean, allowAnonymous: boolean, expiresAt: number|null } } | { ok: false, code: "bad-policy"|"bad-passcode"|"bad-no-download"|"bad-allow-anonymous"|"bad-expiry", error: string }}
  */
 export function validateSharePolicy(input = {}, now = Date.now()) {
   if (input == null || typeof input !== "object" || Array.isArray(input)) {
     return { ok: false, code: "bad-policy", error: "share policy must be an object" };
   }
-  const { passcode, noDownload, expiresAt } = input;
+  const { passcode, noDownload, allowAnonymous, expiresAt } = input;
 
   /** @type {string|null} */
   let cleanPasscode = null;
@@ -110,6 +110,14 @@ export function validateSharePolicy(input = {}, now = Date.now()) {
     cleanNoDownload = noDownload;
   }
 
+  let cleanAllowAnonymous = false;
+  if (allowAnonymous !== undefined) {
+    if (typeof allowAnonymous !== "boolean") {
+      return { ok: false, code: "bad-allow-anonymous", error: "allowAnonymous must be a boolean" };
+    }
+    cleanAllowAnonymous = allowAnonymous;
+  }
+
   /** @type {number|null} */
   let cleanExpiresAt = null;
   if (expiresAt !== undefined && expiresAt !== null) {
@@ -127,6 +135,7 @@ export function validateSharePolicy(input = {}, now = Date.now()) {
     policy: {
       passcode: cleanPasscode,
       noDownload: cleanNoDownload,
+      allowAnonymous: cleanAllowAnonymous,
       expiresAt: cleanExpiresAt,
     },
   };
@@ -220,9 +229,9 @@ export function createLinkRateLimiter({
  * Accepts `passcodeHash` either on `link.passcodeHash` or via `opts.passcodeHash` so callers
  * can keep public `Link` objects completely free of hash material.
  *
- * @param {{ id?: string, revoked?: boolean, expiresAt?: number|null, hasPasscode?: boolean, passcodeHash?: string|null, noDownload?: boolean } | null | undefined} link
+ * @param {{ id?: string, revoked?: boolean, expiresAt?: number|null, hasPasscode?: boolean, passcodeHash?: string|null, noDownload?: boolean, allowAnonymous?: boolean } | null | undefined} link
  * @param {{ passcode?: unknown, passcodeHash?: string|null, now?: number, rateLimiter?: LinkRateLimiter|null }} [opts]
- * @returns {{ ok: true, policy: { noDownload: boolean, expiresAt: number|null, hasPasscode: boolean } } | { ok: false, code: "expired"|"passcode-required"|"bad-passcode"|"rate-limited", retryAfterMs?: number }}
+ * @returns {{ ok: true, policy: { noDownload: boolean, allowAnonymous: boolean, expiresAt: number|null, hasPasscode: boolean } } | { ok: false, code: "expired"|"passcode-required"|"bad-passcode"|"rate-limited", retryAfterMs?: number }}
  */
 export function checkLinkPolicy(link, { passcode = undefined, passcodeHash = undefined, now = Date.now(), rateLimiter = null } = {}) {
   if (!link || typeof link !== "object" || link.revoked === true) {
@@ -260,6 +269,7 @@ export function checkLinkPolicy(link, { passcode = undefined, passcodeHash = und
     ok: true,
     policy: {
       noDownload: Boolean(link.noDownload),
+      allowAnonymous: Boolean(link.allowAnonymous),
       expiresAt,
       hasPasscode,
     },

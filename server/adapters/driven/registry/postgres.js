@@ -99,7 +99,7 @@ const REGISTRY_TABLE_DDL = {
   reg_boards: "id TEXT PRIMARY KEY, tenant TEXT NOT NULL REFERENCES $S.reg_tenants(id), title TEXT NOT NULL, member_role TEXT, created_at BIGINT NOT NULL, trashed_at BIGINT, trashed_by TEXT, trashed_with TEXT, purging BOOLEAN NOT NULL DEFAULT FALSE",
   reg_grants: "board TEXT NOT NULL REFERENCES $S.reg_boards(id), member TEXT NOT NULL, role TEXT NOT NULL, n BIGINT GENERATED ALWAYS AS IDENTITY, PRIMARY KEY (board, member)",
   reg_invites: "n BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, id TEXT NOT NULL UNIQUE, board TEXT NOT NULL REFERENCES $S.reg_boards(id), email TEXT NOT NULL, role TEXT NOT NULL, expires_at BIGINT, revoked BOOLEAN NOT NULL, by_user TEXT, created_at BIGINT NOT NULL",
-  reg_links: "n BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, id TEXT NOT NULL UNIQUE, board TEXT NOT NULL REFERENCES $S.reg_boards(id), role TEXT NOT NULL, expires_at BIGINT, revoked BOOLEAN NOT NULL, by_user TEXT, created_at BIGINT NOT NULL, passcode_hash TEXT, no_download BOOLEAN NOT NULL DEFAULT FALSE",
+  reg_links: "n BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, id TEXT NOT NULL UNIQUE, board TEXT NOT NULL REFERENCES $S.reg_boards(id), role TEXT NOT NULL, expires_at BIGINT, revoked BOOLEAN NOT NULL, by_user TEXT, created_at BIGINT NOT NULL, passcode_hash TEXT, no_download BOOLEAN NOT NULL DEFAULT FALSE, allow_anonymous BOOLEAN NOT NULL DEFAULT FALSE",
   reg_link_uses: "board TEXT NOT NULL, member TEXT NOT NULL, link TEXT NOT NULL REFERENCES $S.reg_links(id), n BIGINT GENERATED ALWAYS AS IDENTITY, PRIMARY KEY (board, member, link)",
   reg_audit: "id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, tenant TEXT NOT NULL REFERENCES $S.reg_tenants(id), board TEXT, actor TEXT NOT NULL, action TEXT NOT NULL, target TEXT, detail TEXT, at BIGINT NOT NULL",
   reg_board_versions: "id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL REFERENCES $S.reg_tenants(id), board_id TEXT NOT NULL REFERENCES $S.reg_boards(id) ON DELETE CASCADE, label TEXT NOT NULL, created_by TEXT NOT NULL, created_by_name TEXT, created_at BIGINT NOT NULL, element_count INTEGER NOT NULL, snapshot_json TEXT NOT NULL",
@@ -216,6 +216,7 @@ export async function postgresRegistry({ url, sql, max, schema = "public", now =
         if (!(await missing(tx, s, ["reg_links"])).length) {
           await ensureColumn(tx, s, "reg_links", "passcode_hash", "TEXT");
           await ensureColumn(tx, s, "reg_links", "no_download", "BOOLEAN NOT NULL DEFAULT FALSE");
+          await ensureColumn(tx, s, "reg_links", "allow_anonymous", "BOOLEAN NOT NULL DEFAULT FALSE");
         }
         const addTables = await missing(tx, s, ["reg_tenant_members", "reg_audit", "reg_board_versions"]);
         if (addTables.length) {
@@ -368,7 +369,7 @@ export async function postgresRegistry({ url, sql, max, schema = "public", now =
   const tenantOfScope = async (q, type, id) => (type === "unit" ? (await one(q, `SELECT id AS t FROM ${T} WHERE id = $1`, [id]))
     : await one(q, `SELECT tenant AS t FROM ${type === "group" ? GR : type === "space" ? SP : BD} WHERE id = $1`, [id]))?.t ?? null;
   const rowInvite = r => r && { id: r.id, board: r.board, email: r.email, role: r.role, expiresAt: num(r.expires_at), revoked: !!r.revoked, by: r.by_user, createdAt: num(r.created_at) };
-  const rowLink = r => r && { id: r.id, board: r.board, role: r.role, expiresAt: num(r.expires_at), revoked: !!r.revoked, by: r.by_user, createdAt: num(r.created_at), hasPasscode: Boolean(r.passcode_hash), noDownload: Boolean(r.no_download) };
+  const rowLink = r => r && { id: r.id, board: r.board, role: r.role, expiresAt: num(r.expires_at), revoked: !!r.revoked, by: r.by_user, createdAt: num(r.created_at), hasPasscode: Boolean(r.passcode_hash), noDownload: Boolean(r.no_download), allowAnonymous: Boolean(r.allow_anonymous) };
   const rowAudit = r => r && { id: num(r.id), tenant: r.tenant, board: r.board, actor: r.actor, action: r.action, target: r.target, detail: r.detail == null ? null : JSON.parse(r.detail), at: num(r.at) };
   const rowVersionMeta = r => r && { id: r.id, tenantId: r.tenant_id, boardId: r.board_id, label: r.label, createdBy: r.created_by, createdByName: r.created_by_name ?? null, createdAt: num(r.created_at), elementCount: num(r.element_count) };
   const rowVersion = r => r && { ...rowVersionMeta(r), snapshotJson: r.snapshot_json };
@@ -911,18 +912,19 @@ export async function postgresRegistry({ url, sql, max, schema = "public", now =
       return write(async tx => (await tx.unsafe(`UPDATE ${I} SET revoked = true WHERE id = $1`, [id])).count > 0);
     },
 
-    async createLink({ board, role, expiresAt = null, passcodeHash = null, noDownload = false, by, idem }) {
+    async createLink({ board, role, expiresAt = null, passcodeHash = null, noDownload = false, allowAnonymous = false, by, idem }) {
       ready();
       if (!key(board)) throw new Error("registry: no such board");
       const hash = typeof passcodeHash === "string" && passcodeHash.length > 0 && key(passcodeHash) ? passcodeHash : null;
       const noDl = Boolean(noDownload);
+      const allowAnon = Boolean(allowAnonymous);
       const k = idemStart(idem), createdAt = now();
       return write(async tx => {
         if (!(await boardExists(tx, board))) throw new Error("registry: no such board");
         const id = await fresh(tx, mint.link, L);
         await idemPut(tx, k, id, createdAt);
-        await tx.unsafe(`INSERT INTO ${L} (id, board, role, expires_at, revoked, by_user, created_at, passcode_hash, no_download)
-          VALUES ($1, $2, $3, $4, false, $5, $6, $7, $8)`, [id, board, role, nz(expiresAt), nz(by), createdAt, hash, noDl]);
+        await tx.unsafe(`INSERT INTO ${L} (id, board, role, expires_at, revoked, by_user, created_at, passcode_hash, no_download, allow_anonymous)
+          VALUES ($1, $2, $3, $4, false, $5, $6, $7, $8, $9)`, [id, board, role, nz(expiresAt), nz(by), createdAt, hash, noDl, allowAnon]);
         return rowLink(await one(tx, `SELECT * FROM ${L} WHERE id = $1`, [id]));
       });
     },

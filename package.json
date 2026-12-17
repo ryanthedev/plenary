@@ -15,7 +15,7 @@
     "typecheck": "tsc --noEmit -p jsconfig.json"
   },
   "dependencies": {
-    "@nats-io/transport-node": "3.4.0"
+    "@nats-io/transport-node": "3.5.0"
   },
   "devDependencies": {
     "@types/bun": "^1.4.5",

@@ -74,6 +74,8 @@ export function openShare({ host, model, opener = null, accessHref = null, copy 
   const linkRole = h("select.field", { "aria-label": "Role for the link", onchange: e => model.set("linkRole", e.target.value) });
   const linkDays = h("select.field", { "aria-label": "Link expires", onchange: e => model.set("linkDays", e.target.value === "never" ? null : Number(e.target.value)) },
     LINK_EXPIRY.map(([label, d]) => h("option", { value: d ?? "never", selected: d === S.form.linkDays }, label)));
+  const linkAnonBox = h("input", { type: "checkbox", checked: S.form.linkAnonymous, onchange: e => model.set("linkAnonymous", Boolean(e.target.checked)) });
+  const linkAnonLabel = h("label.from", { style: "display:inline-flex;align-items:center;gap:6px;cursor:pointer;user-select:none;" }, linkAnonBox, "Allow anonymous (no sign-in)");
   const linkBtn = h("button.btn", { type: "button", "data-fk": "share-link", onclick: async () => { if (await model.makeLink()) status.focus?.(); } }, "Create link");
   const links = h("ul.rows", { "aria-label": "Share links" });
   const onBoard = h("ul.rows", { "aria-label": "People added to this board" });
@@ -84,8 +86,8 @@ export function openShare({ host, model, opener = null, accessHref = null, copy 
   const content = h("div.share-body", {}, boardLine, quickBar,
     h("div.l", {}, h("h3", {}, "Invite people"),
       h("div.row", {}, email, roleSel, daysSel, inviteBtn), guest, sent, invites),
-    h("div.l", {}, h("h3", {}, "Link access"), h("p.from", {}, "Anyone with the link signs in with Google first, then gets this role on this board only."),
-      h("div.row", {}, linkRole, linkDays, linkBtn), links),
+    h("div.l", {}, h("h3", {}, "Link access"), h("p.from", {}, "Anyone with the link gets this role on this board only (requires sign-in unless anonymous access is enabled)."),
+      h("div.row", {}, linkRole, linkDays, linkBtn), linkAnonLabel, links),
     h("div.l", {}, boardHead, onBoard, inheritedHead, inherited, accessNote));
   const note = h("p", {}, "Loading…");
   const slot = h("div", {});                       // the form joins the dialog only once the server has said this person may share (so Tab never meets an unreachable control)
@@ -138,8 +140,8 @@ export function openShare({ host, model, opener = null, accessHref = null, copy 
       h("span.who", {}, i.email, i.guest ? h("span.badge.guest", {}, "Guest") : null), h("span.from", {}, ` ${roleName(i.role)} · invite pending · ${expiryText(i.expiresAt, now())}`),
       h("button.btn.ghost", { type: "button", "aria-label": `Revoke invite for ${i.email}`, "aria-disabled": S.busy ? "true" : "false", onclick: async () => { if (!S.busy && await model.revokeInvite(i.id)) status.focus?.(); } }, "Revoke"))));
     if (!V.invites.length) replace(invites, h("li.muted", {}, "No pending invites."));
-    replace(links, V.links.map(l => li(`${roleName(l.role)} link`,
-      h("span.who", {}, `${roleName(l.role)} link`), h("span.from", {}, ` ${expiryText(l.expiresAt, now())}`), ...copyRow("Link", model.linkUrl(l)),
+    replace(links, V.links.map(l => li(`${roleName(l.role)}${l.allowAnonymous ? " anonymous" : ""} link`,
+      h("span.who", {}, `${roleName(l.role)} link`, l.allowAnonymous ? h("span.badge.guest", {}, "Anonymous") : null), h("span.from", {}, ` ${expiryText(l.expiresAt, now())}`), ...copyRow("Link", model.linkUrl(l)),
       h("button.btn.ghost", { type: "button", "aria-label": `Revoke ${roleName(l.role)} link, ${expiryText(l.expiresAt, now())}`, "aria-disabled": S.busy ? "true" : "false", onclick: async () => { if (!S.busy && await model.revokeLink(l.id)) status.focus?.(); } }, "Revoke"))));
     if (!V.links.length) replace(links, h("li.muted", {}, "No share links. Nobody is using one."));
     const rows = model.accessRows(), part = k => rows.filter(r => r.group === k);

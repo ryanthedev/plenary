@@ -104,6 +104,7 @@ import { ComplianceError, exportBoardData, exportTenantData, eraseUserData } fro
 import { createLinkRateLimiter } from "../../core/auth/share-policy.js";
 import { AdminError, listBoards, createBoard, updateBoard, deleteBoard, createInvite, listInvites, readInvite, revokeInvite, createLink, listLinks, readLink, revokeLink, verifyLinkAccess, setGrant, shareView, listBoardAudit, listTenantAudit } from "../../core/admin/boards.js";
 import { createPersonalTenant, listTenants, listTenantMembers, addTenantMember, removeTenantMember, promoteTenantAdmin, demoteTenantAdmin, getTenantMemberSummary, listTenantSpacesOverview, provisionDomainTenant } from "../../core/admin/tenants.js";
+import { newGuestIdentity } from "../../core/auth/guest-token.js";
 
 const defaultLinkRateLimiter = createLinkRateLimiter();
 
@@ -175,10 +176,12 @@ const refuse = (status, code, extra) => new Refusal(err(status, code, extra));
  *   snapshot?: { get(board: string, seq: number): Promise<any> } | null,
  *   snapshotTickets?: { verify(t: string): Promise<{ board: string, seq: number, exp: number }|null> } | null,
  *   linkRateLimiter?: import("../../core/auth/share-policy.js").LinkRateLimiter | null,
+ *   guestTokens?: Awaited<ReturnType<typeof import("../../core/auth/guest-token.js").createGuestTokens>> | null,
+ *   playground?: { board: string, tenant: string, role: "viewer"|"commenter"|"annotator"|"editor" } | null,
  *   timers?: { set(fn: () => void, ms: number): any, clear(h: any): void },
  * }} deps
  */
-export function httpRoutes({ registry, sessions, oidc = null, providers = null, tenancy, home = null, now = Date.now, explainer = explainService({ registry, now }), spaces = spaceService({ registry, tenancy, home, now, explainer }), moves = moveService({ registry, tenancy, spaces, now }), trash = trashService({ registry, tenancy, spaces, now }), access = accessService({ registry, tenancy, now, explainer, announce: spaces.announceChange, backlog: spaces.backlog, settled: spaces.settled }), roles = rolesService({ registry, tenancy, announce: spaces.announceChange }), offboard = offboardService({ registry, tenancy, announce: spaces.announceChange }), versions = versionService({ registry, tenancy, now }), config = {}, dev = null, log = stdoutLog, testHooks = null, snapshot = null, snapshotTickets = null, linkRateLimiter = defaultLinkRateLimiter, timers = { set: (f, ms) => setTimeout(f, ms), clear: h => clearTimeout(h) } }) {
+export function httpRoutes({ registry, sessions, oidc = null, providers = null, tenancy, home = null, now = Date.now, explainer = explainService({ registry, now }), spaces = spaceService({ registry, tenancy, home, now, explainer }), moves = moveService({ registry, tenancy, spaces, now }), trash = trashService({ registry, tenancy, spaces, now }), access = accessService({ registry, tenancy, now, explainer, announce: spaces.announceChange, backlog: spaces.backlog, settled: spaces.settled }), roles = rolesService({ registry, tenancy, announce: spaces.announceChange }), offboard = offboardService({ registry, tenancy, announce: spaces.announceChange }), versions = versionService({ registry, tenancy, now }), config = {}, dev = null, log = stdoutLog, testHooks = null, snapshot = null, snapshotTickets = null, linkRateLimiter = defaultLinkRateLimiter, guestTokens = null, playground = null, timers = { set: (f, ms) => setTimeout(f, ms), clear: h => clearTimeout(h) } }) {
   if (!registry || !sessions || !tenancy) throw new Error("http: registry, sessions and tenancy are required");
   /** `p`, or a rejection with message "timeout" after `ms` on the injected timers. */
   const bounded = (p, ms) => new Promise((res, rej) => { const t = timers.set(() => rej(new Error("timeout")), ms); p.then(v => { timers.clear(t); res(v); }, e => { timers.clear(t); rej(e); }); });
@@ -232,7 +235,7 @@ export function httpRoutes({ registry, sessions, oidc = null, providers = null, 
   const maxPersonalOrgs = Number.isInteger(config.maxPersonalOrgs) && config.maxPersonalOrgs > 0 ? config.maxPersonalOrgs : undefined;
 
   let macKey = null;
-  if (hasOidc) {
+  if (hasOidc || guestTokens) {
     const raw = typeof config.cookieKey === "string" ? utf8(config.cookieKey) : config.cookieKey;
     if (!(raw instanceof Uint8Array) || raw.length < 32) throw new Error("http: config.cookieKey must be at least 32 bytes");
     macKey = crypto.subtle.importKey("raw", /** @type {BufferSource} */ (raw), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
@@ -322,13 +325,16 @@ export function httpRoutes({ registry, sessions, oidc = null, providers = null, 
   };
 
   // ---- exchange code + cookie ----
-  async function mintCode(identity) {
+  async function mintCode(identity, guest = null) {
     const code = b64url(crypto.getRandomValues(new Uint8Array(32)));
     const h = b64url(await crypto.subtle.digest("SHA-256", utf8(code)));
     const exp = Math.floor(now() / 1000) + CODE_TTL_SEC;
     // Field types: name/email/domain string or null (empty name → null).
     const str = (v, max = 320) => (typeof v === "string" && v ? v.slice(0, max) : null);
-    const payload = b64url(utf8(JSON.stringify({ h, u: identity.user, n: str(identity.name, 200), e: str(identity.email), d: str(identity.domain, 253), exp })));
+    const payload = b64url(utf8(JSON.stringify({
+      h, u: identity.user, n: str(identity.name, 200), e: str(identity.email), d: str(identity.domain, 253), exp,
+      ...(guest ? { g: guest } : {}),
+    })));
     const mac = b64url(await crypto.subtle.sign("HMAC", await macKey, utf8("x1." + payload)));
     return { code, cookie: `${EXCHANGE_COOKIE}=x1.${payload}.${mac}; ${XCHG_ATTRS}; Max-Age=${CODE_TTL_SEC}` };
   }
@@ -346,7 +352,7 @@ export function httpRoutes({ registry, sessions, oidc = null, providers = null, 
       const h = b64url(await crypto.subtle.digest("SHA-256", utf8(code)));
       if (!sameString(h, c.h)) return null;
       const s = v => (typeof v === "string" && v ? v : null);
-      return { h, identity: { user: c.u, name: s(c.n), email: s(c.e), domain: s(c.d) } };
+      return { h, identity: { user: c.u, name: s(c.n), email: s(c.e), domain: s(c.d) }, guest: c.g ?? null };
     } catch { return null; }
   }
 
@@ -370,16 +376,34 @@ export function httpRoutes({ registry, sessions, oidc = null, providers = null, 
   }
 
   async function exchange(req) {
-    if (!hasOidc) return err(503, "sign-in-unavailable");
+    if (!hasOidc && !guestTokens) return err(503, "sign-in-unavailable");
     // Origin first: a refusal here spends nothing (the contract's fake does the same).
     if (req.headers.get("origin") !== appOrigin) return err(403, "bad-origin");
     const b = await body(req, ["code"]);
     const invalid = () => withCookie(err(400, "invalid-code"), clearXchg);
     const x = await openXchg(req, b.code);
     if (!x) return invalid();
+    if (!x.guest && !hasOidc) return err(503, "sign-in-unavailable");
+    if (x.guest && !guestTokens) return err(503, "sign-in-unavailable");
     const used = usedCodes.use(x.h);
     if (used === "replay") return invalid();
     if (used === "full") return err(503, "unavailable");
+    if (x.guest) {
+      let minted;
+      try {
+        minted = await guestTokens.mint({
+          board: x.guest.board,
+          tenant: x.guest.tenant,
+          role: x.guest.role,
+          linkId: x.guest.linkId ?? null,
+          playground: Boolean(x.guest.playground),
+          noDownload: Boolean(x.guest.noDownload),
+          user: x.identity.user,
+          name: x.identity.name,
+        });
+      } catch { usedCodes.release(x.h); return err(503, "unavailable"); }
+      return withCookie(json(200, { token: minted.token, user: minted.user, name: minted.name, email: null, domain: null, exp: minted.exp }), clearXchg);
+    }
     let token;
     try { token = await sessions.issue(x.identity); } catch { usedCodes.release(x.h); return err(503, "unavailable"); }
     // `exp` from the Verifier port (the token format is session.js's business). The contract promises an integer
@@ -760,7 +784,19 @@ export function httpRoutes({ registry, sessions, oidc = null, providers = null, 
       }
       return users.length ? json(200, { board: devMenu.board, users }) : err(404, "not-found");
     } }]] : []),
-    ["/auth/providers", { GET: () => json(200, { providers: providerList.map(p => ({ id: p.id, label: p.label })) }) }],
+    ["/auth/providers", { GET: () => json(200, {
+      providers: providerList.map(p => ({ id: p.id, label: p.label })),
+      ...(playground && guestTokens ? { playground: { url: "/playground", board: playground.board } } : {}),
+    }) }],
+    ...(playground && guestTokens ? [
+      ["/playground", { GET: async () => {
+        const b = await registry.board(playground.board);
+        if (!b || b.trashedAt != null) return err(404, "not-found");
+        const id = newGuestIdentity();
+        const x = await mintCode(id, { board: b.id, tenant: b.tenant, role: playground.role, linkId: null, playground: true, noDownload: false });
+        return redirect(boardUrl(b.id) + "#code=" + x.code, [x.cookie]);
+      } }],
+    ] : []),
     ["/auth/login", { GET: (_req, url) => beginLogin(null, url.searchParams.get("provider"), parseCliLoginParams(url)) }],
     ["/auth/callback", { GET: (req, url) => callback(req, url) }],
     ["/auth/exchange", { POST: req => exchange(req) }],
@@ -1125,7 +1161,7 @@ export function httpRoutes({ registry, sessions, oidc = null, providers = null, 
       GET: async (req, p) => json(200, { links: await listLinks({ caller: await caller(req), board: p.board }, admin) }),
       POST: async (req, p) => {
         const who = await caller(req);
-        const b = await body(req, ["role", "expiresAt", "passcode", "noDownload"]);
+        const b = await body(req, ["role", "expiresAt", "passcode", "noDownload", "allowAnonymous"]);
         // Never feed plaintext passcode into the fast SHA-256 idempotency fingerprint (would create an offline guess oracle in reg_idempotency).
         const { passcode: _omitPasscode, ...fpRest } = b;
         const fpBody = b.passcode !== undefined ? { ...fpRest, hasPasscode: b.passcode != null } : fpRest;
@@ -1138,6 +1174,7 @@ export function httpRoutes({ registry, sessions, oidc = null, providers = null, 
             expiresAt: b.expiresAt ?? null,
             ...(b.passcode !== undefined ? { passcode: b.passcode } : {}),
             ...(b.noDownload !== undefined ? { noDownload: b.noDownload } : {}),
+            ...(b.allowAnonymous !== undefined ? { allowAnonymous: b.allowAnonymous } : {}),
             idem,
           }, admin)),
           async id => linkBody(await readLink({ caller: who, board: p.board, link: id }, admin)));
@@ -1172,9 +1209,86 @@ export function httpRoutes({ registry, sessions, oidc = null, providers = null, 
         DELETE: async (req, p) => { await home.star(await caller(req), p.board, false); return json(204); },
       }],
     ] : []),
+    ["/links/:id/guest", {
+      POST: async (req, p) => {
+        if (!guestTokens) return err(404, "not-found");
+        const reqOrigin = req.headers.get("origin");
+        if (reqOrigin && reqOrigin !== appOrigin) return err(403, "bad-origin");
+        const ct = (req.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
+        let passcode;
+        let isForm = false;
+        if (ct === "application/x-www-form-urlencoded") {
+          isForm = true;
+          const text = await req.text();
+          if (text.length > 4096) return err(413, "too-large");
+          passcode = new URLSearchParams(text).get("passcode") ?? "";
+        } else if (ct === "application/json") {
+          const b = await body(req, ["passcode"]);
+          passcode = b.passcode;
+        } else if (ct) {
+          return err(415, "unsupported-media-type");
+        }
+        const checked = await verifyLinkAccess({ link: p.id, passcode }, { registry, now, rateLimiter: linkRateLimiter });
+        if ("code" in checked) {
+          if (isForm) {
+            const msg = checked.code === "rate-limited"
+              ? "Too many attempts. Please wait a moment and try again."
+              : checked.code === "bad-passcode" || checked.code === "passcode-required"
+                ? "Incorrect passcode. Please try again."
+                : "This share link is invalid or has expired.";
+            const status = checked.code === "rate-limited" ? 429 : checked.code === "expired" ? 404 : 403;
+            return guestPasscodePage(p.id, msg, status);
+          }
+          if (checked.code === "passcode-required") return err(401, "passcode-required");
+          if (checked.code === "bad-passcode") return err(403, "bad-passcode");
+          if (checked.code === "rate-limited") {
+            const retryAfterMs = checked.retryAfterMs ?? 0;
+            const retryAfter = Math.max(1, Math.ceil(retryAfterMs / 1000));
+            return err(429, "rate-limited", { retryAfterMs, retryAfter }, { "retry-after": String(retryAfter) });
+          }
+          return err(404, "not-found");
+        }
+        if (!checked.policy.allowAnonymous) return err(404, "not-found");
+        const b = await registry.board(checked.board);
+        if (!b || b.trashedAt != null) return err(404, "not-found");
+        const id = newGuestIdentity();
+        const x = await mintCode(id, {
+          board: b.id,
+          tenant: b.tenant,
+          role: checked.role,
+          linkId: p.id,
+          playground: false,
+          noDownload: Boolean(checked.policy.noDownload),
+        });
+        const dest = boardUrl(b.id) + "#code=" + x.code;
+        if (isForm) return redirect(dest, [x.cookie]);
+        return withCookie(json(200, { board: b.id, url: dest, ...(checked.policy.noDownload ? { noDownload: true } : {}) }), x.cookie);
+      },
+    }],
     ["/links/:id", {
       GET: async (req, p, url) => {
-        if (!req.headers.has("authorization")) return beginLogin(p.id.slice(0, 128), url.searchParams.get("provider"));
+        if (!req.headers.has("authorization")) {
+          if (guestTokens && !url.searchParams.has("provider")) {
+            const link = await registry.link(p.id);
+            if (link && !link.revoked && link.allowAnonymous && (link.expiresAt == null || now() < link.expiresAt)) {
+              const b = await registry.board(link.board);
+              if (b && b.trashedAt == null) {
+                if (link.hasPasscode) return guestPasscodePage(link.id, null, 200);
+                const id = newGuestIdentity();
+                const x = await mintCode(id, {
+                  board: b.id,
+                  tenant: b.tenant,
+                  role: link.role,
+                  linkId: link.id,
+                  playground: false,
+                  noDownload: Boolean(link.noDownload),
+                });
+                return redirect(boardUrl(b.id) + "#code=" + x.code, [x.cookie]);
+              }
+            }
+          }
+          return beginLogin(p.id.slice(0, 128), url.searchParams.get("provider"));
+        }
         const who = await caller(req);
         // Passcodes are never accepted in URL query strings (prevents browser history / access-log leakage).
         const passcode = req.headers.get("x-link-passcode") ?? undefined;
@@ -1307,4 +1421,15 @@ function sameString(a, b) {
 /** Escape HTML special characters for safe interpolation in static HTML templates. */
 function escapeHtml(s) {
   return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+
+/** Zero-JS passcode entry page for anonymous share links protected by a passcode. */
+function guestPasscodePage(linkId, errorText = null, status = 200) {
+  const action = `/links/${encodeURIComponent(linkId)}/guest`;
+  const errHtml = errorText ? `<p class="err" role="alert">${escapeHtml(errorText)}</p>` : "";
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Enter passcode — Plenary</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;font-family:system-ui,-apple-system,sans-serif;background:#141312;color:#f5f2eb}main{width:min(360px,90vw);padding:28px;border-radius:14px;background:#1e1c1a;border:1px solid rgba(255,255,255,.1)}h1{margin:0 0 8px;font-size:1.15rem}p{margin:0 0 16px;color:#b8b2a6;font-size:.9rem;line-height:1.45}.err{color:#ff8a80}input{width:100%;box-sizing:border-box;padding:10px 12px;border-radius:8px;border:1px solid rgba(255,255,255,.18);background:#121110;color:#fff;font-size:1rem;margin-bottom:12px}button{width:100%;padding:10px 14px;border-radius:8px;border:0;background:#e07a3f;color:#fff;font-weight:600;font-size:.95rem;cursor:pointer}button:hover{filter:brightness(1.08)}</style></head><body><main><h1>Passcode required</h1><p>This shared board is protected by a passcode.</p>${errHtml}<form method="POST" action="${escapeHtml(action)}"><input type="password" name="passcode" autocomplete="off" placeholder="Enter passcode" required autofocus><button type="submit">Continue as guest</button></form></main></body></html>`;
+  return new Response(html, {
+    status,
+    headers: { "content-type": "text/html; charset=utf-8", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'", ...NO_STORE },
+  });
 }

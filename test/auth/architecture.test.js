@@ -46,8 +46,9 @@ export const CLASSES = {
   "server/core/auth/home.js": "core",        // the Home screen's read side over the Registry port + tenancy (PROTOCOL.md § Home)
   "server/core/auth/versions.js": "core",    // board version history & named snapshots (#19)
   "server/core/auth/compliance.js": "core",  // per-board/tenant data export & GDPR user erasure (#34)
-  "server/core/auth/share-policy.js": "core",// share link policy: scrypt passcodes, expiry, noDownload (#37)
+  "server/core/auth/share-policy.js": "core",// share link policy: scrypt passcodes, expiry, noDownload, allowAnonymous (#37)
   "server/core/auth/embed-token.js": "core", // HMAC-signed read-only board embed tokens (#23)
+  "server/core/auth/guest-token.js": "core", // HMAC-signed scoped guest tokens for anonymous links & playground
   "server/core/auth/entra-sync.js": "core",  // Microsoft Entra ID group -> Plenary Teams sync (#87)
   "server/core/admin/boards.js": "core",     // admin use cases over the Registry port
   "server/core/admin/tenants.js": "core",    // bootstrapTenant over the Registry port (its CLI root: scripts/admin-bootstrap.js)

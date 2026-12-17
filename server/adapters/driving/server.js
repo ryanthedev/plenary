@@ -142,7 +142,7 @@ function clientIpOf(req, srv, trustProxy) {
  *   snapshotTickets?: { issue(board: string, seq: number): Promise<string> } | null,
  *   hideHealthStats?: boolean,
  *   trustProxy?: boolean,
- *   rateLimit?: boolean | { authBurst?: number, authRefillPerSec?: number, wsBurst?: number, wsRefillPerSec?: number, apiBurst?: number, apiRefillPerSec?: number } | null,
+ *   rateLimit?: boolean | { authBurst?: number, authRefillPerSec?: number, guestBurst?: number, guestRefillPerSec?: number, wsBurst?: number, wsRefillPerSec?: number, apiBurst?: number, apiRefillPerSec?: number } | null,
  * }} o — `port: 0` picks a free port. `host` options go to the room host (tests; main.js passes hostname and
  *   leaseTtlMs). `static: false` serves no web app; an object passes its `mounts` to staticSite (default: the repo's
  *   web/ and packages/, from static.js's own path). `roles`: see the header (default both). `node`: this node's id
@@ -164,6 +164,7 @@ export function createServer({ auth, registry, store, bus, blobs = null, log = q
   const clock = now ?? Date.now;
   const rlOpts = rateLimit === true ? {} : (rateLimit && typeof rateLimit === "object" ? rateLimit : null);
   const authLimiter = rlOpts ? createIpRateLimiter({ burst: rlOpts.authBurst ?? 30, refillPerSec: rlOpts.authRefillPerSec ?? 1, now: clock }) : null;
+  const guestLimiter = rlOpts ? createIpRateLimiter({ burst: rlOpts.guestBurst ?? 8, refillPerSec: rlOpts.guestRefillPerSec ?? (8 / 60), now: clock }) : null;
   const wsLimiter = rlOpts ? createIpRateLimiter({ burst: rlOpts.wsBurst ?? 120, refillPerSec: rlOpts.wsRefillPerSec ?? 10, now: clock }) : null;
   const apiLimiter = rlOpts ? createIpRateLimiter({ burst: rlOpts.apiBurst ?? 180, refillPerSec: rlOpts.apiRefillPerSec ?? 20, now: clock }) : null;
   const access = blobs && roles.gateway ? blobAccess({ blobs, key: blobKey ?? crypto.getRandomValues(new Uint8Array(32)), origin, log, ...(now ? { now } : {}), ...(quotaBytes !== undefined ? { quotaBytes } : {}), ...(blobUsageTtlMs ? { usageTtlMs: blobUsageTtlMs } : {}) }) : null;
@@ -206,6 +207,10 @@ export function createServer({ auth, registry, store, bus, blobs = null, log = q
           }
           if (srv.upgrade(req, /** @type {any} */ ({ data: { z: url.searchParams.get("z") === "deflate" } }))) return undefined;   // § Joining: the client can inflate catch-up
           return finish(json(426, { error: "upgrade", message: "this is a WebSocket endpoint" }), path);
+        }
+        if (guestLimiter && (path === "/playground" || (path.startsWith("/links/") && (path.endsWith("/guest") || !req.headers.has("authorization"))))) {
+          const rl = guestLimiter.take(clientIpOf(req, srv, trustProxy));
+          if (!rl.ok) return finish(json(429, { error: "rate-limited", retryAfter: rl.retryAfterSec }, { "retry-after": String(rl.retryAfterSec) }), path);
         }
         if (authLimiter && (path.startsWith("/auth/") || path.startsWith("/links/"))) {
           const rl = authLimiter.take(clientIpOf(req, srv, trustProxy));

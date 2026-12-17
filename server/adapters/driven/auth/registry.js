@@ -494,11 +494,11 @@ export function memoryRegistry({ now = Date.now } = {}) {
     },
     async revokeInvite(id) { const i = invites.get(id); if (!i) return false; i.revoked = true; return true; },
 
-    async createLink({ board, role, expiresAt = null, passcodeHash = null, noDownload = false, by, idem: key }) {
+    async createLink({ board, role, expiresAt = null, passcodeHash = null, noDownload = false, allowAnonymous = false, by, idem: key }) {
       if (!boards.has(board)) throw new Error("registry: no such board");
       const k = idemEnter(key);
       const hash = typeof passcodeHash === "string" && passcodeHash.length > 0 ? passcodeHash : null;
-      const l = { id: fresh(links, mint.link), board, role, expiresAt, revoked: false, by, createdAt: now(), hasPasscode: hash !== null, noDownload: Boolean(noDownload) };
+      const l = { id: fresh(links, mint.link), board, role, expiresAt, revoked: false, by, createdAt: now(), hasPasscode: hash !== null, noDownload: Boolean(noDownload), allowAnonymous: Boolean(allowAnonymous) };
       links.set(l.id, l);
       if (hash !== null) linkHashes.set(l.id, hash);
       idemPut(k, l.id);

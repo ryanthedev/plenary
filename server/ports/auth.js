@@ -33,6 +33,10 @@
 
 /**
  * @param {{ sessions?: Verifier, dev?: Verifier,
+ *   guest?: {
+ *     verify(token: unknown): Promise<(Session & { guest?: any })|null>,
+ *     role(id: Identity & { guest?: any }, board: string): Promise<string|null>,
+ *   } | null,
  *   tenancy: {
  *     role(id: Identity, board: string): Promise<string|null>,
  *     access?(id: Identity, board: string): Promise<{ role: string|null, share: boolean, move: boolean }>,
@@ -41,8 +45,9 @@
  *   } }} deps
  * @returns {Auth}
  */
-export function authPort({ sessions, dev, tenancy }) {
-  const verifiers = [sessions, dev].filter(Boolean);
+export function authPort({ sessions, dev, guest = null, tenancy }) {
+  const verifiers = [sessions, guest, dev].filter(Boolean);
+  const isGuest = id => Boolean(guest && id && typeof id === "object" && /** @type {any} */ (id).guest);
   return {
     async verify(token) {
       if (typeof token !== "string" || !token) return null;
@@ -54,14 +59,31 @@ export function authPort({ sessions, dev, tenancy }) {
     },
     // null on refusal (bad identity, unknown board, no role); a Registry error rejects (→ `unavailable`).
     async role(identity, board) {
+      if (isGuest(identity)) return guest.role(/** @type {any} */ (identity), board);
       return tenancy.role(identity, board);
     },
     // The role plus `share`, from the same read (no second Registry read for the flag).
     async access(identity, board) {
+      if (isGuest(identity)) return { role: await guest.role(/** @type {any} */ (identity), board), share: false, move: false };
       return typeof tenancy.access === "function" ? tenancy.access(identity, board) : { role: await tenancy.role(identity, board), share: false, move: false };
     },
     // p5-load: the batch (Map user → role|null, fresh) and the cache's invalidation, when the tenancy has them.
-    ...(typeof tenancy.rolesFor === "function" ? { rolesFor: (board, identities) => tenancy.rolesFor(board, identities) } : {}),
+    ...(typeof tenancy.rolesFor === "function" ? {
+      rolesFor: async (board, identities) => {
+        const normal = [];
+        const guests = [];
+        for (const id of identities ?? []) {
+          if (isGuest(id)) guests.push(id);
+          else normal.push(id);
+        }
+        const out = normal.length ? await tenancy.rolesFor(board, normal) : new Map();
+        for (const g of guests) {
+          const k = `${g.user}\n\n`;
+          out.set(k, await guest.role(/** @type {any} */ (g), board));
+        }
+        return out;
+      },
+    } : {}),
     ...(typeof tenancy.invalidate === "function" ? { invalidate: (board, user) => tenancy.invalidate(board, user) } : {}),
   };
 }

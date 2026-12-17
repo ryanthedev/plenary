@@ -1660,7 +1660,20 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
       applyUserSettings({ ...userSettings, defaultTheme: next });
     };
     const toggleGrid = () => { S.act("board", e => e.setAppState({ grid: e.grid ? 0 : 20 }), { settings: true }); chromeDirty = true; };
-    const togglePanel = () => setPanel({ type: "open" });
+    const togglePanel = () => {
+      if (S.role === "annotator" && !isPhone()) {
+        if (!ui.panel.open) {
+          setPanel({ type: "open" });
+          ui.ribbon.pinnedOpen = true;
+          ui.ribbon.manualCollapsed = false;
+          chromeDirty = true;
+          return;
+        }
+        onToggleRibbon();
+        return;
+      }
+      setPanel({ type: "open" });
+    };
     const toggleExport = () => openDialog("export");
     const gridOn = Boolean(S.eds.board.grid);
     const boardMenuItem = (icName, ariaLabel, visibleLabel, action, { disabled = false, kbd = "", badge = "", on = false } = {}) =>
@@ -1765,7 +1778,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
         : (admin ? h("button.btn.primary.desk-only.header-extra", { "aria-haspopup": "dialog", title: "Share board", "aria-label": "Share board", onclick: () => openAdminShare() }, icon("share", { size: 15 }), "Share") : null),
       canMove() ? h("button.btn.desk-only.header-extra", { "aria-haspopup": "dialog", "aria-label": "Move board to another Space", "data-move-open": "1", title: "Move this board to another Space", onclick: () => openMoveDialog() }, icon("moveToLayer", { size: 15 }), "Move to…") : null,
       pillEl,                                                   // the pill: one node, updated in place (inPlace)
-      role !== "viewer" ? h("button.tb.desk-only.header-extra" + (ui.panel.open ? ".on" : ""), { title: "Side panel (I)", "aria-label": "Inspector panel", "aria-expanded": String(ui.panel.open), onclick: togglePanel }, h("span.ic", {}, icon("panel", { size: 17 })), h("span.k", {}, "I")) : null,
+      role !== "viewer" ? h("button.tb.desk-only.header-extra" + ((role === "annotator" ? (ui.panel.open && isRibbonExpanded()) : ui.panel.open) ? ".on" : ""), { title: "Side panel (I)", "aria-label": "Inspector panel", "aria-expanded": String(role === "annotator" ? (ui.panel.open && isRibbonExpanded()) : ui.panel.open), onclick: togglePanel }, h("span.ic", {}, icon("panel", { size: 17 })), h("span.k", {}, "I")) : null,
       h("button.tb.header-extra" + (role === "viewer" ? "" : ".theme-btn"), { title: "Light / dark", "aria-label": "Toggle color theme", "aria-pressed": String(ui.theme === "dark"), onclick: toggleTheme }, h("span.ic", {}, icon(ui.theme === "dark" ? "sun" : "moon", { size: 17 }))),
       role !== "viewer" ? h("button.tb.phone-only.paste-btn", { title: "Paste from clipboard", "aria-label": "Paste from clipboard", "data-action": "paste", disabled: !may, onclick: () => { pasteFromClipboard(); } }, h("span.ic", {}, icon("paste", { size: 18 }))) : null,
       h("button.tb.phone-only.overflow-btn", { title: "Board menu", "aria-label": "More options", "aria-haspopup": "dialog", "aria-expanded": String(ui.sheet === "tools"), onclick: e => { setSheet(ui.sheet === "tools" ? null : "tools", { opener: e?.currentTarget }); } }, h("span.ic", {}, icon("menu", { size: 18 }))),
@@ -2463,7 +2476,6 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     return secs.some(s => s.id === ui.panel.tab) ? ui.panel.tab : (secs[0]?.id ?? "properties");
   };
   const isRibbonExpanded = () => {
-    if (S.role === "annotator") return true;
     syncRibbonSelection();
     const { count } = selectionInfo();
     return shouldExpandRibbon({
@@ -2648,7 +2660,8 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     return root;
   };
   const ribbonTabsKey = () => {
-    if (S.role === "viewer" || S.role === "annotator" || ui.workspaceMode === "present" || !ui.panel.open) return "";
+    if (S.role === "viewer" || ui.workspaceMode === "present" || !ui.panel.open) return "";
+    if (S.role === "annotator") return `annot:${isRibbonExpanded() ? "1" : "0"}`;
     const secs = panelSections(ui.panel, availableFor(S, ui.workspaceMode));
     return `${secs.map(s => s.id).join(",")}:${currentActiveTab()}:${isRibbonExpanded() ? "1" : "0"}`;
   };

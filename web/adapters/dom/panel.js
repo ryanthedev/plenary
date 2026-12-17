@@ -202,9 +202,9 @@ export function renderPanel(_root, ctx) {
   const style = patch => act(e => e.setStyle(patch));
   const row = (lab, key, ...opts) => h("div.row", touchSheet ? { style: { minWidth: "0", maxWidth: "100%" } } : {}, h("span.lab", {}, lab, key ? h("i", {}, key) : null), h("span.opts", touchSheet ? { style: { minWidth: "0", maxWidth: "100%" } } : {}, ...opts));
 
-  // Why: Desktop presenters use the horizontal grouped ribbon; mobile sheets (`inSheet`) and
-  // annotators (`notesOnly`) use the compact vertical stack with inline swatch rows instead.
-  const ribbonMode = !ctx.inSheet && !notesOnly;
+  // Why: Desktop uses the horizontal grouped ribbon (filtered to NOTE_ROWS for annotators);
+  // mobile sheets (`inSheet`) use the compact vertical stack with inline swatch rows.
+  const ribbonMode = !ctx.inSheet;
   const ribbonExpanded = ctx.ribbonExpanded !== undefined ? Boolean(ctx.ribbonExpanded) : true;
   const ribbonShowAll = Boolean(ctx.ribbonShowAll);
   // Why: `.panel .sec` sets `overflow-x: auto; overflow-y: hidden` for horizontal ribbon scrolling,
@@ -1137,8 +1137,10 @@ export function renderPanel(_root, ctx) {
   };
 
   if (notesOnly) {
-    return [h("div.sec", {}, h("h4", {}, "Properties ", h("span", {}, "· your note")), properties(),
-      h("div.hint", {}, "The board is the presenters'. You change only notes you made; others' notes are locked to you."))];
+    const noteOut = [h("div.sec", { "data-sec": "properties" }, h("h4", {}, "Properties ", h("span", {}, "· your note")), properties(),
+      ribbonMode ? null : h("div.hint", {}, "The board is the presenters'. You change only notes you made; others' notes are locked to you."))];
+    if (activeColorPopover && ribbonExpanded) noteOut.push(activeColorPopover);
+    return noteOut;
   }
   const tabs = state.mode === "tabs" || ctx.inSheet;
   const st = tabs ? { ...state, mode: "tabs" } : state;

@@ -74,7 +74,7 @@ export function openShare({ host, model, opener = null, accessHref = null, copy 
   const linkRole = h("select.field", { "aria-label": "Role for the link", onchange: e => model.set("linkRole", e.target.value) });
   const linkDays = h("select.field", { "aria-label": "Link expires", onchange: e => model.set("linkDays", e.target.value === "never" ? null : Number(e.target.value)) },
     LINK_EXPIRY.map(([label, d]) => h("option", { value: d ?? "never", selected: d === S.form.linkDays }, label)));
-  const linkAnonBox = h("input", { type: "checkbox", checked: S.form.linkAnonymous, onchange: e => model.set("linkAnonymous", Boolean(e.target.checked)) });
+  const linkAnonBox = h("input", { type: "checkbox", "aria-label": "Allow anonymous (no sign-in)", checked: S.form.linkAnonymous, onchange: e => model.set("linkAnonymous", Boolean(e.target.checked)) });
   const linkAnonLabel = h("label.from", { style: "display:inline-flex;align-items:center;gap:6px;cursor:pointer;user-select:none;" }, linkAnonBox, "Allow anonymous (no sign-in)");
   const linkBtn = h("button.btn", { type: "button", "data-fk": "share-link", onclick: async () => { if (await model.makeLink()) status.focus?.(); } }, "Create link");
   const links = h("ul.rows", { "aria-label": "Share links" });

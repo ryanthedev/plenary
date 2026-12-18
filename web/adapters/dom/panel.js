@@ -211,9 +211,21 @@ export function renderPanel(_root, ctx) {
   // which would clip any vertical popover inside it; capture the open popover and portal it after `.sec`.
   /** @type {any} */
   let activeColorPopover = null;
-  const ribbonRow = (lab, key, ...opts) => h("div.row.ribbon-row", {},
-    lab ? h("span.lab", {}, lab, key ? h("i", {}, key) : null) : null,
+  const ribbonRow = (lab, ...opts) => h("div.row.ribbon-row", {},
+    lab ? h("span.lab", {}, lab) : null,
     h("span.opts", {}, ...opts));
+  const choice = (label, on, run, title, fk, preview = null, name = null) => {
+    const content = preview ? [icon(preview), h("span.sr-only", {}, label)] : label;
+    const button = chip(content, on, run, title, false, fk);
+    button.setAttribute("aria-pressed", String(on));
+    if (name) button.setAttribute("aria-label", name);
+    return button;
+  };
+  const ribbonChoices = (lab, key, buttons) => h("div.row.ribbon-row", {},
+    h("span.lab", { title: key ? `${lab} (${key})` : null }, lab),
+    h("span.opts.ribbon-segments", { role: "group", "aria-label": lab }, buttons));
+  const command = (name, label, run, title, fk = null) =>
+    chip([icon(name, { size: 16 }), label], false, run, title, false, fk);
   const ribbonGroup = (id, label, rows, extraCls = "") => {
     const live = rows.filter(Boolean);
     if (!live.length) return null;
@@ -254,6 +266,8 @@ export function renderPanel(_root, ctx) {
           role: "dialog",
           "aria-label": `${lab} color picker`,
           "data-color-popover-panel": prop,
+          // Let the picker scroll vertically without panning the ribbon behind it.
+          onwheel: ev => ev.stopPropagation(),
           onclick: ev => ev?.stopPropagation?.(),
         },
           h("div.color-popover-swatches", {}, swatches),
@@ -287,7 +301,7 @@ export function renderPanel(_root, ctx) {
           "aria-hidden": "true",
           style: isNone ? {} : { background: curVal },
         }),
-        h("span.color-pill-caret", { "aria-hidden": "true" }, "▾"));
+        icon("chevronDown", { size: 16, class: "color-pill-caret" }));
     };
     const buildStyleRow = (prop, labelOverride = null) => {
       if (notesOnly && !NOTE_ROWS.has(prop)) return null;
@@ -295,8 +309,12 @@ export function renderPanel(_root, ctx) {
       const entry = styleRowByProp.get(prop);
       if (!entry) return null;
       const [lab, key, , opts] = entry;
-      const ctrls = opts.map(([t, val]) => chip(t, isOn(m, prop, val), () => style({ [prop]: val }), `${prop} ${JSON.stringify(val)}`, false, `chip:${prop}:${JSON.stringify(val)}`));
-      return ribbonMode ? ribbonRow(labelOverride ?? lab, key, ctrls) : row(lab, key, ctrls);
+      const ctrls = opts.map(([t, val]) => {
+        const preview = prop === "strokeStyle" ? `stroke-${val}` : prop === "fillStyle" ? `fill-${val}` : null;
+        return choice(t, isOn(m, prop, val), () => style({ [prop]: val }),
+          `${prop} ${JSON.stringify(val)}`, `chip:${prop}:${JSON.stringify(val)}`, preview, preview ? val : null);
+      });
+      return ribbonChoices(labelOverride ?? lab, key, ctrls);
     };
 
     if (ribbonMode) {
@@ -334,9 +352,18 @@ export function renderPanel(_root, ctx) {
       const showBends = !allowed || allowed.has("bends");
       if (showArrow || showHeads || showBends) {
         const arrowGroup = ribbonGroup("arrow", "Arrow", [
-          showArrow ? ribbonRow("Arrow", "", chip("sharp", m.arrowType === "sharp", () => style({ elbowed: false, roundness: null })), chip("curve", m.arrowType === "curve", () => style({ elbowed: false, roundness: { type: 2 } })), chip("elbow", m.arrowType === "elbow", () => style({ elbowed: true }), "elbowed: routed around shapes")) : null,
-          showHeads ? ribbonRow("Heads", "", HEADS.map(([t, s0, e0]) => chip(t, m.heads[0] === s0 && m.heads[1] === e0, () => style({ startArrowhead: s0, endArrowhead: e0 })))) : null,
-          showBends ? ribbonRow("Bends", "", chip("+ bend", false, () => act(e => e.addBend())), chip("straighten", false, () => act(e => e.straighten()))) : null,
+          showArrow ? ribbonChoices("Arrow", "", [
+            choice("sharp", m.arrowType === "sharp", () => style({ elbowed: false, roundness: null }), "Sharp", "chip:arrow:sharp"),
+            choice("curve", m.arrowType === "curve", () => style({ elbowed: false, roundness: { type: 2 } }), "Curve", "chip:arrow:curve"),
+            choice("elbow", m.arrowType === "elbow", () => style({ elbowed: true }), "elbowed: routed around shapes", "chip:arrow:elbow"),
+          ]) : null,
+          showHeads ? ribbonChoices("Heads", "", HEADS.map(([t, start, end]) => {
+            const head = start ? "both" : end ?? "none";
+            const name = head.replace("_", " ");
+            return choice(t, m.heads[0] === start && m.heads[1] === end, () => style({ startArrowhead: start, endArrowhead: end }),
+              name, `chip:heads:${head}`, `head-${head}`, name);
+          })) : null,
+          showBends ? ribbonRow("Bends", chip("+ bend", false, () => act(e => e.addBend())), chip("straighten", false, () => act(e => e.straighten()))) : null,
         ]);
         if (arrowGroup) out.push(arrowGroup);
       }
@@ -424,8 +451,8 @@ export function renderPanel(_root, ctx) {
         if (ribbonMode) {
           out.push(ribbonGroup("effects", "Effects", [
             h("div.effects-sec", { "data-effects": "1" },
-              ribbonRow("Blend", "", blendSel),
-              ribbonRow("Mask", "", clipSel)),
+              ribbonRow("Blend", blendSel, icon("chevronDown")),
+              ribbonRow("Mask", clipSel, icon("chevronDown"))),
           ]));
         } else {
           out.push(
@@ -487,7 +514,7 @@ export function renderPanel(_root, ctx) {
           "aria-label": "Runbook URL",
           "data-meta": "runbookUrl",
           "data-fk": "meta:runbookUrl",
-          placeholder: "https://runbooks.example.com/...",
+          placeholder: ribbonMode ? "https://…" : "https://runbooks.example.com/...",
           maxLength: MAX_RUNBOOK_URL_LENGTH,
           value: curMeta?.runbookUrl ?? "",
           disabled: !metaEditable,
@@ -586,9 +613,9 @@ export function renderPanel(_root, ctx) {
         if (ribbonMode) {
           out.push(ribbonGroup("meta", "Metadata", [
             h("div.meta-sec", { "data-meta-section": "1" },
-              ribbonRow("Owner", "", ownerInput),
-              ribbonRow("Service", "", serviceInput),
-              ribbonRow("Runbook", "", runbookInput, runbookLink),
+              ribbonRow("Owner", ownerInput),
+              ribbonRow("Service", serviceInput),
+              ribbonRow("Runbook", runbookInput, runbookLink),
               errEl),
           ]));
         } else {
@@ -612,9 +639,9 @@ export function renderPanel(_root, ctx) {
         // Actions group (when elements are selected)
         if (m.count >= 1) {
           const actionsGroup = ribbonGroup("actions", "Actions", [
-            ribbonRow("", "", chip("Group", false, () => act(e => e.group()), "Group (⌘G)", false, "prop-act:group"), chip("Ungroup", false, () => act(e => e.ungroup()), "Ungroup (⌘⇧G)", false, "prop-act:ungroup")),
-            ribbonRow("", "", chip("Duplicate", false, () => act(e => e.cloneSelection(20, 20)), "Duplicate (⌘D)", false, "prop-act:dup"), chip("Lock", false, () => act(e => e.toggleLock()), "Lock (⌘⇧L)", false, "prop-act:lock")),
-            ribbonRow("", "", chip("Delete", false, () => act(e => e.deleteIds([...e.sel])), "Delete (⌫)", false, "prop-act:del")),
+            ribbonRow("", command("group", "Group", () => act(e => e.group()), "Group (⌘G)", "prop-act:group"), command("ungroup", "Ungroup", () => act(e => e.ungroup()), "Ungroup (⌘⇧G)", "prop-act:ungroup")),
+            ribbonRow("", command("duplicate", "Duplicate", () => act(e => e.cloneSelection(20, 20)), "Duplicate (⌘D)", "prop-act:dup"), command("lock", "Lock", () => act(e => e.toggleLock()), "Lock (⌘⇧L)", "prop-act:lock")),
+            ribbonRow("", command("trash", "Delete", () => act(e => e.deleteIds([...e.sel])), "Delete (⌫)", "prop-act:del")),
           ]);
           if (actionsGroup) out.push(actionsGroup);
         }
@@ -628,7 +655,7 @@ export function renderPanel(_root, ctx) {
               "data-ribbon-all": "1",
               "data-fk": "ribbon:show-all",
               onclick: () => ctx.onToggleRibbonAll?.(),
-            }, ribbonShowAll ? "Contextual" : "All ⋯"),
+            }, icon("grid", { size: 16 }), ribbonShowAll ? "Contextual" : "All ⋯"),
           ], ".ribbon-group-util"));
         }
       }
@@ -652,12 +679,12 @@ export function renderPanel(_root, ctx) {
             onclick: () => act(e => e.alignSelection(w)),
           }, t);
           groups.push(ribbonGroup("align", "Align", [
-            ribbonRow("", "", alignBtn("Left", "left"), alignBtn("Center X", "hcenter"), alignBtn("Right", "right")),
-            ribbonRow("", "", alignBtn("Top", "top"), alignBtn("Center Y", "vcenter"), alignBtn("Bottom", "bottom")),
+            ribbonRow("", alignBtn("Left", "left"), alignBtn("Center X", "hcenter"), alignBtn("Right", "right")),
+            ribbonRow("", alignBtn("Top", "top"), alignBtn("Center Y", "vcenter"), alignBtn("Bottom", "bottom")),
           ]));
           groups.push(ribbonGroup("distribute", "Distribute", [
             m.count >= 3
-              ? ribbonRow("", "",
+              ? ribbonRow("",
                 h("button.c", {
                   type: "button",
                   title: "Distribute horizontally",
@@ -677,7 +704,7 @@ export function renderPanel(_root, ctx) {
                   onclick: () => act(e => e.distributeSelection("v")),
                 }, "Vertical"))
               : null,
-            ribbonRow("", "",
+            ribbonRow("",
               h("button.c", {
                 type: "button",
                 title: "Tidy selection into neat row, column, or grid",
@@ -690,16 +717,16 @@ export function renderPanel(_root, ctx) {
           ]));
         }
         groups.push(ribbonGroup("order", "Order", [
-          ribbonRow("", "", chip("Front", false, () => act(e => e.reorder("front")), "front"), chip("Forward", false, () => act(e => e.reorder("forward")), "forward")),
-          ribbonRow("", "", chip("Backward", false, () => act(e => e.reorder("backward")), "backward"), chip("Back", false, () => act(e => e.reorder("back")), "back")),
+          ribbonRow("", command("bringFront", "Front", () => act(e => e.reorder("front")), "front"), command("bringForward", "Forward", () => act(e => e.reorder("forward")), "forward")),
+          ribbonRow("", command("sendBackward", "Backward", () => act(e => e.reorder("backward")), "backward"), command("sendBack", "Back", () => act(e => e.reorder("back")), "back")),
         ]));
         groups.push(ribbonGroup("group", "Group", [
-          ribbonRow("", "", chip("group", false, () => act(e => e.group()), "Group (⌘G)"), chip("ungroup", false, () => act(e => e.ungroup()), "Ungroup (⌘⇧G)")),
-          ribbonRow("", "", chip("dup", false, () => act(e => e.cloneSelection(20, 20)), "Duplicate (⌘D)"), chip("lock", false, () => act(e => e.toggleLock()), "Lock (⌘⇧L)")),
+          ribbonRow("", command("group", "Group", () => act(e => e.group()), "Group (⌘G)"), command("ungroup", "Ungroup", () => act(e => e.ungroup()), "Ungroup (⌘⇧G)")),
+          ribbonRow("", command("duplicate", "Duplicate", () => act(e => e.cloneSelection(20, 20)), "Duplicate (⌘D)"), command("lock", "Lock", () => act(e => e.toggleLock()), "Lock (⌘⇧L)")),
         ]));
         groups.push(ribbonGroup("rotate", "Rotate", [
-          ribbonRow("", "", chip("-15°", false, () => act(e => e.rotateBy(-15)), "Rotate -15°"), chip("+15°", false, () => act(e => e.rotateBy(15)), "Rotate +15°")),
-          ribbonRow("", "", chip("+90°", false, () => act(e => e.rotateBy(90)), "Rotate +90°"), chip("0°", false, () => act(e => e.resetRotation()), "Reset rotation")),
+          ribbonRow("", chip("-15°", false, () => act(e => e.rotateBy(-15)), "Rotate -15°"), chip("+15°", false, () => act(e => e.rotateBy(15)), "Rotate +15°")),
+          ribbonRow("", chip("+90°", false, () => act(e => e.rotateBy(90)), "Rotate +90°"), chip("0°", false, () => act(e => e.resetRotation()), "Reset rotation")),
         ]));
         return groups.filter(Boolean);
       }
@@ -860,7 +887,7 @@ export function renderPanel(_root, ctx) {
         : null;
 
       if (ribbonMode) {
-        const effectRows = [ribbonRow("Effect", "", h("div.anim-effect-row", {}, presetSel, clearBtn))];
+        const effectRows = [ribbonRow("Effect", h("div.anim-effect-row", {}, presetSel, clearBtn))];
         const timingRows = [];
         if (anim && !anim.keys) {
           const easingSel = h("select.anim-sel", {
@@ -885,12 +912,12 @@ export function renderPanel(_root, ctx) {
               onchange: e => S.act("board", ed => ed.updateAnimation({ [prop]: Number(e.currentTarget.value) })),
               onkeydown: k => k.stopPropagation(),
             }));
-          effectRows.push(ribbonRow("Easing", "", easingSel));
+          effectRows.push(ribbonRow("Easing", easingSel));
           timingRows.push(
             h("div.anim-fields", {},
               numField("Delay ms", curStart, 50, 0, "start"),
               numField("Dur ms", curDur, 50, 50, "duration")),
-            ribbonRow("Repeat", "", chip(curLoop ? "Loop on" : "Loop off", curLoop, () => S.act("board", ed => ed.updateAnimation({ loop: !curLoop })), "Repeat inside clip duration (off = single cycle)", false, "anim:loop")),
+            ribbonRow("Repeat", chip(curLoop ? "Loop on" : "Loop off", curLoop, () => S.act("board", ed => ed.updateAnimation({ loop: !curLoop })), "Repeat inside clip duration (off = single cycle)", false, "anim:loop")),
           );
         } else if (anim?.keys) {
           timingRows.push(h("div.hint", {}, "Keyframed clip — adjust timing on the timeline."));

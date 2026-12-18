@@ -256,6 +256,29 @@ describe("Word-Style Two-Bar Contextual Ribbon DOM integration", () => {
     expect(panel.attrs["data-ribbon-layout"]).toBe("horizontal");
   });
 
+  test("desktop choices expose their group and selection while shortcuts stay in label tooltips", () => {
+    const { S, step } = setup();
+    drawShape(S, "rectangle", 100, 100);
+    step(20);
+    const props = () => find(page.byId.panel, e => e.attrs?.["data-sec"] === "properties");
+    for (const [label, shortcut] of [["Width", "W"], ["Style", "S"], ["Sketch", "G"], ["Size", "= -"]]) {
+      const lab = find(props(), e => e.classList?.contains("lab") && e.textContent === label);
+      expect(lab?.attrs.title).toContain(shortcut);
+    }
+    const choices = label => find(props(), e => e.attrs?.role === "group" && e.attrs["aria-label"] === label);
+    const pressed = label => findAll(choices(label), e => e.attrs?.["aria-pressed"] === "true");
+    expect(pressed("Opacity").map(e => e.textContent)).toEqual(["100"]);
+    find(choices("Opacity"), e => e.textContent === "50").click();
+    step(20);
+    expect(pressed("Opacity").map(e => e.textContent)).toEqual(["50"]);
+
+    drawShape(S, "arrow", 250, 120);
+    step(20);
+    expect(pressed("Arrow")).toHaveLength(1);
+    expect(pressed("Heads")).toHaveLength(1);
+    expect(find(props(), e => e.textContent === "+ bend").attrs["aria-pressed"]).toBeUndefined();
+  });
+
   test("escape hatches: clicking active expanded tab collapses, clicking another tab expands, and toggle button works", () => {
     const { S, step } = setup();
     const topbar = page.byId.topbar;

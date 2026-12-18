@@ -440,10 +440,14 @@ describe("ARIA labels, dialog semantics, and live status regions", () => {
   test("Export & Mermaid dialogs have role=dialog, aria-modal=true, aria-labelledby, trap Tab, close on Escape, and restore focus", () => {
     const { doc, byId, app, step } = setupApp({ token: "t-ada", phone: false, coarse: false });
 
-    const exportBtn = find(byId.topbar, e => e.tagName === "BUTTON" && e.getAttribute("aria-label") === "Export board");
-    expect(exportBtn).toBeTruthy();
-    exportBtn.focus();
-    exportBtn.click();
+    const moreBtn = find(byId.topbar, e => e.tagName === "BUTTON" && e.classList.contains("header-more"));
+    expect(moreBtn).toBeTruthy();
+    moreBtn.focus();
+    moreBtn.click();
+    const menu = find(byId.topbar, e => e.getAttribute("role") === "menu" && e.classList.contains("header-more-menu"));
+    const exportItem = find(menu, e => e.tagName === "BUTTON" && e.getAttribute("role") === "menuitem" && e.getAttribute("aria-label") === "Export");
+    expect(exportItem).toBeTruthy();
+    exportItem.click();
     step(2);
 
     const dlg = find(byId.dialogs, e => e.getAttribute("role") === "dialog");
@@ -467,12 +471,12 @@ describe("ARIA labels, dialog semantics, and live status regions", () => {
     dlg.fire("keydown", { key: "Tab", shiftKey: true });
     expect(doc.activeElement).toBe(focusables.at(-1));
 
-    // Escape closes Export dialog and restores focus to the Export trigger button
+    // Escape closes Export dialog and restores focus to .header-more
     dlg.fire("keydown", { key: "Escape" });
     step(2);
     expect(app.ui.dialog).toBe(null);
     expect(byId.dialogs.children.length).toBe(0);
-    expect(doc.activeElement?.getAttribute("aria-label")).toBe("Export board");
+    expect(doc.activeElement?.classList?.contains("header-more")).toBe(true);
 
     // Mermaid dialog also has aria-modal & aria-labelledby
     app.openDialog("mermaid");

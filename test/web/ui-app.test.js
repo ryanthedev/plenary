@@ -86,11 +86,11 @@ test("C-2/C-8: 60 frames of wheel panning and 100 incoming ops rebuild topbar, p
   expect(S.eds.board.view.scale).not.toBe(1);
 
   // A real change still updates each part.
-  const notesBtn = () => find(page.byId.topbar, e => e.tagName === "BUTTON" && e.attrs.title === "Notes");
-  expect(text(notesBtn())).toBe("Notes 0");
+  const notesBtn = () => find(page.byId.topbar, e => e.tagName === "BUTTON" && e.classList.contains("notes-btn"));
+  expect(text(notesBtn())).toBe("");
   c0 = counts();
   bo.placeNote({ x: 300, y: 300 }, "from bo"); step(20);                     // incoming note: topbar count + drawer row
-  expect(text(notesBtn())).toBe("Notes 1");
+  expect(text(notesBtn())).toBe("1");
   expect(text(page.byId.drawer)).toContain("from bo");
   let d = delta(c0, counts());
   expect(d.topbar).toBe(1); expect(d.drawer).toBe(1);
@@ -204,8 +204,9 @@ test("all collaboration emoji toolbar buttons have descriptive accessible labels
     "React with thumbs up", "React with heart", "React with laughing", "React with party popper",
     "React with clapping hands", "React with surprised face", "React with folded hands", "React with fire",
   ]);
-  const mermaid = find(page.byId.topbar, e => e.tagName === "BUTTON" && e.attrs?.title === "Insert a Mermaid flowchart");
-  expect(mermaid.attrs["aria-label"]).toBe("Insert Mermaid flowchart");
+  const menu = find(page.byId.topbar, e => e.attrs.role === "menu" && e.classList.contains("header-more-menu"));
+  const mermaid = find(menu, e => e.tagName === "BUTTON" && e.attrs?.role === "menuitem" && e.attrs?.["aria-label"] === "Mermaid");
+  expect(mermaid).toBeTruthy();
 });
 
 test("header Notes closes an already open drawer", () => {
@@ -478,11 +479,11 @@ test("V1 remote note deleted: topbar count and drawer drop", () => {
   rig = setup(); const { bo, step, app } = rig;
   app.ui.drawer = "notes"; app.setPanel({ type: "noop" }); step(20);
   bo.placeNote({ x: 300, y: 300 }, "n1"); bo.placeNote({ x: 400, y: 300 }, "n2"); step(20);
-  const btn = () => find(page.byId.topbar, e => e.tagName === "BUTTON" && e.attrs.title === "Notes");
-  expect(text(btn())).toBe("Notes 2");
+  const btn = () => find(page.byId.topbar, e => e.tagName === "BUTTON" && e.classList.contains("notes-btn"));
+  expect(text(btn())).toBe("2");
   const id = bo.eds.notes.doc.live().find(e => e.type === "text" ? e.text === "n1" : bo.eds.notes.doc.labelOf(e)?.text === "n1")?.id ?? bo.eds.notes.doc.live()[0].id;
   bo.act("notes", n => n.deleteIds([id])); step(20);
-  expect(text(btn())).toBe("Notes 1");
+  expect(text(btn())).toBe("1");
 });
 
 test("V2 remote note text edit updates the drawer row", () => {
@@ -1456,7 +1457,7 @@ const spaceLabel = () => find(page.byId.topbar, e => /\bboard-space\b/.test(e.cl
 const flush = async (n = 4) => { for (let i = 0; i < n; i++) await settleP(); };
 const doMove = async () => {
   moveBtn().click(); await flush();
-  const dlg = find(globalThis.document.body, e => e.getAttribute?.("role") === "dialog");
+  const dlg = find(globalThis.document.body, e => e.getAttribute?.("role") === "dialog" && !e.hidden);
   const radio = find(dlg, e => e.tagName === "INPUT" && e.getAttribute("type") === "radio");
   radio.checked = true; radio.fire("change", { target: radio }); await flush();
   find(dlg, e => e.tagName === "FORM").fire("submit", { preventDefault() {} }); await flush(8); rig.step(2);
@@ -1526,9 +1527,9 @@ test("#91 board page: closing the dialog returns focus to a visible Move control
   const mp = movePort();
   rig = setup({ move: mp.move, wrap: canMoveWelcome(true) }); await flush(); rig.step(2);
   moveBtn().click(); await flush();
-  const dlg = find(globalThis.document.body, e => e.getAttribute?.("role") === "dialog");
+  const dlg = find(globalThis.document.body, e => e.getAttribute?.("role") === "dialog" && !e.hidden);
   dlg.parentNode.fire("keydown", { key: "Escape", preventDefault() {}, stopPropagation() {} }); await flush();
-  expect(globalThis.document.activeElement?.getAttribute?.("data-move-open") ?? globalThis.document.activeElement?.tagName).toBe("1");
+  expect(globalThis.document.activeElement?.classList?.contains?.("header-more")).toBe(true);
 });
 
 test("#91 mountApp validates the move wiring: a bare port (the shape main.js once passed) throws; main.js passes { port, clock, newKey } at every move: site", async () => {
@@ -1574,4 +1575,177 @@ test("Board menu and mobile tools sheet expose Sign out only when onLogout is pr
   expect(mainSrc).toContain('location.assign("/auth/logout")');
   expect(mainSrc).toMatch(/mountHome\(\{[\s\S]*?\bonLogout\b/);
   expect(mainSrc).toMatch(/mountApp\(\{[\s\S]*?\bonLogout\b/);
+});
+
+test("Compact Bar 1 removes redundant presenter controls and makes remaining controls icon-first", async () => {
+  const mp = movePort();
+  rig = setup({ collab: true, move: mp.move, wrap: canMoveWelcome(true) });
+  await flush();
+  rig.step(2);
+
+  const topLeft = find(page.byId.topbar, e => e.classList.contains("top-left"));
+  const actions = find(page.byId.topbar, e => e.classList.contains("header-actions"));
+  const directButtons = actions.children.filter(e => e.tagName === "BUTTON");
+
+  // Removed clutter from presenter Bar 1
+  expect(directButtons.find(e => e.attrs["aria-label"] === "Insert Mermaid flowchart")).toBeUndefined();
+  expect(directButtons.find(e => e.attrs["aria-label"] === "Export board")).toBeUndefined();
+  expect(directButtons.find(e => e.attrs["aria-label"] === "Move board to another Space")).toBeUndefined();
+  expect(directButtons.find(e => e.attrs["aria-label"] === "Toggle color theme")).toBeUndefined();
+  expect(directButtons.find(e => e.attrs["aria-label"] === "Inspector panel")).toBeUndefined();
+  expect(find(topLeft, e => e.classList.contains("board-space"))).toBeUndefined();
+
+  // Views pill is icon-only when no local view is active, expands when active
+  let viewsPill = find(topLeft, e => e.attrs["data-views-open"] === "1");
+  expect(viewsPill.classList.contains("icon-only")).toBe(true);
+  expect(viewsPill.attrs["aria-label"]).toBe("Jump to frame or view");
+  expect(viewsPill.attrs.title).toBe("Jump to frame or view (⌘J)");
+  expect(find(viewsPill, e => e.classList.contains("views-pill-lab"))).toBeUndefined();
+  rig.app.ui.localView.soloLayerId = rig.S.eds.board.doc.layers[0].id;
+  rig.app.setPanel({ type: "noop" });
+  rig.step(2);
+  viewsPill = find(page.byId.topbar, e => e.attrs["data-views-open"] === "1");
+  expect(viewsPill.classList.contains("on")).toBe(true);
+  expect(viewsPill.classList.contains("icon-only")).toBe(false);
+  expect(find(viewsPill, e => e.classList.contains("views-pill-lab"))?.textContent).toBe("Solo");
+
+  // Mode switcher: active tab shows label (.on), inactive tabs get .icon-only with aria-label & title
+  const modeTabs = () => find(page.byId.topbar, e => e.classList.contains("mode-switcher")).all().filter(e => e.attrs.role === "tab");
+  const byMode = id => modeTabs().find(e => e.attrs["data-mode"] === id);
+  expect(byMode("draw").classList.contains("on")).toBe(true);
+  expect(byMode("draw").classList.contains("icon-only")).toBe(false);
+  expect(byMode("animate").classList.contains("icon-only")).toBe(true);
+  expect(byMode("animate").attrs["aria-label"]).toBe("Animate");
+  expect(byMode("animate").attrs.title).toContain("Animate");
+  expect(byMode("present").classList.contains("icon-only")).toBe(true);
+  byMode("animate").click();
+  rig.step(2);
+  expect(byMode("animate").classList.contains("on")).toBe(true);
+  expect(byMode("animate").classList.contains("icon-only")).toBe(false);
+  expect(byMode("draw").classList.contains("icon-only")).toBe(true);
+
+  // Notes button: icon-only when 0 notes, shows .count-badge when > 0
+  const notesBtn = () => find(page.byId.topbar, e => e.classList.contains("notes-btn"));
+  expect(notesBtn().classList.contains("icon-btn")).toBe(true);
+  expect(notesBtn().attrs["aria-label"]).toBe("Notes");
+  expect(notesBtn().attrs.title).toBe("Notes (N)");
+  expect(find(notesBtn(), e => e.classList.contains("count-badge"))).toBeUndefined();
+  rig.bo.placeNote({ x: 100, y: 100 }, "hello");
+  rig.step(20);
+  expect(find(notesBtn(), e => e.classList.contains("count-badge"))?.textContent).toBe("1");
+
+  // Menu button is icon-only (no 'Menu' text)
+  const more = find(page.byId.topbar, e => e.classList.contains("header-more"));
+  expect(more.classList.contains("icon-only")).toBe(true);
+  expect(more.attrs["aria-label"]).toBe("More");
+  expect(more.attrs.title).toBe("Board menu");
+  expect(text(more)).toBe("");
+
+  // Annotator keeps [Panel I] and omits Theme; Viewer keeps Theme and omits [Panel I]
+  rig = setup({ token: "t-cy" });
+  const annotBtns = find(page.byId.topbar, e => e.classList.contains("header-actions")).children.filter(e => e.tagName === "BUTTON");
+  expect(annotBtns.find(e => e.attrs["aria-label"] === "Inspector panel")).toBeTruthy();
+  expect(annotBtns.find(e => e.attrs["aria-label"] === "Toggle color theme")).toBeUndefined();
+
+  rig = setup({ token: "t-vi" });
+  const viewerBtns = find(page.byId.topbar, e => e.classList.contains("header-actions")).children.filter(e => e.tagName === "BUTTON");
+  expect(viewerBtns.find(e => e.attrs["aria-label"] === "Toggle color theme")).toBeTruthy();
+  expect(viewerBtns.find(e => e.attrs["aria-label"] === "Inspector panel")).toBeUndefined();
+});
+
+test("Status trigger and Status panel popover: live dot vs degraded states, toggle, Escape, outside click, mutual exclusion, presence and Space", async () => {
+  const mp = movePort();
+  rig = setup({ collab: true, move: mp.move, wrap: canMoveWelcome(true) });
+  await flush();
+  rig.step(2);
+
+  const trigger = () => find(page.byId.topbar, e => e.attrs["data-status-toggle"] === "1");
+  const panel = () => find(page.byId.topbar, e => e.attrs["data-status-panel"] === "1");
+
+  // Healthy state: calm green dot only, no .expanded, no text
+  expect(trigger().attrs["aria-haspopup"]).toBe("dialog");
+  expect(trigger().attrs["aria-expanded"]).toBe("false");
+  expect(trigger().attrs["aria-label"]).toBe("Board status: Live");
+  expect(trigger().classList.contains("connected")).toBe(true);
+  expect(trigger().classList.contains("expanded")).toBe(false);
+  expect(text(trigger())).toBe("");
+  expect(panel().hidden).toBe(true);
+  expect(panel().attrs.role).toBe("dialog");
+  expect(panel().attrs["aria-label"]).toBe("Board status");
+
+  // Toggle open, inspect Connection (pillEl + hidden Reconnect), Presence (avatars + viewers), and Space
+  rig.net.broadcast({ t: "here", writerCount: 2, viewers: 14 });
+  while (rig.net.step());
+  trigger().click();
+  expect(trigger().attrs["aria-expanded"]).toBe("true");
+  expect(panel().hidden).toBe(false);
+  expect(find(panel(), e => /^pill\b/.test(e.className))).toBeTruthy();
+  expect(find(panel(), e => e.classList.contains("status-reconnect")).hidden).toBe(true);
+  expect(find(panel(), e => e.classList.contains("watching"))?.textContent).toBe("14 viewers");
+  expect(find(panel(), e => e.classList.contains("board-space"))?.textContent).toBe("in Design");
+  expect(find(panel(), e => e.classList.contains("status-move-btn"))).toBeTruthy();
+
+  // Escape inside panel closes and restores focus to statusTrigger
+  panel().fire("keydown", { key: "Escape" });
+  expect(panel().hidden).toBe(true);
+  expect(trigger().attrs["aria-expanded"]).toBe("false");
+  expect(page.doc.activeElement).toBe(trigger());
+
+  // Outside click closes Status panel
+  trigger().click();
+  expect(panel().hidden).toBe(false);
+  page.doc.fire("click", { target: page.byId.panel });
+  expect(panel().hidden).toBe(true);
+
+  // Mutual exclusion with Board Menu
+  const more = () => find(page.byId.topbar, e => e.classList.contains("header-more"));
+  trigger().click();
+  expect(panel().hidden).toBe(false);
+  more().click();
+  expect(more().attrs["aria-expanded"]).toBe("true");
+  expect(panel().hidden).toBe(true);
+  trigger().click();
+  expect(panel().hidden).toBe(false);
+  expect(more().attrs["aria-expanded"]).toBe("false");
+
+  // Opening Move from Status panel restores focus to statusTrigger on Escape
+  const statusMoveBtn = find(panel(), e => e.classList.contains("status-move-btn"));
+  statusMoveBtn.click();
+  await flush();
+  const dlg = find(globalThis.document.body, e => e.getAttribute?.("role") === "dialog" && !e.hidden);
+  expect(dlg).toBeTruthy();
+  dlg.parentNode.fire("keydown", { key: "Escape", preventDefault() {}, stopPropagation() {} });
+  await flush();
+  expect(page.doc.activeElement).toBe(trigger());
+
+  // Degraded states expand trigger with status word
+  const realStatus = Object.getOwnPropertyDescriptor(rig.S.connection, "status");
+  let forcedStatus = "connecting", forcedCongested = false;
+  Object.defineProperty(rig.S.connection, "status", { get: () => forcedStatus ?? realStatus.get.call(rig.S.connection), configurable: true });
+  rig.S.connection.congested = () => forcedCongested;
+  rig.step(2);
+  expect(trigger().classList.contains("expanded")).toBe(true);
+  expect(trigger().attrs["aria-label"]).toBe("Board status: Reconnecting");
+  expect(text(trigger())).toBe("Reconnecting");
+  expect(find(panel(), e => e.classList.contains("status-reconnect")).hidden).toBe(false);
+
+  rig.S.online = false;
+  rig.step(2);
+  expect(trigger().classList.contains("expanded")).toBe(true);
+  expect(trigger().attrs["aria-label"]).toBe("Board status: Offline");
+  expect(text(trigger())).toBe("Offline");
+
+  rig.S.online = true;
+  forcedStatus = null;
+  forcedCongested = true;
+  rig.step(2);
+  expect(trigger().classList.contains("expanded")).toBe(true);
+  expect(trigger().attrs["aria-label"]).toBe("Board status: Slow link");
+  expect(text(trigger())).toBe("Slow link");
+
+  // Read-only state expands with 'Read-only'
+  rig = setup({ token: "t-vi" });
+  expect(trigger().classList.contains("expanded")).toBe(true);
+  expect(trigger().attrs["aria-label"]).toBe("Board status: Read-only");
+  expect(text(trigger())).toBe("Read-only");
 });

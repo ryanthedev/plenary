@@ -145,6 +145,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     settings: userSettings,
     workspaceMode: /** @type {"draw" | "animate" | "present"} */ ("draw"),
     modeMenuOpen: false,
+    statusOpen: false,
     timelineExpanded: false,
     panel: parsePanel(get("plenary.panel")), drawer: null, sheet: null, dialog: null, colorPicker: null, colorPickerState: { h: null, mode: "hex" }, library: loadLibrary(prefs),
     ribbon: { pinnedOpen: false, manualCollapsed: false, showAll: false, lastSelSig: "" },
@@ -235,9 +236,13 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   let closeModeMenu = null;
   /** @type {(focusTrigger?: boolean) => void} */
   let closeModeMenuNow = () => {};
+  let closeStatusPanel = null;
+  /** @type {(focusTrigger?: boolean) => void} */
+  let closeStatusPanelNow = () => {};
   document.addEventListener("click", e => {
     closeMoreMenu?.(e);
     closeModeMenu?.(e);
+    closeStatusPanel?.(e);
     if (ui.colorPicker && !isPhone()) {
       const inside = matchUp(e.target, x => hasClass(x, "color-popover") || Boolean(attrOf(x, "data-color-popover")));
       if (!inside) { cancelActiveSampler(); ui.colorPicker = null; chromeDirty = true; }
@@ -1299,6 +1304,46 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     onkeydown: e => { if (explainable() && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); why.toggle(); } } });
   const explainable = () => !!access && pillEl.classList.contains("readonly");
   const why = pillPopover({ pill: pillEl, board, access, newKey, explain: access ? async () => { const r = await access.explainBoard(board); return r.why ? { why: r.why } : { error: r.error }; } : null });
+  let statusPanelEl = null;
+  function setStatusPanel(open, focusTrigger = false) {
+    const next = Boolean(open);
+    if (next) {
+      contextMenu.close({ restoreFocus: false });
+      if (ui.moreOpen) closeMoreMenuNow();
+      if (ui.modeMenuOpen) closeModeMenuNow();
+    }
+    ui.statusOpen = next;
+    statusTrigger.setAttribute("aria-expanded", String(next));
+    if (statusPanelEl) statusPanelEl.hidden = !next;
+    if (!next && why.isOpen()) why.close(false);
+    if (!next && focusTrigger) statusTrigger.focus?.();
+  }
+  closeStatusPanelNow = (focusTrigger = false) => { if (ui.statusOpen) setStatusPanel(false, focusTrigger); };
+  const statusTrigger = h("button.status-trigger.connected", {
+    type: "button",
+    "data-status-toggle": "1",
+    "data-fk": "status-trigger",
+    "aria-haspopup": "dialog",
+    "aria-expanded": "false",
+    "aria-label": "Board status: Live",
+    title: "Board status: Live",
+    onclick: () => setStatusPanel(!ui.statusOpen),
+    onkeydown: e => {
+      if (e.key === "Escape" && ui.statusOpen) { e.preventDefault(); setStatusPanel(false, true); }
+    },
+  }, h("span.dot"));
+  const statusDescEl = h("p.status-desc");
+  const statusReconnectBtn = h("button.btn.status-reconnect", {
+    type: "button",
+    hidden: true,
+    onclick: () => { if (shouldProbe({ status: S.status, gesture: S.gesture })) reconnectNow(); },
+  }, "Reconnect");
+  const statusWhyBtn = h("button.btn.ghost.status-why-btn", {
+    type: "button",
+    hidden: true,
+    "aria-haspopup": "dialog",
+    onclick: () => { if (explainable()) why.toggle(); },
+  }, "Why view-only?");
   let pillSig = "";
   function inPlace() {
     timelineInPlace();
@@ -1306,14 +1351,32 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     if (zoomPct.textContent !== z) zoomPct.textContent = z;
     const pill = pillFor({ status: S.status, online: S.online, pending: S.pending, role: S.effective, readOnly: S.readOnly, congested: S.congested });
     const can = !!access && pill.cls === "readonly";
-    const title = pillTitle(pill.cls) + (can ? " Press to see why." : "");
-    const sig = JSON.stringify([pill, title]);
+    const baseTitle = pillTitle(pill.cls);
+    const title = baseTitle + (can ? " Press to see why." : "");
+    const slowLink = S.status === "live" && S.congested && pill.cls === "reconnecting";
+    const healthy = pill.cls === "connected";
+    const statusWord = healthy ? ""
+      : slowLink ? "Slow link"
+      : pill.cls === "reconnecting" ? "Reconnecting"
+      : pill.cls === "offline" ? "Offline"
+      : "Read-only";
+    const showReconnect = S.status !== "live" || !S.online;
+    const canReconnect = showReconnect && shouldProbe({ status: S.status, gesture: S.gesture });
+    const sig = JSON.stringify([pill, title, statusWord, showReconnect, canReconnect, can]);
     if (sig === pillSig) return;
     pillSig = sig;
     pillEl.className = `pill ${pill.cls}`; pillEl.title = title;
     if (can) { pillEl.setAttribute?.("role", "button"); pillEl.setAttribute?.("tabindex", "0"); pillEl.setAttribute?.("aria-haspopup", "dialog"); if (!pillEl.hasAttribute?.("aria-expanded")) pillEl.setAttribute?.("aria-expanded", "false"); }
     else { for (const a of ["role", "tabindex", "aria-haspopup", "aria-expanded"]) pillEl.removeAttribute?.(a); if (why.isOpen()) why.close(false); }
     replace(pillEl, h("span.dot"), pill.text, pill.sub ? h("span.sub", {}, ` · ${pill.sub}`) : null);
+    statusTrigger.className = `status-trigger ${pill.cls}${healthy ? "" : " expanded"}`;
+    statusTrigger.setAttribute("aria-label", healthy ? "Board status: Live" : `Board status: ${statusWord}`);
+    statusTrigger.title = healthy ? "Board status: Live" : `${statusWord} — ${baseTitle}`;
+    replace(statusTrigger, h("span.dot"), healthy ? null : h("span.status-word", {}, statusWord));
+    statusDescEl.textContent = baseTitle;
+    statusReconnectBtn.hidden = !showReconnect;
+    statusReconnectBtn.disabled = !canReconnect;
+    statusWhyBtn.hidden = !can;
   }
   let toastTimer = null;
   function toast(text, ms = 1800) {
@@ -1382,6 +1445,8 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     versionsDialog?.close({ restoreFocus: false });
     closeHelpDialog({ doc: document, restoreFocus: false });
     if (ui.moreOpen) closeMoreMenuNow();
+    if (ui.statusOpen) closeStatusPanelNow();
+    if (ui.modeMenuOpen) closeModeMenuNow();
     if (why.isOpen()) why.close(false);
     if (!keepSheet && !isPhone() && ui.colorPicker) {
       cancelActiveSampler();
@@ -1494,7 +1559,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   };
   // Escape and Cancel return focus to a control that is on screen at this width (the chrome is rebuilt meanwhile): the Move or Share button, else the More button.
   const moveOpener = { focus() { (visibleControl(["[data-move-open]", ".header-more", "[data-dock-more]"]) ?? canvas)?.focus?.(); } };
-  const openMoveDialog = () => { dismissOverlays(); chromeDirty = true; startMove({ host: document.body, move, board, opener: moveOpener, reload: refreshMove, restoreFocus: () => canvas.focus?.() }); };
+  const openMoveDialog = (opener = moveOpener) => { dismissOverlays(); chromeDirty = true; startMove({ host: document.body, move, board, opener, reload: refreshMove, restoreFocus: () => canvas.focus?.() }); };
   booted = true; syncMove();
 
   let userRenamed = false, renameGen = 0, focusBoardTitleAfterRename = false;
@@ -1674,11 +1739,11 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
       }
       setPanel({ type: "open" });
     };
-    const toggleExport = () => openDialog("export");
     const gridOn = Boolean(S.eds.board.grid);
-    const boardMenuItem = (icName, ariaLabel, visibleLabel, action, { disabled = false, kbd = "", badge = "", on = false } = {}) =>
+    const boardMenuItem = (icName, ariaLabel, visibleLabel, action, { disabled = false, kbd = "", badge = "", on = false, attrs = {} } = {}) =>
       h("button.header-extra.btn.ghost.board-menu-item" + (on ? ".on" : ""), {
         type: "button", role: "menuitem", "aria-label": ariaLabel, title: visibleLabel, disabled,
+        ...attrs,
         onclick: () => { setMore(false); action(); },
       },
       h("span.bm-ic", {}, icon(icName, { size: 15 })),
@@ -1701,25 +1766,30 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
       return items;
     };
     const setMore = (open, focus = false) => {
-      if (open) contextMenu.close({ restoreFocus: false });
+      if (open) {
+        contextMenu.close({ restoreFocus: false });
+        closeStatusPanelNow();
+        closeModeMenuNow();
+      }
       ui.moreOpen = open; more.setAttribute("aria-expanded", String(open)); menu.hidden = !open;
       if (focus) more.focus?.();
       else if (open) menuItems()[0]?.focus?.();
     };
-    const more = h("button.tb.header-more", { type: "button", title: "Board menu", "aria-label": "More", "aria-haspopup": "menu", "aria-expanded": String(moreOpen), onclick: () => {
+    const more = h("button.tb.header-more.icon-only", { type: "button", title: "Board menu", "aria-label": "More", "aria-haspopup": "menu", "aria-expanded": String(moreOpen), onclick: () => {
       setMore(!ui.moreOpen);
     }, onkeydown: e => {
       if (e.key === "ArrowDown" && !ui.moreOpen) { e.preventDefault(); setMore(true); }
       else if (e.key === "Escape" && ui.moreOpen) { e.preventDefault(); setMore(false, true); }
-    } }, h("span.ic", {}, icon("menu", { size: 17 })), h("span.header-more-label", {}, "Menu"));
+    } }, h("span.ic", {}, icon("menu", { size: 17 })));
+    const toggleExport = () => openDialog("export", more);
     const boardSection = menuSection("Board", [
       canRenameBoard() ? boardMenuItem("edit", "Rename board", "Rename board", () => startBoardRename()) : null,
       role === "presenter" ? boardMenuItem("export", "Export", "Export SVG / PNG / PDF", toggleExport, { kbd: "⌘⇧E" }) : null,
       role === "presenter" ? boardMenuItem("importFile", "Import .excalidraw", "Import .excalidraw", openExcalidrawImport, { disabled: !may }) : null,
-      role === "presenter" ? boardMenuItem("mermaid", "Mermaid", "Insert Mermaid", () => openDialog("mermaid"), { disabled: !may }) : null,
+      role === "presenter" ? boardMenuItem("mermaid", "Mermaid", "Insert Mermaid", () => openDialog("mermaid", more), { disabled: !may }) : null,
       role === "presenter" ? boardMenuItem("frame", "Insert swimlane", "Insert swimlane", insertSwimlane, { disabled: !may }) : null,
       role === "presenter" ? boardMenuItem("grid", "Insert table", "Insert table", insertTable, { disabled: !may }) : null,
-      role === "presenter" ? boardMenuItem("play", "Embed URL", "Embed URL…", () => openDialog("embed"), { disabled: !may }) : null,
+      role === "presenter" ? boardMenuItem("play", "Embed URL", "Embed URL…", () => openDialog("embed", more), { disabled: !may }) : null,
       versions ? boardMenuItem("history", "Version history", "Version history…", () => openVersionsDialog()) : null,
     ]);
     const effKeys = effectiveKeybinds(userSettings);
@@ -1744,7 +1814,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
         )
         : null,
       share && S.canShare ? boardMenuItem("share", "Share", "Share board", () => openShareDialog()) : (admin ? boardMenuItem("share", "Share", "Share board", () => openAdminShare()) : null),
-      canMove() ? boardMenuItem("moveToLayer", "Move to…", "Move to…", openMoveDialog) : null,
+      canMove() ? boardMenuItem("moveToLayer", "Move to…", "Move to…", () => openMoveDialog(), { attrs: { "data-move-open": "1", "aria-haspopup": "dialog" } }) : null,
     ]);
     const accountSection = onLogout
       ? menuSection("Account", [
@@ -1764,25 +1834,65 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
         if (next) { e.preventDefault(); next.focus?.(); }
       }
     } }, [boardSection, viewSection, collabSection, accountSection]);
+    const statusPanel = h("div.status-panel.island", {
+      role: "dialog",
+      "aria-label": "Board status",
+      "data-status-panel": "1",
+      hidden: !ui.statusOpen,
+      onkeydown: e => {
+        if (e.key === "Escape") { e.preventDefault(); setStatusPanel(false, true); }
+      },
+    },
+      h("div.status-section.status-connection", {},
+        h("div.status-section-head", {}, "Connection"),
+        h("div.status-conn-row", {}, pillEl, statusReconnectBtn),
+        statusDescEl,
+        statusWhyBtn),
+      h("div.status-section.status-presence", {},
+        h("div.status-section-head", {}, "Who's here"),
+        collab ? collab.parts.avatars : h("div.avatars", {},
+          h("span.stack", {}, h("span.av.live", { style: { background: "var(--u-me)" }, title: `${me.name} (you)` }, me.name.slice(0, 2).toUpperCase())))),
+      moveInfo.space ? h("div.status-section.status-space", {},
+        h("div.status-section-head", {}, "Space"),
+        h("div.status-space-row", {},
+          h("span.board-space", { title: "The Space this board is in" }, "in ", moveInfo.space.name),
+          canMove() ? h("button.btn.ghost.status-move-btn", {
+            type: "button",
+            "aria-haspopup": "dialog",
+            "aria-label": "Move board to another Space",
+            title: "Move this board to another Space",
+            onclick: () => openMoveDialog({ focus() { statusTrigger.focus?.(); } }),
+          }, icon("moveToLayer", { size: 14 }), "Move…") : null)) : null);
+    statusPanelEl = statusPanel;
+    statusTrigger.setAttribute("aria-expanded", String(!!ui.statusOpen));
+    closeStatusPanel = e => {
+      if (ui.statusOpen && !statusTrigger.contains(e.target) && !statusPanel.contains(e.target)) setStatusPanel(false);
+    };
+    const nc = notesCount();
     const actions = h("div.island.top-right.header-actions", {},
-      role === "presenter" ? [
-        h("button.btn.ghost.desk-only.header-extra", { title: "Insert a Mermaid flowchart", "aria-label": "Insert Mermaid flowchart", disabled: !may, onclick: () => openDialog("mermaid") }, icon("mermaid", { size: 16 })),
-        h("button.btn.ghost.desk-only.header-extra", { title: "Export SVG / PNG / .excalidraw (⌘⇧E)", "aria-label": "Export board", onclick: toggleExport }, icon("export", { size: 16 }))] : null,
-      h("button.btn.ghost.desk-only.header-extra", { "aria-label": "Notes", "aria-expanded": String(ui.drawer === "notes"), title: "Notes", onclick: toggleNotes }, icon("note", { size: 16 }), "Notes ", h("span.dim", {}, String(notesCount()))),
-      collab ? h("button.btn.ghost.desk-only.header-extra", { "aria-label": "Comments", "aria-expanded": String(ui.drawer === "comments"), title: "Comments (or right-click the board)", onclick: () => toggleDrawer("comments") }, icon("comments", { size: 16 })) : null,
-      // Who's here (`here`): the collab UI's live avatar row, kept across rebuilds (a node, moved, never rebuilt here).
-      collab ? collab.parts.avatars : h("div.avatars", {},
-        h("span.stack", {}, h("span.av.live", { style: { background: "var(--u-me)" }, title: `${me.name} (you)` }, me.name.slice(0, 2).toUpperCase()))),
+      h("button.btn.ghost.desk-only.header-extra.notes-btn.icon-btn" + (ui.drawer === "notes" ? ".on" : ""), {
+        type: "button",
+        "aria-label": "Notes",
+        "aria-expanded": String(ui.drawer === "notes"),
+        title: "Notes (N)",
+        onclick: toggleNotes,
+      }, icon("note", { size: 16 }), nc > 0 ? h("span.count-badge", {}, String(nc)) : null),
+      collab ? h("button.btn.ghost.desk-only.header-extra.icon-btn" + (ui.drawer === "comments" ? ".on" : ""), {
+        type: "button",
+        "aria-label": "Comments",
+        "aria-expanded": String(ui.drawer === "comments"),
+        title: "Comments (or right-click the board)",
+        onclick: () => toggleDrawer("comments"),
+      }, icon("comments", { size: 16 })) : null,
+      statusTrigger,
       share && S.canShare
         ? h("button.btn.primary.desk-only.header-extra", { "aria-haspopup": "dialog", "data-share-open": "1", title: "Share this board", "aria-label": "Share board", onclick: () => openShareDialog() }, icon("share", { size: 15 }), "Share")
         : (admin ? h("button.btn.primary.desk-only.header-extra", { "aria-haspopup": "dialog", title: "Share board", "aria-label": "Share board", onclick: () => openAdminShare() }, icon("share", { size: 15 }), "Share") : null),
-      canMove() ? h("button.btn.desk-only.header-extra", { "aria-haspopup": "dialog", "aria-label": "Move board to another Space", "data-move-open": "1", title: "Move this board to another Space", onclick: () => openMoveDialog() }, icon("moveToLayer", { size: 15 }), "Move to…") : null,
-      pillEl,                                                   // the pill: one node, updated in place (inPlace)
-      role !== "viewer" ? h("button.tb.desk-only.header-extra" + ((role === "annotator" ? (ui.panel.open && isRibbonExpanded()) : ui.panel.open) ? ".on" : ""), { title: "Side panel (I)", "aria-label": "Inspector panel", "aria-expanded": String(role === "annotator" ? (ui.panel.open && isRibbonExpanded()) : ui.panel.open), onclick: togglePanel }, h("span.ic", {}, icon("panel", { size: 17 })), h("span.k", {}, "I")) : null,
-      h("button.tb.header-extra" + (role === "viewer" ? "" : ".theme-btn"), { title: "Light / dark", "aria-label": "Toggle color theme", "aria-pressed": String(ui.theme === "dark"), onclick: toggleTheme }, h("span.ic", {}, icon(ui.theme === "dark" ? "sun" : "moon", { size: 17 }))),
+      role === "annotator" ? h("button.tb.desk-only.header-extra" + (ui.panel.open && isRibbonExpanded() ? ".on" : ""), { title: "Side panel (I)", "aria-label": "Inspector panel", "aria-expanded": String(ui.panel.open && isRibbonExpanded()), onclick: togglePanel }, h("span.ic", {}, icon("panel", { size: 17 })), h("span.k", {}, "I")) : null,
+      role === "viewer" ? h("button.tb.header-extra", { title: "Light / dark", "aria-label": "Toggle color theme", "aria-pressed": String(ui.theme === "dark"), onclick: toggleTheme }, h("span.ic", {}, icon(ui.theme === "dark" ? "sun" : "moon", { size: 17 }))) : null,
       role !== "viewer" ? h("button.tb.phone-only.paste-btn", { title: "Paste from clipboard", "aria-label": "Paste from clipboard", "data-action": "paste", disabled: !may, onclick: () => { pasteFromClipboard(); } }, h("span.ic", {}, icon("paste", { size: 18 }))) : null,
       h("button.tb.phone-only.overflow-btn", { title: "Board menu", "aria-label": "More options", "aria-haspopup": "dialog", "aria-expanded": String(ui.sheet === "tools"), onclick: e => { setSheet(ui.sheet === "tools" ? null : "tools", { opener: e?.currentTarget }); } }, h("span.ic", {}, icon("menu", { size: 18 }))),
-      more, menu);
+      more, statusPanel, menu);
     closeMoreMenu = e => { if (ui.moreOpen && !actions.contains(e.target)) setMore(false); };
     closeMoreMenuNow = () => { if (ui.moreOpen) setMore(false); };
     const brandHref = homeHref || (admin ? "/" : null);
@@ -1827,9 +1937,8 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
       titleNode = h("span.board-name", { title: titleText }, titleText, net.kind === "ws" ? null : [" ", h("small", {}, "· dev room")]);
     }
     const local = resolvedLocalView();
-    const viewsCount = viewsOf(S.eds.board.doc).length;
-    const viewsPillLabel = local.activeViewName || (local.mode === "solo" ? "Solo" : (viewsCount ? `Views (${viewsCount})` : "Jump"));
-    const viewsPill = h("button.btn.ghost.desk-only.views-pill" + (local.active ? ".on" : ""), {
+    const viewsPillLabel = local.activeViewName || (local.mode === "solo" ? "Solo" : "");
+    const viewsPill = h("button.btn.ghost.desk-only.views-pill" + (local.active ? ".on" : ".icon-only"), {
       type: "button",
       "data-views-open": "1",
       "aria-haspopup": "dialog",
@@ -1837,7 +1946,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
       "aria-label": "Jump to frame or view",
       title: "Jump to frame or view (⌘J)",
       onclick: e => openViewsMenu(e?.currentTarget ?? null),
-    }, icon("frame", { size: 14 }), h("span.views-pill-lab", {}, viewsPillLabel), h("kbd.views-pill-kbd", {}, "⌘J"));
+    }, icon("frame", { size: 15 }), local.active ? h("span.views-pill-lab", {}, viewsPillLabel) : null);
     const modeMeta = [
       ["draw", "Draw", "edit", "Draw mode — sketch and edit shapes"],
       ["animate", "Animate", "play", "Animate mode — multi-swimlane movie timeline"],
@@ -1847,7 +1956,13 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     let modeSwitcher = null;
     let modeTrigger = null;
     const setModeMenu = (open, focusTrigger = false) => {
-      ui.modeMenuOpen = Boolean(open);
+      const next = Boolean(open);
+      if (next) {
+        contextMenu.close({ restoreFocus: false });
+        closeMoreMenuNow();
+        closeStatusPanelNow();
+      }
+      ui.modeMenuOpen = next;
       modeSwitcher?.setAttribute?.("data-mode-menu-open", String(ui.modeMenuOpen));
       modeTrigger?.setAttribute?.("aria-expanded", String(ui.modeMenuOpen));
       if (!ui.modeMenuOpen && focusTrigger) modeTrigger?.focus?.();
@@ -1866,14 +1981,18 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
         },
       }, icon(activeModeMeta[2], { size: 13 }), h("span.mode-trigger-lab", {}, activeModeMeta[1]), h("span", { "aria-hidden": "true" }, "▾"));
       const modeTabsEl = h("div.mode-tabs", {},
-        modeMeta.map(([id, label, ic, tip]) => h("button.mode-tab" + (ui.workspaceMode === id ? ".on" : ""), {
-          type: "button",
-          role: "tab",
-          "aria-selected": String(ui.workspaceMode === id),
-          "data-mode": id,
-          title: tip,
-          onclick: () => { setModeMenu(false); setWorkspaceMode(/** @type {"draw" | "animate" | "present"} */ (id)); },
-        }, icon(ic, { size: 13 }), h("span.mode-tab-lab", {}, label))));
+        modeMeta.map(([id, label, ic, tip]) => {
+          const active = ui.workspaceMode === id;
+          return h("button.mode-tab" + (active ? ".on" : ".icon-only"), {
+            type: "button",
+            role: "tab",
+            "aria-selected": String(active),
+            "aria-label": label,
+            "data-mode": id,
+            title: tip,
+            onclick: () => { setModeMenu(false); setWorkspaceMode(/** @type {"draw" | "animate" | "present"} */ (id)); },
+          }, icon(ic, { size: 13 }), h("span.mode-tab-lab", {}, label));
+        }));
       modeSwitcher = h("div.island.mode-switcher", {
         role: "tablist",
         "aria-label": "Workspace mode",
@@ -1939,7 +2058,6 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
           : h("span.brand-mark", { "aria-hidden": "true" }, icon("brand", { size: 15 })),
         titleNode,
         audienceLocked ? h("span.board-locked-badge", { role: "status", "data-audience-locked": "1", title: "Audience edits are locked by presenter" }, icon("lock", { size: 12 }), " Locked") : null,
-        moveInfo.space ? h("span.board-space", { title: "The Space this board is in" }, "in ", moveInfo.space.name) : null,
         viewsPill),
       modeSwitcher,
       ribbonTabs,

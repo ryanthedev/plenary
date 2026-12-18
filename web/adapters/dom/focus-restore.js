@@ -21,6 +21,12 @@ export function isVisibleControl(el, { isPhone = () => false } = {}) {
   if ("offsetParent" in el && el.offsetParent === null) return false;
   if (isPhone() && (el.classList?.contains("header-more") || el.classList?.contains("desk-only"))) return false;
   if (!isPhone() && el.classList?.contains("phone-only")) return false;
+  for (let p = el.parentNode; p && p !== p.ownerDocument && p.nodeType !== 9; p = p.parentNode) {
+    if (p.hidden || p.getAttribute?.("aria-hidden") === "true") return false;
+    if (p.style?.display === "none" || p.style?.visibility === "hidden") return false;
+    if (isPhone() && (p.classList?.contains("header-more-menu") || p.classList?.contains("desk-only"))) return false;
+    if (!isPhone() && p.classList?.contains("phone-only")) return false;
+  }
   return true;
 }
 

@@ -56,7 +56,7 @@ export function makeElement(type, fields = {}) {
   };
   if (type === "arrow" || type === "line") Object.assign(base, { points: [[0, 0]], lastCommittedPoint: null, startBinding: null, endBinding: null, startArrowhead: null, endArrowhead: type === "arrow" ? "arrow" : null });
   if (type === "freedraw") Object.assign(base, { points: [[0, 0]], pressures: [], simulatePressure: true, lastCommittedPoint: null });
-  if (type === "text") Object.assign(base, { text: "", originalText: "", fontSize: 20, fontFamily: 1, textAlign: "left", verticalAlign: "top", containerId: null, lineHeight: 1.25, autoResize: true });
+  if (type === "text") Object.assign(base, { text: "", originalText: "", fontSize: 28, fontFamily: 1, textAlign: "left", verticalAlign: "top", containerId: null, lineHeight: 1.25, autoResize: true });
   if (type === "frame") Object.assign(base, { name: null, strokeWidth: 1 });
   if (type === "image") Object.assign(base, { fileId: null, status: "saved", scale: [1, 1], crop: null, strokeColor: "transparent", roughness: 0 });
   if (type === "video") Object.assign(base, { fileId: null, mimeType: "video/mp4", status: "saved", scale: [1, 1], posterDataUrl: null, loop: false, muted: true, autoplay: false, strokeColor: "transparent", roughness: 0 });

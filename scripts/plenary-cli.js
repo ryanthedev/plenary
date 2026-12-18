@@ -43,6 +43,7 @@ Commands:
   create-share-link       --board <id> [--role <editor|annotator|viewer>] [--expires-at <ms>] [--passcode <4..128 chars>] [--no-download]
   get-audit               [--board <id>] [--scope <board|tenant>] [--limit <n>] [--before <cursor>]
   read-board              --board <id>
+  check-layout            --board <id> [--min-overlap <px>]
   add-elements            --board <id> (--elements <json> | --file <path>) [--stream <board|notes>]
   update-elements         --board <id> (--updates <json> | --file <path>) [--stream <board|notes>]
   delete-elements         --board <id> (--ids <id1,id2|json> | --file <path>) [--base-versions <json>] [--stream <board|notes>]
@@ -76,6 +77,7 @@ const COMMAND_ALIASES = {
   "get-audit": "get_audit",
   "get_audit": "get_audit",
   "read-board": "read_board",
+  "check-layout": "check_layout",
   "read_board": "read_board",
   "add-elements": "add_elements",
   "add_elements": "add_elements",
@@ -524,6 +526,13 @@ export async function runCli(
       case "read_board": {
         if (!board) throw new CliUsageError("read-board requires --board <id>");
         result = await client.readBoard({ board });
+        break;
+      }
+      case "check_layout": {
+        if (!board) throw new CliUsageError("check-layout requires --board <id>");
+        const opts = { board };
+        if (flags["min-overlap"] !== undefined) opts.minOverlapPx = Number(flags["min-overlap"]);
+        result = await client.checkLayout(opts);
         break;
       }
       case "add_elements": {

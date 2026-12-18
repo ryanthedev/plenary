@@ -149,3 +149,40 @@ export function labelHostHeight(label, host) {
   const f = host.type === "diamond" ? 0.5 : host.type === "ellipse" ? Math.SQRT1_2 : 1;
   return textH / f + LABEL_PAD * 2;
 }
+
+/**
+ * Compute the largest integer font size in `[min, max]` that fits `text` comfortably
+ * inside `host` without overflowing its width or height (and without breaking words
+ * unless a single word already exceeds usable width at `min`). Pure & deterministic.
+ * @param {string} text
+ * @param {{ type?: string, width: number, height: number }} host
+ * @param {{ fontFamily?: number, lineHeight?: number, min?: number, max?: number }} [opts]
+ */
+export function fitLabelFontSize(text, host, { fontFamily = 2, lineHeight = 1.25, min = 16, max = 44 } = {}) {
+  const raw = String(text ?? "").trim();
+  const loBound = Math.max(8, Math.floor(min));
+  const hiBound = Math.max(loBound, Math.floor(max));
+  if (!raw || !host || !(Math.abs(host.width) > 0) || !(Math.abs(host.height) > 0)) return Math.min(28, hiBound);
+
+  const wFactor = labelWidthFactor(host.type ?? "rectangle");
+  const hFactor = host.type === "diamond" ? 0.5 : host.type === "ellipse" ? Math.SQRT1_2 : 1;
+  const usableW = Math.max(16, Math.abs(host.width) * wFactor - LABEL_PAD * 2);
+  const usableH = Math.max(16, (Math.abs(host.height) - LABEL_PAD * 2) * hFactor);
+  const words = raw.split(/[ \n]+/).filter(Boolean);
+  const longestWordAt1 = words.reduce((m, w) => Math.max(m, textWidth(w, 1, fontFamily)), 0);
+  const wordFitsAtMin = longestWordAt1 * loBound <= usableW;
+
+  const fits = fs => {
+    if (wordFitsAtMin && longestWordAt1 * fs > usableW) return false;
+    const lines = wrapLines(raw, usableW, fs, fontFamily);
+    return lines.length * fs * lineHeight <= usableH;
+  };
+
+  let lo = loBound, hi = hiBound, best = loBound;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (fits(mid)) { best = mid; lo = mid + 1; }
+    else hi = mid - 1;
+  }
+  return best;
+}

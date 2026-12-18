@@ -15,6 +15,8 @@ import { TEXT_CONTAINERS } from "../packages/core/excalidraw.js";
 import { mermaidToElements } from "../packages/core/mermaid.js";
 import { getEasing, getPreset } from "../packages/core/anim.js";
 import { buildLinkCard, parseLinkCardUrl } from "../packages/core/link-card.js";
+import { checkBoardLayout, findClearRect } from "../packages/core/layout-check.js";
+import { labelHostHeight } from "../packages/core/text.js";
 
 export const DEFAULT_TIMEOUT_MS = 15_000;
 export const DEFAULT_PLENARY_URL = "https://p5y.omni.ooo";
@@ -1073,6 +1075,7 @@ export function createPlenaryClient({ url, token, timeoutMs = DEFAULT_TIMEOUT_MS
         const toCommit = reconcileAddedContainers(built, doc);
         chunkElementsForOps(toCommit);
         const { opId, seq, chunks } = await commitElements(stream, toCommit);
+        const layout = checkBoardLayout(replica.streams.board, replica.streams.notes);
         return {
           board: boardId,
           stream,
@@ -1081,6 +1084,7 @@ export function createPlenaryClient({ url, token, timeoutMs = DEFAULT_TIMEOUT_MS
           ids: built.map(e => e.id),
           count: built.length,
           chunks,
+          ...(!layout.ok ? { layout } : {}),
         };
       }, { signal });
     },
@@ -1172,6 +1176,7 @@ export function createPlenaryClient({ url, token, timeoutMs = DEFAULT_TIMEOUT_MS
         for (const el of patched) {
           versions[el.id] = doc.getAny(el.id)?.version ?? el.version;
         }
+        const layout = checkBoardLayout(replica.streams.board, replica.streams.notes);
         return {
           board: boardId,
           stream,
@@ -1181,6 +1186,7 @@ export function createPlenaryClient({ url, token, timeoutMs = DEFAULT_TIMEOUT_MS
           versions,
           count: patched.length,
           chunks,
+          ...(!layout.ok ? { layout } : {}),
         };
       }, { signal });
     },
@@ -1683,8 +1689,9 @@ export function createPlenaryClient({ url, token, timeoutMs = DEFAULT_TIMEOUT_MS
         throw new PlenaryError("Mermaid diagram produced no elements", { code: "bad-mermaid" });
       }
       chunkElementsForOps(built.elements);
-      return withBoardSession(board, async ({ commitElements, board: boardId }) => {
+      return withBoardSession(board, async ({ replica, commitElements, board: boardId }) => {
         const { opId, seq, chunks } = await commitElements("board", built.elements);
+        const layout = checkBoardLayout(replica.streams.board, replica.streams.notes);
         return {
           board: boardId,
           seq,
@@ -1694,7 +1701,25 @@ export function createPlenaryClient({ url, token, timeoutMs = DEFAULT_TIMEOUT_MS
           nodes: built.graph.nodes.size,
           edges: built.graph.edges.length,
           chunks,
+          ...(!layout.ok ? { layout } : {}),
         };
+      }, { signal });
+    },
+
+    /**
+     * Deterministically audit a board (and its notes) for overlapping shapes, note occlusions,
+     * overlapping frames, text overflow, arrow-through-box crossings, and literal `\n` escapes.
+     * @param {{ board?: string, minOverlapPx?: number, maxClashes?: number, signal?: AbortSignal }} [opts]
+     */
+    async checkLayout({ board, minOverlapPx = 4, maxClashes = 100, signal } = {}) {
+      const minPx = assertFiniteNum(minOverlapPx, "minOverlapPx");
+      const cap = assertFiniteNum(maxClashes, "maxClashes");
+      return withBoardSession(board, async ({ replica, board: boardId }) => {
+        const report = checkBoardLayout(replica.streams.board, replica.streams.notes, {
+          minOverlapPx: Math.max(0, minPx),
+          maxClashes: Math.max(1, Math.min(500, Math.floor(cap))),
+        });
+        return { board: boardId, ...report };
       }, { signal });
     },
 
@@ -1705,8 +1730,8 @@ export function createPlenaryClient({ url, token, timeoutMs = DEFAULT_TIMEOUT_MS
     async addNote({
       board,
       text,
-      x = 0,
-      y = 0,
+      x,
+      y,
       width = NOTE_DEFAULTS.width,
       height = NOTE_DEFAULTS.height,
       backgroundColor = NOTE_DEFAULTS.backgroundColor,
@@ -1716,8 +1741,9 @@ export function createPlenaryClient({ url, token, timeoutMs = DEFAULT_TIMEOUT_MS
       if (typeof text !== "string" || !text.trim()) {
         throw new PlenaryError("text is required for add_note", { code: "bad-request" });
       }
-      const nx = assertFiniteNum(x, "x");
-      const ny = assertFiniteNum(y, "y");
+      const autoPlace = x === undefined && y === undefined;
+      const nx = x !== undefined ? assertFiniteNum(x, "x") : 0;
+      const ny = y !== undefined ? assertFiniteNum(y, "y") : 0;
       const nw = assertFiniteNum(width, "width");
       const nh = assertFiniteNum(height, "height");
       if (nw <= 0 || nh <= 0) {
@@ -1726,39 +1752,56 @@ export function createPlenaryClient({ url, token, timeoutMs = DEFAULT_TIMEOUT_MS
       const bg = assertString(backgroundColor, "backgroundColor");
       const sc = assertString(strokeColor, "strokeColor");
 
-      const rect = makeElement("rectangle", {
-        x: nx,
-        y: ny,
-        width: nw,
-        height: nh,
-        backgroundColor: bg,
-        fillStyle: "solid",
-        strokeWidth: 1,
-        roughness: 0,
-        strokeColor: sc,
-      });
-      const label = makeElement("text", {
-        x: rect.x,
-        y: rect.y,
-        text,
-        originalText: text,
-        fontSize: 20,
-        fontFamily: 2,
-        textAlign: "center",
-        verticalAlign: "middle",
-        containerId: rect.id,
-      });
-      rect.boundElements = [{ id: label.id, type: "text" }];
+      return withBoardSession(board, async ({ replica, commitOp, board: boardId }) => {
+        const draftRect = makeElement("rectangle", {
+          x: nx,
+          y: ny,
+          width: nw,
+          height: nh,
+          backgroundColor: bg,
+          fillStyle: "solid",
+          strokeWidth: 1,
+          roughness: 0,
+          strokeColor: sc,
+        });
+        const label = makeElement("text", {
+          x: draftRect.x,
+          y: draftRect.y,
+          text,
+          originalText: text,
+          fontSize: 24,
+          fontFamily: 2,
+          textAlign: "center",
+          verticalAlign: "middle",
+          containerId: draftRect.id,
+        });
+        // Auto-grow note height so text never overflows the bottom edge.
+        const needH = Math.ceil(labelHostHeight(label, draftRect));
+        if (needH > draftRect.height) draftRect.height = needH;
+        // When no coordinates are specified, place the note in clear space outside existing shapes/notes.
+        if (autoPlace) {
+          const pos = findClearRect(replica.streams.board, replica.streams.notes, { width: draftRect.width, height: draftRect.height });
+          draftRect.x = pos.x;
+          draftRect.y = pos.y;
+          label.x = pos.x;
+          label.y = pos.y;
+        }
+        draftRect.boundElements = [{ id: label.id, type: "text" }];
 
-      return withBoardSession(board, async ({ commitOp, board: boardId }) => {
-        const { opId, seq } = await commitOp("notes", { elements: [rect, label] });
+        const { opId, seq } = await commitOp("notes", { elements: [draftRect, label] });
+        const layout = checkBoardLayout(replica.streams.board, replica.streams.notes);
         return {
           board: boardId,
           seq,
           opId,
-          id: rect.id,
+          id: draftRect.id,
           textId: label.id,
-          ids: [rect.id, label.id],
+          ids: [draftRect.id, label.id],
+          x: draftRect.x,
+          y: draftRect.y,
+          width: draftRect.width,
+          height: draftRect.height,
+          ...(!layout.ok ? { layout } : {}),
         };
       }, { signal });
     },

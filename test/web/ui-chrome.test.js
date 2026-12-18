@@ -66,7 +66,7 @@ test("pill: viewers never show edits waiting", () => {
 
 test("panel model follows the selection, else the next-shape style", () => {
   const ed = new Editor(); ed.setSize(800, 600);
-  expect(propsModel(ed)).toMatchObject({ count: 0, strokeWidth: 2, font: "sans", fontSize: 20, arrowType: "sharp" });
+  expect(propsModel(ed)).toMatchObject({ count: 0, strokeWidth: 2, font: "sans", fontSize: 28, arrowType: "sharp" });
   ed.setTool("rectangle"); ed.pointerDown({ x: 10, y: 10 }); ed.pointerMove({ x: 100, y: 80 }); ed.pointerUp({ x: 100, y: 80 });
   ed.setStyle({ strokeWidth: 4, backgroundColor: "#a5d8ff", roundness: { type: 3 } });
   expect(propsModel(ed)).toMatchObject({ count: 1, strokeWidth: 4, backgroundColor: "#a5d8ff", round: true });

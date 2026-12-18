@@ -32,7 +32,7 @@ import { ALL_PROP_KEYS, contextualPropKeys } from "../../core/ribbon.js";
 
 export const HEADS = [["none", null, null], ["→", null, "arrow"], ["↔", "arrow", "arrow"], ["▶", null, "triangle"], ["▷", null, "triangle_outline"], ["●", null, "dot"], ["◆", null, "diamond"], ["⊣", null, "bar"]];
 export const OPACITIES = [100, 75, 50, 25];
-export const SIZES = [16, 20, 28, 36];
+export const SIZES = [20, 28, 36, 48];
 
 /**
  * Compute what the Properties section shows as active: the first selected element's values, else the next-shape style.

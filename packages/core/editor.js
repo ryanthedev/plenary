@@ -21,7 +21,7 @@ import {
   timelineTracks, reorderTrackOrder, cascadeTracks, alignTracks,
   normalizeCues, cuesOf, nextCueAfter, prevCueBefore,
 } from "./anim.js";
-import { labelHostHeight, labelHostWidth } from "./text.js";
+import { labelHostHeight, labelHostWidth, fitLabelFontSize } from "./text.js";
 import { isMermaid, mermaidToElements } from "./mermaid.js";
 import { itemFromElements } from "./library.js";
 import { parseExcalidraw, toExcalidrawClipboard, remapExcalidrawIds } from "./excalidraw.js";
@@ -83,7 +83,7 @@ export class Editor {
     this.tool = "select"; this.toolLock = false;
     this.sel = new Set();
     this.view = { x: 40, y: 40, scale: 1 }; this.size = { w: 800, h: 600 };
-    this.style = { strokeColor: DEFAULT_STROKE, backgroundColor: "transparent", fillStyle: "solid", strokeWidth: 2, strokeStyle: "solid", roughness: 1, opacity: 100, fontSize: 20, fontFamily: 2, roundness: null, elbowed: false };
+    this.style = { strokeColor: DEFAULT_STROKE, backgroundColor: "transparent", fillStyle: "solid", strokeWidth: 2, strokeStyle: "solid", roughness: 1, opacity: 100, fontSize: 28, fontFamily: 2, roundness: null, elbowed: false };
     this.activeLayer = this.doc.layers[this.doc.layers.length - 1].id;
     this.undoStack = []; this.redoStack = [];
     this.g = null;               // the gesture in progress
@@ -1076,7 +1076,19 @@ export class Editor {
     const c = rotate({ x: nb.x + nb.w / 2, y: nb.y + nb.h / 2 }, center(b), a);
     const el = clone(orig);
     el.width = nb.w; el.height = nb.h; el.x = c.x - nb.w / 2; el.y = c.y - nb.h / 2;
-    const l = isShape(el) && this.doc.labelOf(el); if (l) this.fitHost(el, l);
+    const l = isShape(el) && this.doc.labelOf(el);
+    if (l) {
+      if (!l.customData?.fixedFontSize && l.text) {
+        const l2 = clone(l);
+        l2.fontSize = fitLabelFontSize(l2.text, el, { fontFamily: l2.fontFamily, lineHeight: l2.lineHeight, min: 16, max: 44 });
+        const sz = textSize(l2.text, l2.fontSize, l2.lineHeight, l2.fontFamily);
+        l2.width = sz.w; l2.height = sz.h;
+        this.fitHost(el, l2);
+        this.livePut(el, l2);
+        return;
+      }
+      this.fitHost(el, l);
+    }
     this.livePut(el);
   }
 
@@ -1320,11 +1332,20 @@ export class Editor {
       const el = t.isNew ? tx.add(t.draft) : tx.get(t.id);
       if (!el) return;
       el.text = el.originalText = value;
-      const s = textSize(value, el.fontSize, el.lineHeight, el.fontFamily); el.width = s.w; el.height = s.h;
       if (el.containerId) {
         const host = tx.get(el.containerId);
         if (host && t.isNew) host.boundElements = (host.boundElements ?? []).concat([{ id: el.id, type: "text" }]);
-        if (host && isShape(host)) this.fitHost(host, el);
+        if (host && isShape(host)) {
+          if (!el.customData?.fixedFontSize) {
+            el.fontSize = fitLabelFontSize(value, host, { fontFamily: el.fontFamily, lineHeight: el.lineHeight, min: 16, max: 44 });
+          }
+          const s = textSize(value, el.fontSize, el.lineHeight, el.fontFamily); el.width = s.w; el.height = s.h;
+          this.fitHost(host, el);
+        } else {
+          const s = textSize(value, el.fontSize, el.lineHeight, el.fontFamily); el.width = s.w; el.height = s.h;
+        }
+      } else {
+        const s = textSize(value, el.fontSize, el.lineHeight, el.fontFamily); el.width = s.w; el.height = s.h;
       }
     });
     this.select([this.text?.id ?? (this.doc.get(t.id)?.containerId ?? t.id)]);
@@ -1898,12 +1919,18 @@ export class Editor {
           if (k === "fontSize" || k === "fontFamily") {   // text takes its new size; a shape grows to fit its label
             if (c.type === "text") {
               c[k] = v;
+              if (k === "fontSize") c.customData = { ...(c.customData ?? {}), fixedFontSize: true };
               const host = c.containerId && tx.get(c.containerId);
               if (host && isShape(host)) this.fitHost(host, c);
               else if (!c.containerId) { const sz = textSize(c.text, c.fontSize, c.lineHeight, c.fontFamily); c.width = sz.w; c.height = sz.h; }
             }
             const l = isShape(e) && this.doc.labelOf(e);
-            if (l) { const cl = tx.get(l.id); cl[k] = v; this.fitHost(c, cl); }
+            if (l) {
+              const cl = tx.get(l.id);
+              cl[k] = v;
+              if (k === "fontSize") cl.customData = { ...(cl.customData ?? {}), fixedFontSize: true };
+              this.fitHost(c, cl);
+            }
             continue;
           }
           if ((k === "backgroundColor" || k === "fillStyle") && !isShape(c)) continue;

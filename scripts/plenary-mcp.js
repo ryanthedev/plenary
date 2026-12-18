@@ -140,6 +140,20 @@ export const TOOLS = [
     },
   },
   {
+    name: "check_layout",
+    description: "Deterministically audit a board and its notes for overlapping shapes, sticky notes covering board shapes, overlapping sibling frames, overflowing box/note text, arrows cutting through unrelated boxes, and literal escaped '\\n' strings. Returns exact element IDs, overlap rects, and concrete non-overlapping coordinate suggestions.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        board: { type: "string", description: "Board ID to audit." },
+        minOverlapPx: { type: "number", description: "Minimum overlap in scene px on both axes to flag (default 4)." },
+        maxClashes: { type: "number", description: "Maximum clash entries to return (default 100)." },
+      },
+      required: ["board"],
+      additionalProperties: false,
+    },
+  },
+  {
     name: "add_elements",
     description: "Add one or more canvas elements (rectangle, ellipse, diamond, text, arrow, line, frame, freedraw) to a board via Protocol v1.1 WebSocket. Supports layer, anim, startBinding/endBinding, containerId (for bound text labels), and crop; automatically chunks large batches into ≤512 KB ops.",
     inputSchema: {
@@ -559,6 +573,7 @@ export async function executeTool(client, name, args = {}, { signal } = {}) {
     case "create_share_link": return client.createShareLink(withSig);
     case "get_audit": return client.getAudit(withSig);
     case "read_board": return client.readBoard(withSig);
+    case "check_layout": return client.checkLayout(withSig);
     case "add_elements": return client.addElements(withSig);
     case "update_elements": return client.updateElements(withSig);
     case "delete_elements": return client.deleteElements(withSig);

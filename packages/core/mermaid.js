@@ -107,7 +107,7 @@ export const LANE_PREFIX = "\u0000lane:";
 // A node's box: the old look (wrapped near 180px, 120..240 wide), never too small for its label:
 // its longest word fits whole (labelHostWidth), and its wrapped lines fit inside (labelHostHeight).
 function nodeSize(n) {
-  const label = { text: n.label, fontSize: 20, fontFamily: 2, lineHeight: 1.25 }, type = n.type;
+  const label = { text: n.label, fontSize: 28, fontFamily: 2, lineHeight: 1.25 }, type = n.type;
   const textW = Math.max(...wrapLines(n.label, 180, 20, 2).map(l => textWidth(l, 20, 2)));
   let w = Math.max(120, Math.min(240, textW + 40));
   if (type === "diamond") w = Math.max(w * 1.5, 140); else if (type === "ellipse") w *= 1.25;
@@ -565,7 +565,7 @@ export function mermaidToElements(src, { origin = { x: 0, y: 0 }, layer = "base"
     for (const host of [s, t]) host.boundElements = [...(host.boundElements ?? []), { id: a.id, type: "arrow" }];
     els.push(a);
     if (e.label) {
-      const lt = makeElement("text", { x: a.x, y: a.y, text: e.label, originalText: e.label, fontSize: 16, fontFamily: 2, containerId: a.id, textAlign: "center", verticalAlign: "middle", customData: { layer, z: zz } });
+      const lt = makeElement("text", { x: a.x, y: a.y, text: e.label, originalText: e.label, fontSize: 20, fontFamily: 2, containerId: a.id, textAlign: "center", verticalAlign: "middle", customData: { layer, z: zz } });
       a.boundElements = [{ id: lt.id, type: "text" }];
       els.push(lt);
     }

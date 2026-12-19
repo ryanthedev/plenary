@@ -1,0 +1,20 @@
+# Floor repository policy for plenary
+auto_push = true
+agent_timeout_ms = 600000
+
+[oracle]
+verify = "bun run typecheck && bun run test:fast"
+tier = "T0"
+
+[worktree]
+copy = []
+shared_caches = []
+siblings = []
+
+[standards]
+architecture = "existing"
+strict_types = true
+require_tests = true
+
+[handoff]
+next_steps = ["Capture screenshots for any canvas/UI changes"]

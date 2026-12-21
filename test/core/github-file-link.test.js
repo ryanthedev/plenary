@@ -456,6 +456,13 @@ describe("Editor — clickable linked text", () => {
     expect(linkAt([docs({ x: 60, y: 425 }), shape], { x: 70, y: 435 })).toBeNull();
   });
 
+  test("negative widths never shrink grid bounds and rough outlines span adjacent cells", () => {
+    const fill = makeElement("rectangle", { id: "fill", x: 0, y: 150, width: 500, height: 300, strokeWidth: -150 });
+    const rough = makeElement("line", { id: "rough", x: 0, y: 330, points: [[0, 0], [500, 0]], roughness: 100 });
+    const idx = spatialIndex(new Doc({ elements: [fill, rough] }));
+    expect(idx.queryPoint(210, 242.5, 0).map(e => e.id)).toEqual(["fill", "rough"]);
+  });
+
   test("empty grid queries preserve paint order after incremental patches", () => {
     const doc = new Doc({ elements: [docs(), docs({ id: "u", x: 1e21 }), docs({ id: "v", x: 1e21 })] });
     const idx = spatialIndex(doc);

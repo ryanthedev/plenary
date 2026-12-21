@@ -79,6 +79,7 @@ function setupApp({ token = "t-ada", phone = false, clipboard = undefined } = {}
     querySelector: s => (s === ".main" ? main : s.startsWith("#") ? byId[s.slice(1)] ?? null : null),
     addEventListener: (t, fn) => { (docL[t] ??= []).push(fn); },
   };
+  const resizes = [];
   const winOpen = (url, target, features) => { opened.push({ url, target, features }); return null; };
   Object.defineProperty(globalThis, "navigator", { value: { clipboard }, configurable: true, writable: true });
   Object.assign(globalThis, {
@@ -91,7 +92,7 @@ function setupApp({ token = "t-ada", phone = false, clipboard = undefined } = {}
       matches: phone && (q.includes("max-width: 640px") || q.includes("pointer: coarse")),
       addEventListener() {},
     }),
-    ResizeObserver: class { constructor(fn) { this.fn = fn; } observe() { this.fn([]); } },
+    ResizeObserver: class { constructor(fn) { this.fn = fn; } observe() { resizes.push(this.fn); this.fn([]); } },
     requestAnimationFrame: fn => frames.push(fn),
     addEventListener() {},
     removeEventListener() {},
@@ -128,7 +129,7 @@ function setupApp({ token = "t-ada", phone = false, clipboard = undefined } = {}
     for (const fn of docL[t] ?? []) fn(e);
     return e;
   };
-  return { app, net, doc, byId, board, ink, opened, step, fireDoc };
+  return { app, net, doc, byId, board, ink, opened, step, fireDoc, resize: () => resizes.forEach(fn => fn([])) };
 }
 
 test("desktop paste creates a rich link card, toasts, and supports click-to-open via badge, Cmd+Click, and HUD pill", () => {
@@ -490,4 +491,61 @@ test("same-frame touch requires a continuous visible underline despite subpixel 
     expect(a.opened).toEqual([]);
     expect(a.app.S.textLinkAt(a.pt)).toBeNull();
   }
+});
+
+test("a persistent contrasting link indicator follows both streams before a same-frame tap", () => {
+  const a = linkedTextApp({ fields: { strokeColor: "#ffffff", customData: { effects: { blendMode: "multiply" } } } });
+  a.edit("notes", tx => tx.add(makeElement("rectangle", { id: "last", x: 500, y: 200, width: 70, height: 70 })));
+  const items = a.app.S.displayList(THEMES.light);
+  const [halo, mark] = items.slice(-2);
+  expect(items.findIndex(i => i.id === "last")).toBeGreaterThan(0);
+  expect(mark.id).toBe("lt:indicator");
+  expect(halo.cmds).toEqual(mark.cmds);
+  expect(mark.cmds.length).toBeGreaterThan(2);
+  expect(halo.width).toBeGreaterThan(mark.width);
+  expect([halo.stroke, mark.stroke]).toEqual(["#ffffff", "#000000"]);
+  for (const item of [halo, mark]) {
+    expect(item.opacity).toBe(1);
+    expect(item.blendMode).toBeUndefined();
+  }
+  for (const type of ["pointerdown", "pointerup"]) a.ev(type, 0, { pointerType: "touch" });
+  expect(a.opened.length).toBe(1);
+});
+
+test("an unpainted destination cannot open before the next frame", () => {
+  const a = linkedTextApp();
+  a.app.S.eds.board.doc.get("lt").link = "https://changed.example/";
+  a.tap();
+  expect(a.opened).toEqual([]);
+});
+
+test("malformed widths, bowed strokes and higher shape labels block same-frame taps", () => {
+  const path = { x: 50, y: 290, points: [[0, 0], [700, 0]], roughness: 0 };
+  for (const [type, fields] of [
+    ["rectangle", { x: 50, y: 270, width: 700, height: 15, backgroundColor: "#ffffff", strokeWidth: -20 }],
+    ["rectangle", { x: 50, y: 150, width: 500, height: 300, backgroundColor: "#ffffff", strokeWidth: -150 }],
+    ["freedraw", { ...path, strokeWidth: -20 }],
+    ["line", { ...path, strokeWidth: undefined }],
+    ["line", { ...path, strokeWidth: "bad" }],
+    ["line", { ...path, y: 330, roughness: 100, strokeWidth: 20 }],
+    ["text", { containerId: "host", text: "████████", fontSize: 40 }],
+  ]) {
+    const a = linkedTextApp({ fields: { x: 100, y: 100, width: 600, height: 200, fontSize: 160, strokeColor: "#ffffff" } });
+    a.edit("board", tx => {
+      if (type === "text") tx.add(makeElement("rectangle", { id: "host", x: 60, y: 250, width: 300, height: 80, customData: { z: -1 } }));
+      tx.add(makeElement(type, { id: "mask", customData: { z: 100 }, ...fields }));
+    });
+    for (const event of ["pointerdown", "pointerup"]) a.ev(event, 0, { pointerType: "touch" });
+    expect({ type, fields, opened: a.opened }).toEqual({ type, fields, opened: [] });
+  }
+});
+
+test("resizing clears painted link targets until the canvas is repainted", () => {
+  const a = linkedTextApp();
+  a.resize();
+  a.tap();
+  expect(a.opened).toEqual([]);
+  a.step(30);
+  a.tap();
+  expect(a.opened.length).toBe(1);
 });

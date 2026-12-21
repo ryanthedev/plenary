@@ -3,7 +3,7 @@
 // Pure core module: no DOM or host globals. Supports incremental patching on in-place Doc edits
 // and falls back to full rebuild on structural Doc changes. Preserves exact `doc.visible()` paint order.
 
-import { isLinear, isLabel } from "./model.js";
+import { strokeWidthOf, sketchPad, isLinear, isLabel } from "./model.js";
 import { bbox, bounds } from "./geometry.js";
 
 export const DEFAULT_CELL_SIZE = 256;
@@ -40,10 +40,11 @@ function writeCellRange(doc, el, cellSize, out, off) {
     if (!host || isLinear(host)) { out[off] = 1; out[off + 1] = 0; out[off + 2] = 0; out[off + 3] = 0; return false; }
   }
   let x0, y0, x1, y1;
+  const extent = strokeWidthOf(host) + sketchPad(host);
   if (isLinear(host)) {
     if (host.startBinding?.elementId || host.endBinding?.elementId) { out[off] = 1; out[off + 1] = 0; out[off + 2] = 0; out[off + 3] = 0; return false; }
     const b = bbox(host);
-    const pad = (host.strokeWidth ?? 2) + 28;
+    const pad = extent + 28;
     x0 = b.x - pad; y0 = b.y - pad; x1 = b.x + b.w + pad; y1 = b.y + b.h + pad;
   } else if (!host.angle && host.type !== "text") {
     // Fast path for unrotated shapes/frames/media: zero object allocation.
@@ -52,13 +53,13 @@ function writeCellRange(doc, el, cellSize, out, off) {
     const by = h < 0 ? host.y + h : host.y;
     const bw = w < 0 ? -w : w;
     const bh = h < 0 ? -h : h;
-    const pad = (host.strokeWidth ?? 2) + 12;
-    const topPad = host.type === "frame" ? 28 : pad;
+    const pad = extent + 12;
+    const topPad = host.type === "frame" ? Math.max(28, pad) : pad;
     x0 = bx - pad; y0 = by - topPad; x1 = bx + bw + pad; y1 = by + bh + pad;
   } else {
     const b = bounds(host);
-    const pad = (host.strokeWidth ?? 2) + 12;
-    const topPad = host.type === "frame" ? 28 : pad;
+    const pad = extent + 12;
+    const topPad = host.type === "frame" ? Math.max(28, pad) : pad;
     x0 = b.x - pad; y0 = b.y - topPad; x1 = b.x + b.w + pad; y1 = b.y + b.h + pad;
   }
   if (!Number.isFinite(x0) || !Number.isFinite(y0) || !Number.isFinite(x1) || !Number.isFinite(y1)) {

@@ -16,6 +16,7 @@
 // Editor's onOp drops anything that still slips through (counted in `blocked`, then the stream reloads
 // from the Replica so the Editor never shows an edit the room will refuse).
 
+import { appendLinkIndicators } from "../../packages/core/render.js";
 import { Editor, TOOLS } from "../../packages/core/editor.js";
 import { makeElement, isLabel } from "../../packages/core/model.js";
 import { hitTest, shapeAt } from "../../packages/core/geometry.js";
@@ -550,7 +551,9 @@ export function createSession({ join, fetchSnapshot = null, uploadBlob = null, f
   /** Board items, then notes on top (hidden while the timeline plays). */
   s.displayList = theme => {
     s.tick();
-    return s.paintedEditors().flatMap(ed => ed.displayList(theme));
+    const items = s.paintedEditors().flatMap(ed => ed.displayList(theme));
+    appendLinkIndicators(items);
+    return items;
   };
   /** The Editors being painted, bottom first: notes are hidden while the timeline plays. */
   s.paintedEditors = () => (eds.board.time() == null ? [eds.board, eds.notes] : [eds.board]);

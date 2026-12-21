@@ -1,7 +1,7 @@
 // @ts-check
 // Geometry on scene coordinates: boxes, hit testing, arrow binding, transforms.
 
-import { isShape, isLinear, isLabel, isMedia, textSize } from "./model.js";
+import { strokeWidthOf, isShape, isLinear, isLabel, isMedia, textSize } from "./model.js";
 import { elbowRoute } from "./elbow.js";
 import { labelLines } from "./text.js";
 import { spatialIndex } from "./spatial.js";
@@ -145,14 +145,14 @@ export function hits(doc, el, p, tol) {
   if (isLabel(el)) return false;
   if (isLinear(el)) {
     const pts = drawnPoints(doc, el);
-    if (pts.length === 1) return Math.hypot(p.x - pts[0][0], p.y - pts[0][1]) <= tol + el.strokeWidth;
-    for (let j = 1; j < pts.length; j++) if (distToSeg(p.x, p.y, pts[j - 1][0], pts[j - 1][1], pts[j][0], pts[j][1]) <= tol + el.strokeWidth) return true;
+    if (pts.length === 1) return Math.hypot(p.x - pts[0][0], p.y - pts[0][1]) <= tol + strokeWidthOf(el);
+    for (let j = 1; j < pts.length; j++) if (distToSeg(p.x, p.y, pts[j - 1][0], pts[j - 1][1], pts[j][0], pts[j][1]) <= tol + strokeWidthOf(el)) return true;
     return false;
   }
   if (el.type === "text" || isMedia(el)) return inBox(toLocal(el, p), bbox(el), tol);   // media is opaque: hit anywhere on it
   if (el.type === "frame") { const b = bbox(el); return inBox(toLocal(el, p), { x: b.x, y: b.y - 24, w: b.w, h: 24 }) || Math.abs(outlineDistance(el, p)) <= tol; }
   const d = outlineDistance(el, p);
-  if (Math.abs(d) <= tol + el.strokeWidth) return true;
+  if (Math.abs(d) <= tol + strokeWidthOf(el)) return true;
   if (d < 0 && (el.backgroundColor !== "transparent" || doc.labelOf(el))) return true;
   return false;
 }
@@ -639,7 +639,7 @@ export function fileScene(doc, scene) {
   return { ...scene, elements };
 }
 
-function labelBox(doc, label, host) {
+export function labelBox(doc, label, host) {
   const lh = label.lineHeight ?? 1.25;
   let c, lines;
   if (isLinear(host)) {

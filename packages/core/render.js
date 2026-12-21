@@ -7,8 +7,8 @@
 //   { t: "image", fileId, mimeType, x, y, w, h, angle, cx, cy, opacity? }   pixels: doc.files[fileId]
 // Colors arrive as #rrggbb or #rrggbbaa; the theme decides what "default ink" is.
 
-import { DEFAULT_STROKE, isShape, isLinear, isLabel, isMedia, textSize, MIN_PRESSURE, MAX_PRESSURE } from "./model.js";
-import { bbox, bounds, center, hits, distToSeg, rotate, resolvedPoints, drawnPoints, inBox, toLocal, toWorld, angleOf, centerOf, outlineDistance, labelAnchor, portsOf } from "./geometry.js";
+import { strokeWidthOf, sketchPad, DEFAULT_STROKE, isShape, isLinear, isLabel, isMedia, textSize, MIN_PRESSURE, MAX_PRESSURE } from "./model.js";
+import { bbox, bounds, center, hits, distToSeg, rotate, resolvedPoints, drawnPoints, inBox, toLocal, toWorld, angleOf, centerOf, outlineDistance, labelBox, labelAnchor, portsOf } from "./geometry.js";
 import { spatialIndex } from "./spatial.js";
 import { animState } from "./anim.js";
 import { labelLines, textWidth } from "./text.js";
@@ -499,7 +499,7 @@ const underlineY = (line, size) => line.y + size * 0.25;
 
 // The underline of a linked text item: a line in the text's color on a wider one that contrasts with it, so one of the
 // two shows on any backdrop (white ink on white, say). Neither is blended (see paintElement), or a blend could hide both.
-function linkUnderline(it, fontFamily) {
+function linkUnderline(it, fontFamily, url) {
   const cmds = [], c = { x: it.cx, y: it.cy };
   for (const l of glyphLines(it, fontFamily)) {
     const y = underlineY(l, it.size), a = rotate({ x: l.x0, y }, c, it.angle), b = rotate({ x: l.x1, y }, c, it.angle);
@@ -511,8 +511,37 @@ function linkUnderline(it, fontFamily) {
   const base = { t: "path", cmds, dash: null, opacity: it.opacity };
   return {
     halo: { ...base, id: it.id + ":link-halo", stroke: withAlpha(contrast, rgba?.a ?? 1), width: halo },
-    line: { ...base, id: it.id + ":link", stroke: it.color, width },
+    line: { ...base, id: it.id + ":link", stroke: it.color, width, linkUrl: url },
   };
+}
+
+// Match the rendered destination and screen geometry, including wipes and shape clips.
+function indicatorKey(line) {
+  return JSON.stringify([line.id, line.linkUrl, line.cmds, line.width, line.clip, line.clipShape]);
+}
+
+// One final pass over the combined streams. Reuse the projected underline segments and clips,
+// but use opaque ink independent of the board's colors, effects and compositing.
+export function appendLinkIndicators(items) {
+  const end = items.length;
+  for (let i = 0; i < end; i++) {
+    const line = items[i];
+    if (!line.linkUrl || !(Math.min(1, line.opacity) * (hexToRgba(line.stroke)?.a ?? 1) >= LINK_MIN_ALPHA)) continue;
+    const cmds = line.cmds.slice();
+    const width = Math.min(2, line.width);
+    for (let j = 1; j < line.cmds.length; j += 2) {
+      const [, ax, ay] = line.cmds[j - 1], [, bx, by] = line.cmds[j];
+      const angle = Math.atan2(by - ay, bx - ax), c = { x: bx, y: by };
+      for (const [op, dx, dy] of [["M", 4, -2], ["L", 10, -8], ["M", 5, -8], ["L", 10, -8], ["L", 10, -3]]) {
+        const p = rotate({ x: bx + dx, y: by + dy }, c, angle);
+        cmds.push([op, p.x, p.y]);
+      }
+    }
+    const id = line.id.slice(0, -":link".length) + ":indicator";
+    const base = { t: "path", cmds, opacity: 1, clip: line.clip, clipShape: line.clipShape };
+    items.push({ ...base, id: id + "-halo", stroke: "#ffffff", width: width + 2 },
+      { ...base, id, stroke: "#000000", width, indicatorKey: indicatorKey(line) });
+  }
 }
 
 // Is (x, y) inside a closed path? Curves are flattened; even-odd rule.
@@ -560,7 +589,7 @@ function textInkAt(doc, el, p, w, view, a, opts) {
   if (!(alpha >= LINK_MIN_ALPHA) || (!radius && !inClips(it, p))) return null;
   const q = rotate(p, { x: it.cx, y: it.cy }, -it.angle);
   const line = glyphLines(it, el.fontFamily).find(l => q.x >= l.x0 - radius && q.x <= l.x1 + radius && q.y >= l.y - it.size - radius && q.y <= l.y + it.size * 0.3 + radius);
-  return line ? { it, line, q } : null;
+  return line ? { it, line, q, underline: items.find(i => i.linkUrl) } : null;
 }
 
 // The scene point that an element in animation state `a` has moved to `w`: where to test its resting geometry.
@@ -575,7 +604,7 @@ function restPoint(el, w, a) {
 // Does non-text `el` paint over scene point `w`? Its precise hit, and the parts that `hits` leaves out because they
 // aren't for grabbing: a card's or embed's own background, a metadata badge, arrowheads, the patch behind a line's label.
 function coversAt(doc, el, w, pad) {
-  if (hits(doc, el, w, pad)) return true;
+  if (hits(doc, el, w, pad + sketchPad(el))) return true;
   if (isShape(el)) {
     if (outlineDistance(el, w) > pad) return false;
     if (el.type === "rectangle" && (parseLinkCardFromElement(el) || parseEmbedFromElement(el))) return true;
@@ -583,15 +612,19 @@ function coversAt(doc, el, w, pad) {
     return !!badge && inBox(toLocal(el, w), badge, pad);
   }
   if (!isLinear(el) || !(el.startArrowhead || el.endArrowhead)) return false;
-  const pts = drawnPoints(doc, el), r = pad + 12 + 3 * el.strokeWidth;
+  const pts = drawnPoints(doc, el), r = pad + 12 + 3 * strokeWidthOf(el);
   const near = pt => !!pt && Math.hypot(w.x - pt[0], w.y - pt[1]) <= r;
   return (!!el.endArrowhead && near(pts[pts.length - 1])) || (!!el.startArrowhead && near(pts[0]));
 }
 
-// A shape answers for its own label; a line's label has a patch of background around it (see paintElement).
-function lineLabelCoversAt(doc, el, w, scale, pad) {
+// Labels can paint above a link even when their host is below it.
+function labelCoversAt(doc, el, w, scale, pad) {
   const line = doc.get(el.containerId);
-  if (!line || !isLinear(line)) return false;
+  if (!line) return false;
+  if (!isLinear(line)) {
+    const b = labelBox(doc, el, line);
+    return !!b && inBox(toLocal(line, w), { x: b.x, y: b.y, w: b.width, h: b.height }, pad);
+  }
   const m = labelAnchor(doc, line) ?? [0, 0], s = textSize(el.text, el.fontSize, el.lineHeight ?? 1.25, el.fontFamily);
   return Math.abs(w.x - m[0]) <= s.w / 2 + pad + 5 / scale && Math.abs(w.y - m[1]) <= s.h / 2 + pad + 2 / scale;
 }
@@ -622,8 +655,8 @@ export function topPaintAt(doc, p, view, opts = {}) {
     const r = restPoint(el, w, a);
     if (!r) continue;
     const scale = a ? Math.abs(a.scale ?? 1) * Math.min(Math.abs(a.scaleX ?? 1), Math.abs(a.scaleY ?? 1)) : 1;
-    const localPad = pad / Math.min(1, scale);
-    if (isLabel(el) ? lineLabelCoversAt(doc, el, r, view.scale, localPad) : coversAt(doc, el, r, localPad)) return { el, ink: null };
+    const localPad = (pad + (el.type === "freedraw" ? 0.5 : 0) / view.scale) / Math.min(1, scale);
+    if (isLabel(el) ? labelCoversAt(doc, el, r, view.scale, localPad) : coversAt(doc, el, r, localPad)) return { el, ink: null };
   }
   return null;
 }
@@ -632,11 +665,11 @@ export function topPaintAt(doc, p, view, opts = {}) {
  * The strict https URL of the linked text that `top` (from topPaintAt) is, and the screen point of its underline below
  * the pointer: that point must show too, as it is what tells the text (blended, say) to be a link. Else null.
  * @param {{ el: any, ink: any } | null} top
- * @returns {{ el: any, url: string, underline: { x: number, y: number }, radius: number } | null}
+ * @returns {{ el: any, url: string, underline: { x: number, y: number }, radius: number, indicatorKey: string } | null}
  */
 export function textLinkOf(top) {
   const url = top?.ink ? textLinkUrl(top.el) : null;
-  if (!url) return null;
+  if (!url || !top.ink.underline) return null;
   const { it, line, q } = top.ink;
   // Enclose a one-screen-pixel length of the entire contrasting band in a disk.
   // Its radius is rotation invariant, including at the ends of the line.
@@ -645,7 +678,7 @@ export function textLinkOf(top) {
   const radius = Math.hypot(0.5, underlineWidths(it.size).halo / 2);
   const underline = rotate({ x, y: underlineY(line, it.size) }, { x: it.cx, y: it.cy }, it.angle);
   if (!inClips(it, underline, radius)) return null;
-  return { el: top.el, url, underline, radius };
+  return { el: top.el, url, underline, radius, indicatorKey: indicatorKey(top.ink.underline) };
 }
 
 // Paint one element into `out`. `P` maps scene → screen.
@@ -744,7 +777,7 @@ export function paintElement(doc, el, P, view, theme, out, opts = {}) {
   // Zoomed far out the hand-drawn wobble is under a pixel: draw clean (a quarter of the commands).
   const s = view.scale, r = rng(el.seed), rough = s < CLEAN_BELOW ? 0 : (el.roughness ?? 1) * Math.min(1.5, s);
   const stroke = ink(el.strokeColor, theme), fill = ink(el.backgroundColor, theme);
-  const width = Math.max(0.5, el.strokeWidth * s), dash = el.strokeStyle === "dashed" ? [8 * s, 6 * s] : el.strokeStyle === "dotted" ? [1.5 * s, 5 * s] : null;
+  const width = Math.max(0.5, strokeWidthOf(el) * s), dash = el.strokeStyle === "dashed" ? [8 * s, 6 * s] : el.strokeStyle === "dotted" ? [1.5 * s, 5 * s] : null;
   const startIdx = out.length;
   try {
 
@@ -773,7 +806,8 @@ export function paintElement(doc, el, P, view, theme, out, opts = {}) {
       const color = standaloneTextInk(doc, el, theme);
       const it = { t: "text", id: el.id, font: fontClass(el.fontFamily), angle: angleOf(el) + aRot, cx, cy, x, y, text: el.text, size: el.fontSize * s * aScale, color, align: "left", lineHeight: el.lineHeight ?? 1.25, opacity, reveal: progress };
       // Linked text (`text.link`, strict https only): underline each line, turned with the text, so it reads as clickable.
-      const underline = color && textLinkUrl(el) ? linkUnderline(it, el.fontFamily) : null;
+      const url = color && textLinkUrl(el);
+      const underline = url ? linkUnderline(it, el.fontFamily, url) : null;
       if (underline) out.push(underline.halo, it, underline.line);
       else out.push(it);
     }
@@ -885,7 +919,7 @@ export function paintElement(doc, el, P, view, theme, out, opts = {}) {
     if (progress >= 1) {
       const strokes = [], fills = [];
       // Heads grow with the stroke (as in Excalidraw) and never take more than a third of a short line.
-      const size = Math.min((12 + 3 * el.strokeWidth) * s, pathLength(pts) / 3);
+      const size = Math.min((12 + 3 * strokeWidthOf(el)) * s, pathLength(pts) / 3);
       for (const [type, line] of [[el.endArrowhead, pts], [el.startArrowhead, [...pts].reverse()]]) {
         if (!type || size < 1) continue;
         const to = line[line.length - 1], h = arrowheadCmds(type, pointBack(line, size), to, size); strokes.push(...h.strokes); fills.push(...h.fills);

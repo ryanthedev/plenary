@@ -439,6 +439,12 @@ describe("Editor — clickable linked text", () => {
     expect(at(-300, { x: 110, y: 420 })).toBeNull();
   });
 
+  test("transparent metadata shapes cover links only at the badge", () => {
+    const shape = makeElement("rectangle", { id: "shape", x: 50, y: 50, width: 450, height: 400, backgroundColor: "transparent", customData: { meta: { service: "router" } } });
+    expect(linkAt([docs(), shape], { x: 110, y: 105 })).not.toBeNull();
+    expect(linkAt([docs({ x: 60, y: 425 }), shape], { x: 70, y: 435 })).toBeNull();
+  });
+
   test("queries at huge coordinates end, and find what is there", () => {
     const far = makeElement("text", { id: "far", x: 1e21, y: 0, width: 60, height: 25, text: "far", fontSize: 20 });
     const doc = new Doc({ elements: [docs(), far] }), idx = spatialIndex(doc);
@@ -447,6 +453,9 @@ describe("Editor — clickable linked text", () => {
       expect(idx.queryPoint(0, v, 5).map(e => e.id)).toEqual(["far"]);
     }
     expect(idx.queryRect(-1e21, -1e21, 1e21, 1e21).map(e => e.id).sort()).toEqual(["far", "t"]);
+    const start = performance.now();
+    for (const y of [1e14, -1e14, NaN]) expect(idx.queryRect(-1e15, y, 1e15, y + 25).map(e => e.id)).toEqual(["far"]);
+    expect(performance.now() - start).toBeLessThan(500);
     expect(idx.queryPoint(NaN, NaN).map(e => e.id)).toEqual(["far"]);
     expect(idx.queryPoint(110, 110).map(e => e.id).sort()).toEqual(["far", "t"]);
     expect(linkAt([far, docs()], { x: 400, y: 300 })).toBeNull();

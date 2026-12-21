@@ -1651,10 +1651,10 @@ export class Editor {
   }
 
   // Return `{ el, card }` if screen point `p` hits a rich link card (optionally restricted to its `↗` open badge).
-  linkCardAt(p, { badgeOnly = false } = {}) {
+  linkCardAt(p, { badgeOnly = false, top = null } = {}) {
     if (!p) return null;
     const w = this.toWorld(p);
-    const hit = hitTest(this.doc, w, this.tol());
+    const hit = top?.el ?? hitTest(this.doc, w, this.tol());
     if (!hit) return null;
     const card = parseLinkCardFromElement(hit);
     if (!card) return null;
@@ -1664,16 +1664,16 @@ export class Editor {
 
   // What paints topmost at screen point `p` of the viewport, `{ el, ink }`, or null: blank parts of a text's box and
   // invisible elements don't paint.
-  paintAt(p) {
-    if (!(p.x >= 0 && p.y >= 0 && p.x <= this.size.w && p.y <= this.size.h)) return null;
-    return topPaintAt(this.doc, p, this.view, { time: this.paintTime() ?? undefined });
+  paintAt(p, halo = []) {
+    if (![p, ...halo].every(q => q.x >= 0 && q.y >= 0 && q.x <= this.size.w && q.y <= this.size.h)) return null;
+    return topPaintAt(this.doc, p, this.view, { halo, time: this.paintTime() ?? undefined });
   }
 
   // `{ el, url, underline }` if `p` is on the painted glyphs of a standalone text element with a strict https `link`, and
   // its underline there is in the viewport with nothing over it. `top` is `paintAt(p)` when the caller has it already.
   textLinkAt(p, top = p ? this.paintAt(p) : null) {
     const link = textLinkOf(top);
-    return link && this.paintAt(link.underline)?.el === link.el ? link : null;
+    return link && this.paintAt(link.underline, link.halo)?.el === link.el ? link : null;
   }
 
   // Create and select a Jira, Linear, or GitHub rich link card centered at `at`. Returns its id, or null if invalid.

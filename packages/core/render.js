@@ -490,6 +490,11 @@ function glyphLines(it, fontFamily) {
   return out;
 }
 
+function underlineWidths(size) {
+  const width = Math.max(1, size / 14);
+  return { width, halo: width + Math.max(2, width / 2) };
+}
+
 const underlineY = (line, size) => line.y + size * 0.25;
 
 // The underline of a linked text item: a line in the text's color on a wider one that contrasts with it, so one of the
@@ -501,11 +506,11 @@ function linkUnderline(it, fontFamily) {
     cmds.push(["M", a.x, a.y], ["L", b.x, b.y]);
   }
   if (!cmds.length) return null;
-  const rgba = hexToRgba(it.color), width = Math.max(1, it.size / 14);
+  const rgba = hexToRgba(it.color), { width, halo } = underlineWidths(it.size);
   const contrast = !rgba || relativeLuminance(rgba) > LUMINANCE_THRESHOLD ? "#000000" : "#ffffff";
   const base = { t: "path", cmds, dash: null, opacity: it.opacity };
   return {
-    halo: { ...base, id: it.id + ":link-halo", stroke: withAlpha(contrast, rgba?.a ?? 1), width: width + Math.max(2, width / 2) },
+    halo: { ...base, id: it.id + ":link-halo", stroke: withAlpha(contrast, rgba?.a ?? 1), width: halo },
     line: { ...base, id: it.id + ":link", stroke: it.color, width },
   };
 }
@@ -570,7 +575,10 @@ function restPoint(el, w, a) {
 function coversAt(doc, el, w) {
   if (hits(doc, el, w, 0)) return true;
   if (isShape(el)) {
-    return outlineDistance(el, w) <= 0 && !!(metaOf(el) || (el.type === "rectangle" && (parseLinkCardFromElement(el) || parseEmbedFromElement(el))));
+    if (outlineDistance(el, w) > 0) return false;
+    if (el.type === "rectangle" && (parseLinkCardFromElement(el) || parseEmbedFromElement(el))) return true;
+    const meta = metaOf(el), badge = meta && metaBadgeLayout(el, meta);
+    return !!badge && inBox(toLocal(el, w), badge);
   }
   if (!isLinear(el) || !(el.startArrowhead || el.endArrowhead)) return false;
   const pts = drawnPoints(doc, el), r = 12 + 3 * el.strokeWidth;
@@ -592,23 +600,30 @@ function lineLabelCoversAt(doc, el, w, scale) {
  * @param {import("./doc.js").Doc} doc
  * @param {{ x: number, y: number }} p
  * @param {{ x: number, y: number, scale: number }} view
- * @param {{ time?: number }} [opts]
+ * @param {{ time?: number, halo?: {x:number,y:number}[] }} [opts]
  * @returns {{ el: any, ink: any } | null}
  */
 export function topPaintAt(doc, p, view, opts = {}) {
-  const w = { x: p.x / view.scale - view.x, y: p.y / view.scale - view.y };
+  // Probe both contrasting edges with the center in a single spatial lookup.
+  const points = [p, ...(opts.halo ?? [])];
+  const world = points.map(q => ({ x: q.x / view.scale - view.x, y: q.y / view.scale - view.y }));
+  const [w] = world;
+  const pad = Math.max(...world.map(q => Math.max(Math.abs(q.x - w.x), Math.abs(q.y - w.y))));
   // The index knows where elements rest; while the timeline plays they may be anywhere.
-  const els = opts.time == null ? spatialIndex(doc).queryPoint(w.x, w.y) : doc.visible();
+  const els = opts.time == null ? spatialIndex(doc).queryPoint(w.x, w.y, pad) : doc.visible();
   for (let i = els.length - 1; i >= 0; i--) {
     const el = els[i], a = opts.time == null ? null : animState(el, opts.time);
     if (elementOpacity(doc, el) <= 0 || (a && a.opacity <= 0)) continue;
-    if (el.type === "text" && !isLabel(el)) {
-      const ink = textInkAt(doc, el, p, w, view, a, opts);
-      if (ink) return { el, ink };
-      continue;
+    for (let n = 0; n < points.length; n++) {
+      const point = world[n];
+      if (el.type === "text" && !isLabel(el)) {
+        const ink = textInkAt(doc, el, points[n], point, view, a, opts);
+        if (ink) return { el, ink };
+        continue;
+      }
+      const r = restPoint(el, point, a);
+      if (r && (isLabel(el) ? lineLabelCoversAt(doc, el, r, view.scale) : coversAt(doc, el, r))) return { el, ink: null };
     }
-    const r = restPoint(el, w, a);
-    if (r && (isLabel(el) ? lineLabelCoversAt(doc, el, r, view.scale) : coversAt(doc, el, r))) return { el, ink: null };
   }
   return null;
 }
@@ -617,13 +632,17 @@ export function topPaintAt(doc, p, view, opts = {}) {
  * The strict https URL of the linked text that `top` (from topPaintAt) is, and the screen point of its underline below
  * the pointer: that point must show too, as it is what tells the text (blended, say) to be a link. Else null.
  * @param {{ el: any, ink: any } | null} top
- * @returns {{ el: any, url: string, underline: { x: number, y: number } } | null}
+ * @returns {{ el: any, url: string, underline: { x: number, y: number }, halo: {x:number,y:number}[] } | null}
  */
 export function textLinkOf(top) {
   const url = top?.ink ? textLinkUrl(top.el) : null;
   if (!url) return null;
   const { it, line, q } = top.ink;
-  return { el: top.el, url, underline: rotate({ x: q.x, y: underlineY(line, it.size) }, { x: it.cx, y: it.cy }, it.angle) };
+  const widths = underlineWidths(it.size), offset = (widths.width + widths.halo) / 4;
+  const at = dy => rotate({ x: q.x, y: underlineY(line, it.size) + dy }, { x: it.cx, y: it.cy }, it.angle);
+  const underline = at(0), halo = [at(-offset), at(offset)];
+  if (![underline, ...halo].every(p => inClips(it, p))) return null;
+  return { el: top.el, url, underline, halo };
 }
 
 // Paint one element into `out`. `P` maps scene → screen.
@@ -1006,14 +1025,13 @@ function cardCirclePts(cx, cy, r, steps = 14) {
   return pts;
 }
 
-/** Paint a compact, strictly clipped corner/footer metadata pill on a shape carrying `customData.meta`. */
-function paintMetaBadge(el, shapeMeta, Q, QNoRot, view, theme, out, { opacity, progress, aRot, aScale, allText }) {
+/** Shared bounds for painting and hit testing a shape’s metadata badge. */
+function metaBadgeLayout(el, shapeMeta) {
   const b = bbox(el);
   if (b.w < 36 || b.h < 22) return;
   const label = formatMetaBadgeText(shapeMeta);
   if (!label) return;
 
-  const s = view.scale;
   const padX = Math.min(6, b.w * 0.08);
   const padY = Math.min(5, b.h * 0.12);
   const pillH = Math.min(18, Math.max(12, b.h * 0.24), b.h - padY * 2);
@@ -1042,6 +1060,14 @@ function paintMetaBadge(el, shapeMeta, Q, QNoRot, view, theme, out, { opacity, p
   const pillX = (el.type === "rectangle" || el.type === "frame") ? b.x + padX : b.x + (b.w - pillW) / 2;
   if (pillX < b.x || pillX + pillW > b.x + b.w || pillY < b.y || pillY + pillH > b.y + b.h) return;
 
+  return { x: pillX, y: pillY, w: pillW, h: pillH, label, fontSize };
+}
+
+function paintMetaBadge(el, shapeMeta, Q, QNoRot, view, theme, out, { opacity, progress, aRot, aScale, allText }) {
+  const badge = metaBadgeLayout(el, shapeMeta);
+  if (!badge) return;
+  const { x: pillX, y: pillY, w: pillW, h: pillH, label, fontSize } = badge;
+  const b = bbox(el), s = view.scale;
   const dark = isDarkTheme(theme);
   const pillBg = dark ? "#27272FE6" : "#F4F4F5EB";
   const pillBorder = dark ? "#3F3F46" : "#D4D4D8";

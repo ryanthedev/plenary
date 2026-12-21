@@ -208,7 +208,8 @@ export class SpatialIndex {
     const c0x = Math.max(-INT32_LIMIT, Math.floor(x0 / cs)), c1x = Math.min(INT32_LIMIT, Math.floor(x1 / cs));
     const c0y = Math.max(-INT32_LIMIT, Math.floor(y0 / cs)), c1y = Math.min(INT32_LIMIT, Math.floor(y1 / cs));
     // If the query itself spans a huge number of cells, a linear scan is cheaper than cell hashing.
-    if (c0x <= c1x && c0y <= c1y && (c1x - c0x + 1) * (c1y - c0y + 1) > 1024) return this.elements;
+    if (!(c0x <= c1x && c0y <= c1y)) return this.always.map(i => this.elements[i]);
+    if ((c1x - c0x + 1) * (c1y - c0y + 1) > 1024) return this.elements;
     let stamp = ++this._stamp;
     if (stamp === 0xffffffff) {
       this._seen.fill(0);

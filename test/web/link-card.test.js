@@ -430,3 +430,45 @@ test("hovering linked text names its destination above the page, whatever the bo
   c.ev("pointerup", 60, touch); c.step();
   expect(hintOf(c).hidden).toBe(true);
 });
+
+test("browser-invalid IDNA cannot open or stop later hint frames", () => {
+  const a = linkedTextApp({ fields: { link: "https://xn--0ug.example/" } });
+  const hint = a.doc.body.all().find(e => e.classList.contains("link-hint"));
+  a.ev("pointermove"); a.step();
+  expect(hint.hidden).toBe(true);
+  a.tap();
+  expect(a.opened).toEqual([]);
+  a.edit("board", tx => { tx.get("lt").link = "https://example.com/docs"; });
+  a.ev("pointermove"); a.step();
+  expect(hint.hidden).toBe(false);
+  for (const type of ["keydown", "keyup"]) {
+    a.fireDoc(type, { key: " ", code: "Space" }); a.step();
+    expect(hint.hidden).toBe(type === "keydown");
+  }
+});
+
+test("a linked note above a card badge previews and opens the same destination", () => {
+  const a = linkedTextApp({ stream: "notes" });
+  const card = buildLinkCard("https://github.com/a/b/pull/1", { x: 0, y: 0 });
+  const badge = linkCardOpenBadgeRect(card);
+  card.x += 210 - badge.x - badge.w / 2;
+  card.y += 212 - badge.y - badge.h / 2;
+  a.edit("board", tx => tx.add(card));
+  expect(a.app.S.eds.board.linkCardAt(a.pt, { badgeOnly: true })).toBeTruthy();
+  a.ev("pointermove"); a.step();
+  expect(a.doc.body.all().find(e => e.classList.contains("link-hint")).textContent).toContain("example.com/docs");
+  a.tap();
+  expect(a.opened.map(o => o.url)).toEqual(["https://example.com/docs"]);
+});
+
+test("same-frame touch cannot open text with its contrasting halo covered", () => {
+  for (const stream of ["board", "notes"]) {
+    const a = linkedTextApp({ fields: { x: 100, y: 100, width: 600, height: 200, fontSize: 160, strokeColor: "#ffffff" } });
+    expect(a.app.S.textLinkAt(a.pt)).toBeTruthy();
+    a.edit(stream, tx => {
+      for (const y of [268, 293]) tx.add(makeElement("rectangle", { id: "mask" + y, x: 50, y, width: 700, height: 19, backgroundColor: "#ffffff", customData: { z: y } }));
+    });
+    for (const type of ["pointerdown", "pointerup"]) a.ev(type, 0, { pointerType: "touch" });
+    expect(a.opened).toEqual([]);
+  }
+});

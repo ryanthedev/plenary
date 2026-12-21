@@ -908,10 +908,14 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     pressure: typeof e.pressure === "number" && Number.isFinite(e.pressure) ? e.pressure : undefined,
   });
 
+  // The browser also applies its own IDNA tables to ASCII Punycode labels.
+  function browserUrl(url) {
+    try { return new URL(url); } catch { return null; }
+  }
   // Strict https:// re-validation right before opening an external link card URL.
   function openSafeLink(rawUrl) {
     const parsed = parseLinkCardUrl(rawUrl);
-    if (!parsed) return false;
+    if (!parsed || !browserUrl(parsed.url)) return false;
     const opener = globalThis.window?.open ?? globalThis.open;
     if (typeof opener === "function") opener.call(globalThis.window ?? globalThis, parsed.url, "_blank", "noopener,noreferrer");
     return true;
@@ -919,7 +923,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   // Ordinary linked text (`text.link`): any strict https:// URL, re-validated right before opening.
   function openSafeTextLink(rawUrl) {
     const url = safeHttpsUrl(rawUrl);
-    if (!url) return false;
+    if (!url || !browserUrl(url)) return false;
     const opener = globalThis.window?.open ?? globalThis.open;
     if (typeof opener === "function") opener.call(globalThis.window ?? globalThis, url, "_blank", "noopener,noreferrer");
     return true;
@@ -945,11 +949,12 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   function syncLinkHint() {
     linkHintDirty = false;
     const link = linkPointer && canOpenLinks() && (!S.gesture || linkPress) ? S.textLinkAt(linkPointer) : null;
-    linkHint.hidden = !link;
-    canvas.style.cursor = link && !S.may() ? "pointer" : S.may() || S.tool === "hand" ? S.ed.cursor() ?? "default" : "grab";
-    if (!link || !linkPointer) return;
+    const url = link && browserUrl(link.url);
+    linkHint.hidden = !url;
+    canvas.style.cursor = url && !S.may() ? "pointer" : S.may() || S.tool === "hand" ? S.ed.cursor() ?? "default" : "grab";
+    if (!url || !linkPointer) return;
     // The host always in full, it says who gets the click; only the rest is cut.
-    const url = new URL(link.url), rest = url.pathname === "/" && !url.search && !url.hash ? "" : url.pathname + url.search + url.hash;
+    const rest = url.pathname === "/" && !url.search && !url.hash ? "" : url.pathname + url.search + url.hash;
     const text = `${S.may() ? "Cmd/Ctrl+click to open" : "Open"} ${url.host}${rest.length > 60 ? `${rest.slice(0, 59)}…` : rest} ↗`;
     if (linkHint.textContent !== text) linkHint.textContent = text;
     const { w, h: hh } = S.eds.board.size, { x, y, clientX, clientY } = linkPointer;
@@ -964,13 +969,6 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     if (ed && (!ed.g || ed.pointers.size !== 1 || !ed.pointers.has(pointerId) || HANDLE_GESTURES.has(ed.g.kind))) return;
     if (!ed) S.flash = null;   // the "someone else's note" notice is about editing it, not opening its link
     linkPress = { pointerId, x: p.x, y: p.y, slop: S.eds.board.dragSlop(e.pointerType || "mouse"), id: hit.el.id, url: hit.url };
-  }
-  function findLinkCardHit(p, { badgeOnly = true } = {}) {
-    for (const ed of S.paintedEditors().reverse()) {
-      const hit = ed.linkCardAt(p, { badgeOnly });
-      if (hit) return hit;
-    }
-    return null;
   }
   function findEmbedHit(p, { playOnly = true } = {}) {
     for (const ed of S.paintedEditors().reverse()) {
@@ -1004,14 +1002,14 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     pointLinkHint(e);
     if (e.button === 0 && canOpenLinks()) {
       const badgeOnly = !(e.metaKey || e.ctrlKey) && clicks < 2;
-      const linkHit = findLinkCardHit(p, { badgeOnly });
-      if (linkHit) {
+      const linkHit = S.linkAt(p, badgeOnly);
+      if (linkHit?.card) {
         openSafeLink(linkHit.card.url);
         chromeDirty = true;
         return;
       }
       // Linked text: a plain click for viewers, Cmd/Ctrl+click for editors (plain click selects, double-click edits).
-      textLink = clicks < 2 && (!S.may() || e.metaKey || e.ctrlKey) ? S.textLinkAt(p) : null;
+      textLink = clicks < 2 && (!S.may() || e.metaKey || e.ctrlKey) && linkHit?.text && browserUrl(linkHit.text.url) ? linkHit.text : null;
       const embedHit = textLink ? null : findEmbedHit(p, { playOnly: clicks < 2 });
       if (embedHit) {
         embedOverlay.activate(embedHit.el.id);
@@ -1055,7 +1053,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     linkPress = null;
     pointLinkHint(e.pointerType === "touch" ? null : e);   // a lifted finger points at nothing
     S.pointerUp(p, pmods(e)); chromeDirty = true;
-    const link = tapped && S.textLinkAt(p);   // the board may have changed under the press: open only what is still there
+    const link = tapped && canOpenLinks() && S.textLinkAt(p);   // the board may have changed under the press: open only what is still there
     if (link && link.el.id === tapped.id && link.url === tapped.url) openSafeTextLink(link.url);
     collabTick();
   });
@@ -1148,7 +1146,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
       return;
     }
     if (isInteractive(t) && (e.key === "Enter" || e.key === " " || e.code === "Space")) return;   // let focused buttons/links activate
-    if (e.key === " " || e.code === "Space") space = true;
+    if (e.key === " " || e.code === "Space") { space = true; linkHintDirty = true; linkPress = null; }
     const k = k0, m = m0;
 
     if (resolved?.kind === "frameBind") {
@@ -1203,7 +1201,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     }
     if (S.key(k, m)) { e.preventDefault(); e.stopPropagation?.(); chromeDirty = true; }
   });
-  document.addEventListener("keyup", e => { if (e.key === " " || e.code === "Space") space = false; });
+  document.addEventListener("keyup", e => { if (e.key === " " || e.code === "Space") { space = false; linkHintDirty = true; } });
 
   // Clipboard: the browser's own events (so paste runs once), images included.
   const hasSelection = () => Boolean(globalThis.getSelection?.()?.toString());

@@ -555,13 +555,19 @@ export function createSession({ join, fetchSnapshot = null, uploadBlob = null, f
   /** The Editors being painted, bottom first: notes are hidden while the timeline plays. */
   s.paintedEditors = () => (eds.board.time() == null ? [eds.board, eds.notes] : [eds.board]);
   /** The linked text a person sees at screen point `p`: `{ el, url }`, or null. A note on top covers the board's links and their underlines. */
-  s.textLinkAt = p => {
+  s.textLinkAt = p => s.linkAt(p)?.text ?? null;
+  // Resolve both kinds of link in paint order so a covered card cannot steal a note's click.
+  s.linkAt = (p, badgeOnly = true) => {
     const down = s.paintedEditors().reverse();
     for (const [i, ed] of down.entries()) {
       const top = ed.paintAt(p);
       if (!top) continue;
+      if (!top.ink) {
+        const hit = ed.linkCardAt(p, { badgeOnly, top });
+        return hit ? { card: hit.card } : null;
+      }
       const link = ed.textLinkAt(p, top);
-      return link && !down.slice(0, i).some(above => above.paintAt(link.underline)) ? link : null;
+      return link && !down.slice(0, i).some(above => above.paintAt(link.underline, link.halo)) ? { text: link } : null;
     }
     return null;
   };

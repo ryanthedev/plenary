@@ -264,6 +264,41 @@ describe("Editor — clickable linked text", () => {
     expect(hit({ customData: { effects: { clipShape: "rect" } } })).not.toBeNull();
   });
 
+  test("opacity is clamped as paint clamps it before the visibility check", () => {
+    const at = { x: 110, y: 112 };
+    const hit = fields => {
+      const ed = new Editor({ scene: { elements: [makeElement("text", { id: "t", x: 100, y: 100, width: 60, height: 25, text: "Docs", fontSize: 20, link: "https://example.com", ...fields })] } });
+      return ed.textLinkAt(ed.toScreen(at))?.url ?? null;
+    };
+    expect(hit({ opacity: 10000, strokeColor: "#00000001" })).toBeNull();
+    expect(hit({ opacity: 10000, strokeColor: "#000000" })).not.toBeNull();
+  });
+
+  test("a linked text's underline shows on any backdrop, whatever its ink and blend mode", () => {
+    for (const [strokeColor, halo] of [["#ffffff", "#000000"], ["#000001", "#ffffff"]]) {
+      const el = makeElement("text", { id: "t", x: 100, y: 100, width: 60, height: 25, text: "Docs", fontSize: 20, strokeColor, link: "https://example.com", customData: { effects: { blendMode: "multiply" } } });
+      const items = paintScene(new Doc({ elements: [el] }), { x: 0, y: 0, scale: 1 }, LIGHT);
+      expect(items.map(i => [i.id, i.stroke ?? i.color, i.blendMode ?? null])).toEqual([["t:link-halo", halo, null], ["t", strokeColor, "multiply"], ["t:link", strokeColor, null]]);
+      expect(items[0].width).toBeGreaterThan(items[2].width);   // it shows on both sides of the line
+    }
+  });
+
+  test("glyphs whose underline is clipped away are not a link", () => {
+    // Clipped to an ellipse over the box: at x = 150 its lower edge cuts the glyphs above the underline, at x = 250 it doesn't.
+    const ed = new Editor({ scene: { elements: [makeElement("text", { id: "t", x: 100, y: 100, width: 300, height: 125, text: "Docs", fontSize: 100, lineHeight: 1.25, link: "https://example.com", customData: { effects: { clipShape: "ellipse" } } })] } });
+    expect(ed.textLinkAt(ed.toScreen({ x: 150, y: 140 }))).toBeNull();
+    expect(ed.textLinkAt(ed.toScreen({ x: 250, y: 140 }))).not.toBeNull();
+  });
+
+  test("a long inner run of blanks is trimmed in linear time", () => {
+    const text = `a${" ".repeat(300_000)}b \u{e0001}`;   // quadratic: tens of seconds
+    const doc = new Doc({ elements: [makeElement("text", { id: "t", text, fontSize: 20, link: "https://example.com" })] });
+    const t0 = performance.now();
+    const [[, x0], [, x1]] = paintScene(doc, { x: 0, y: 0, scale: 1 }, LIGHT).find(i => i.id === "t:link").cmds;
+    expect(performance.now() - t0).toBeLessThan(2000);
+    expect(x1).toBeGreaterThan(x0);
+  });
+
   test("a link not yet revealed by the timeline can't be clicked", () => {
     const { ed, center } = setup();
     ed.receive({ elements: [{ ...ed.doc.get("t1"), version: 99, customData: { layer: "base", z: 0, anim: { preset: "fade", start: 1000, duration: 500 } } }] });

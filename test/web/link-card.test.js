@@ -349,3 +349,42 @@ test("a long press on linked text opens the action sheet, not the link", () => {
   ev("pointerup", 0, { pointerType: "touch" });
   expect(opened).toEqual([]);
 });
+
+test("a presenter's Cmd+click opens locked linked text and linked text on a locked layer, on release only", () => {
+  const cmd = { metaKey: true };
+  const lockLayer = a => a.app.S.eds.board.doc.layer = (get => id => ({ ...get(id), locked: true }))(a.app.S.eds.board.doc.layer.bind(a.app.S.eds.board.doc));
+  for (const [fields, prepare] of [[{ locked: true }, () => {}], [{}, lockLayer]]) {
+    const a = linkedTextApp({ token: "t-ada", fields });
+    prepare(a);
+    a.app.S.setTool("select");
+    expect(a.app.S.eds.board.doc.editable(a.app.S.eds.board.doc.get("lt"))).toBe(false);
+    a.ev("pointerdown", 0, cmd); a.ev("pointermove", 60, cmd); a.ev("pointerup", 0, cmd);   // a drag
+    expect(a.opened).toEqual([]);
+    a.step(60);   // long enough not to be a double-click
+    a.ev("pointerdown", 0, cmd);
+    expect(a.opened).toEqual([]);
+    a.ev("pointerup", 0, cmd);
+    expect(a.opened.length).toBe(1);
+  }
+});
+
+test("only what a note paints covers the board's link: not a blank, faint or oversized text note", () => {
+  const box = { x: 150, y: 150, width: 400, height: 400, fontSize: 20 };
+  for (const [fields, opens] of [
+    [{ text: "" }, 1],
+    [{ text: "x" }, 1],                                    // its box is over the link, its glyph is not
+    [{ text: "\n\n\n\nCovering words" }, 1],
+    [{ x: 195, y: 200, text: "Covering words" }, 0],
+    [{ x: 195, y: 200, text: "Covering words", opacity: 1 }, 1],
+  ]) {
+    const { edit, tap, opened } = linkedTextApp();
+    edit("notes", tx => tx.add(makeElement("text", { id: "n", ...box, ...fields })));
+    tap();
+    expect({ fields, opens: opened.length }).toEqual({ fields, opens });
+  }
+  // A blank note on top doesn't uncover the link under a filled one either.
+  const { edit, tap, opened } = linkedTextApp();
+  edit("notes", tx => { tx.add(makeElement("rectangle", { id: "f", ...box, backgroundColor: "#ffec99" })); tx.add(makeElement("text", { id: "n", ...box, text: "" })); });
+  tap();
+  expect(opened).toEqual([]);
+});

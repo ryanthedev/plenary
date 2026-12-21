@@ -8,7 +8,7 @@
 // Colors arrive as #rrggbb or #rrggbbaa; the theme decides what "default ink" is.
 
 import { DEFAULT_STROKE, isShape, isLinear, isLabel, isMedia, textSize, MIN_PRESSURE, MAX_PRESSURE } from "./model.js";
-import { bbox, bounds, rotate, resolvedPoints, drawnPoints, inBox, toLocal, toWorld, angleOf, centerOf, outlineDistance, labelAnchor, portsOf } from "./geometry.js";
+import { bbox, bounds, hits, rotate, resolvedPoints, drawnPoints, inBox, toLocal, toWorld, angleOf, centerOf, outlineDistance, labelAnchor, portsOf } from "./geometry.js";
 import { spatialIndex } from "./spatial.js";
 import { animState } from "./anim.js";
 import { labelLines, textWidth } from "./text.js";
@@ -455,7 +455,25 @@ function validCrop(crop) {
 // ── linked text ──────────────────────────────────────────────────────────
 
 const LINK_MIN_ALPHA = 0.1;      // fainter linked text can't be seen, so it can't be clicked
-const BLANK_EDGE_RE = /^[\s\p{Cc}\p{Cf}\u115f\u1160\u2800\u3164\uffa0]+|[\s\p{Cc}\p{Cf}\u115f\u1160\u2800\u3164\uffa0]+$/gu;   // characters that draw nothing
+const BLANK_RE = /^[\s\p{Cc}\p{Cf}\u115f\u1160\u2800\u3164\uffa0]$/u;   // characters that draw nothing
+
+// The [start, end) of a line without its blank edges (empty when it is all blank). Two scans from the ends: a regex
+// anchored at the end would retry a long inner run of blanks from each of its characters.
+function inkRange(line) {
+  let start = 0, end = line.length;
+  while (start < end) {
+    const ch = String.fromCodePoint(line.codePointAt(start));
+    if (!BLANK_RE.test(ch)) break;
+    start += ch.length;
+  }
+  while (end > start) {
+    const pair = end - 2 >= start ? line.codePointAt(end - 2) : 0;   // above 0xffff: the last two units are one character
+    const ch = pair > 0xffff ? String.fromCodePoint(pair) : line[end - 1];
+    if (!BLANK_RE.test(ch)) break;
+    end -= ch.length;
+  }
+  return [start, end];
+}
 
 // The glyph extents of a left-aligned text item, line by line, in its unrotated screen frame: { x0, x1, y } with `y`
 // the baseline, where paint.js draws it. Blank lines and blank edges have no extent; `reveal` cuts the text as paint does.
@@ -464,12 +482,32 @@ function glyphLines(it, fontFamily) {
   if (it.reveal != null && it.reveal < 1) text = text.slice(0, Math.round(text.length * Math.max(0, it.reveal)));
   const lh = it.size * it.lineHeight, out = [];
   text.split("\n").forEach((line, i) => {
-    const ink = line.replace(BLANK_EDGE_RE, "");
-    if (!ink) return;
-    const x0 = it.x + textWidth(line.slice(0, line.indexOf(ink)), it.size, fontFamily);
-    out.push({ x0, x1: x0 + textWidth(ink, it.size, fontFamily), y: it.y + lh * (i + 0.75) });
+    const [start, end] = inkRange(line);
+    if (start === end) return;
+    const x0 = it.x + textWidth(line.slice(0, start), it.size, fontFamily);
+    out.push({ x0, x1: x0 + textWidth(line.slice(start, end), it.size, fontFamily), y: it.y + lh * (i + 0.75) });
   });
   return out;
+}
+
+const underlineY = (line, size) => line.y + size * 0.25;
+
+// The underline of a linked text item: a line in the text's color on a wider one that contrasts with it, so one of the
+// two shows on any backdrop (white ink on white, say). Neither is blended (see paintElement), or a blend could hide both.
+function linkUnderline(it, fontFamily) {
+  const cmds = [], c = { x: it.cx, y: it.cy };
+  for (const l of glyphLines(it, fontFamily)) {
+    const y = underlineY(l, it.size), a = rotate({ x: l.x0, y }, c, it.angle), b = rotate({ x: l.x1, y }, c, it.angle);
+    cmds.push(["M", a.x, a.y], ["L", b.x, b.y]);
+  }
+  if (!cmds.length) return null;
+  const rgba = hexToRgba(it.color), width = Math.max(1, it.size / 14);
+  const contrast = !rgba || relativeLuminance(rgba) > LUMINANCE_THRESHOLD ? "#000000" : "#ffffff";
+  const base = { t: "path", cmds, dash: null, opacity: it.opacity };
+  return {
+    halo: { ...base, id: it.id + ":link-halo", stroke: withAlpha(contrast, rgba?.a ?? 1), width: width + Math.max(2, width / 2) },
+    line: { ...base, id: it.id + ":link", stroke: it.color, width },
+  };
 }
 
 // Is (x, y) inside a closed path? Curves are flattened; even-odd rule.
@@ -489,9 +527,47 @@ function inPath(cmds, x, y) {
   return inside;
 }
 
+// Does the item's clipping (an animation's wipe, an effect's shape) let screen point `p` through?
+function inClips(it, p) {
+  const local = f => rotate(p, { x: f.cx ?? 0, y: f.cy ?? 0 }, -(f.angle ?? 0));
+  if (it.clip && !inBox(local(it.clip), it.clip)) return false;
+  if (!it.clipShape) return true;
+  const c = it.clipShape, q = local(c);
+  return inPath(c.cmds ?? clipPathCommands(c.shape, c.x, c.y, c.w, c.h, c.radius), q.x, q.y);
+}
+
+// The painted text item of standalone text `el` and its glyph line under screen point `p`, or null where it draws nothing
+// that can be seen. Works on the painted item, not the element's box: that box is caller-supplied and may be far larger.
+function textInkAt(doc, el, p, view, opts) {
+  const items = [];
+  paintElement(doc, el, project(view), view, { fg: "#000000", bg: "#ffffff" }, items, opts);   // only the ink's alpha matters here
+  const it = items.find(i => i.t === "text");
+  if (!it || !it.color || !(it.size >= TEXT_MIN)) return null;
+  const alpha = Math.max(0, Math.min(1, it.opacity)) * (hexToRgba(it.color)?.a ?? 1);   // clamped as paint.js does
+  if (!(alpha >= LINK_MIN_ALPHA) || !inClips(it, p)) return null;
+  const q = rotate(p, { x: it.cx, y: it.cy }, -it.angle);
+  const line = glyphLines(it, el.fontFamily).find(l => q.x >= l.x0 && q.x <= l.x1 && q.y >= l.y - it.size && q.y <= l.y + it.size * 0.3);
+  return line ? { it, line, q } : null;
+}
+
+/**
+ * Does `el` paint at screen point `p`? Text covers its glyph lines only; anything else where a precise hit lands.
+ * @param {import("./doc.js").Doc} doc
+ * @param {any} el
+ * @param {{ x: number, y: number }} p
+ * @param {{ x: number, y: number, scale: number }} view
+ * @param {{ time?: number }} [opts]
+ */
+export function paintsAt(doc, el, p, view, opts = {}) {
+  if (isLabel(el)) return false;   // its shape answers for it
+  if (el.type === "text") return !!textInkAt(doc, el, p, view, opts);
+  if (elementOpacity(doc, el) <= 0 || (opts.time != null && (animState(el, opts.time)?.opacity ?? 1) <= 0)) return false;
+  return hits(doc, el, { x: p.x / view.scale - view.x, y: p.y / view.scale - view.y }, 0);
+}
+
 /**
  * The strict https URL of linked text `el` if screen point `p` is on its glyphs as they are painted now, else null.
- * Works on the painted item, not the element's box: that box is caller-supplied and may be far larger than the text.
+ * The underline below that point must be painted too: it is what shows the text (blended, say) to be a link.
  * @param {import("./doc.js").Doc} doc
  * @param {any} el
  * @param {{ x: number, y: number }} p
@@ -502,19 +578,10 @@ function inPath(cmds, x, y) {
 export function paintedTextLinkAt(doc, el, p, view, opts = {}) {
   const url = textLinkUrl(el);
   if (!url) return null;
-  const items = [];
-  paintElement(doc, el, project(view), view, { fg: "#000000", bg: "#ffffff" }, items, opts);   // only the ink's alpha matters here
-  const it = items.find(i => i.t === "text");
-  if (!it || !it.color || !(it.size >= TEXT_MIN)) return null;
-  if (!(it.opacity * (hexToRgba(it.color)?.a ?? 1) >= LINK_MIN_ALPHA)) return null;
-  const local = f => rotate(p, { x: f.cx ?? 0, y: f.cy ?? 0 }, -(f.angle ?? 0));
-  if (it.clip && !inBox(local(it.clip), it.clip)) return null;
-  if (it.clipShape) {
-    const c = it.clipShape, q = local(c);
-    if (!inPath(c.cmds ?? clipPathCommands(c.shape, c.x, c.y, c.w, c.h, c.radius), q.x, q.y)) return null;
-  }
-  const q = local(it);
-  return glyphLines(it, el.fontFamily).some(l => q.x >= l.x0 && q.x <= l.x1 && q.y >= l.y - it.size && q.y <= l.y + it.size * 0.3) ? url : null;
+  const hit = textInkAt(doc, el, p, view, opts);
+  if (!hit) return null;
+  const { it, line, q } = hit;
+  return inClips(it, rotate({ x: q.x, y: underlineY(line, it.size) }, { x: it.cx, y: it.cy }, it.angle)) ? url : null;
 }
 
 // Paint one element into `out`. `P` maps scene → screen.
@@ -641,14 +708,10 @@ export function paintElement(doc, el, P, view, theme, out, opts = {}) {
       const [x, y] = QNoRot(el.x, el.y), c = centerOf(el), [cx, cy] = QNoRot(c.x, c.y);
       const color = standaloneTextInk(doc, el, theme);
       const it = { t: "text", id: el.id, font: fontClass(el.fontFamily), angle: angleOf(el) + aRot, cx, cy, x, y, text: el.text, size: el.fontSize * s * aScale, color, align: "left", lineHeight: el.lineHeight ?? 1.25, opacity, reveal: progress };
-      out.push(it);
       // Linked text (`text.link`, strict https only): underline each line, turned with the text, so it reads as clickable.
-      if (color && textLinkUrl(el)) {
-        for (const l of glyphLines(it, el.fontFamily)) {
-          const y = l.y + it.size * 0.25, a = rotate({ x: l.x0, y }, { x: cx, y: cy }, it.angle), b = rotate({ x: l.x1, y }, { x: cx, y: cy }, it.angle);
-          out.push({ t: "path", id: el.id + ":link", cmds: [["M", a.x, a.y], ["L", b.x, b.y]], stroke: color, width: Math.max(1, it.size / 14), dash: null, opacity });
-        }
-      }
+      const underline = color && textLinkUrl(el) ? linkUnderline(it, el.fontFamily) : null;
+      if (underline) out.push(underline.halo, it, underline.line);
+      else out.push(it);
     }
     return;
   }
@@ -771,7 +834,7 @@ export function paintElement(doc, el, P, view, theme, out, opts = {}) {
     if (clipRect || itemBlendMode || itemClipShape) {
       for (let i = startIdx; i < out.length; i++) {
         if (clipRect) out[i].clip = clipRect;
-        if (itemBlendMode) out[i].blendMode = itemBlendMode;
+        if (itemBlendMode && !(el.type === "text" && out[i].t === "path" && out[i].id.startsWith(el.id + ":link"))) out[i].blendMode = itemBlendMode;
         if (itemClipShape) out[i].clipShape = itemClipShape;
       }
     }

@@ -14,7 +14,8 @@ import {
   bbox, unionBox, inBox, boxInBox, center, normalize, hits, hitTest, shapeAt, bindTargetAt, bindingAt as resolveBindingAt, resolvedPoints, drawnPoints, curveThrough, settle, fileScene, portAt, mapIntoBox, segmentsIntersect,
   bounds, corners, rotate, rotateAbout, angleOf, centerOf, toLocal, toWorld as elToWorld, normAngle,
 } from "./geometry.js";
-import { paintScene, paintedTextLinkAt, project, rectCmds, withAlpha, paintSnapIndicator, paintHoverHighlight, outlineBoxCmds } from "./render.js";
+import { spatialIndex } from "./spatial.js";
+import { paintScene, paintedTextLinkAt, paintsAt, project, rectCmds, withAlpha, paintSnapIndicator, paintHoverHighlight, outlineBoxCmds } from "./render.js";
 import {
   getPreset, getEasing, timelineEnd, stepTimeline, effectiveAnimTime,
   MAX_CUES, MAX_CUE_LABEL, MIN_CLIP_DURATION,
@@ -461,7 +462,7 @@ export class Editor {
     }
     // Linked text opens on release (pointerUp): a plain click for viewers, Cmd/Ctrl+click for editors (a plain click
     // selects, double-click edits). The press still starts its usual gesture, so a drag pans or moves as ever.
-    const pressLink = typeof this.onOpenLink === "function" && (m.button ?? "left") === "left" && !m.space && !(m.clickCount >= 2)
+    const pressLink = (m.button ?? "left") === "left" && !m.space && !(m.clickCount >= 2)
       && (this.readOnly || (this.tool === "select" && (m.cmd || m.ctrl))) ? this.textLinkAt(p) : null;
     if (this.readOnly || m.button === "middle" || this.tool === "hand" || m.space) {
       this.g = { kind: "pan", start: p, view: { ...this.view }, pointerId: pid, pointerType: type, maxMove: 0, link: pressLink };
@@ -496,10 +497,9 @@ export class Editor {
     switch (this.tool) {
       case "select":
         this.downSelect(p, w, m);
-        if (pressLink) {
-          if (!this.g) this.g = { kind: "press" };   // locked text starts no gesture of its own
-          if (!HANDLE_GESTURES.has(this.g.kind)) this.g.link = pressLink;
-        }
+        // Locked elements start no gesture of their own; a host that opens links itself (the web app) needs to see the press.
+        if (!this.g && (m.cmd || m.ctrl)) this.g = { kind: "press" };
+        if (pressLink && this.g && !HANDLE_GESTURES.has(this.g.kind)) this.g.link = pressLink;
         break;
       case "text": return this.beginText(null, w);
       case "laser": {
@@ -698,7 +698,7 @@ export class Editor {
     if (g.pointerId != null && m.pointerId != null && g.pointerId !== pid) return;
     this.g = null; this.guides = []; this.clearSnapPreview();
     this.finishSingleGesture(g, p, m);
-    if (g.link && Math.max(g.maxMove ?? 0, Math.hypot(p.x - this.downAt.p.x, p.y - this.downAt.p.y)) < this.dragSlop(type)) {
+    if (g.link && typeof this.onOpenLink === "function" && Math.max(g.maxMove ?? 0, Math.hypot(p.x - this.downAt.p.x, p.y - this.downAt.p.y)) < this.dragSlop(type)) {
       const now = this.textLinkAt(p);   // the board may have changed under the press: open only what is still there
       if (now && now.el.id === g.link.el.id && now.url === g.link.url) this.onOpenLink(now.url, now.el, null);
     }
@@ -1664,11 +1664,16 @@ export class Editor {
   }
 
   // Return `{ el, url }` if screen point `p` is on the painted glyphs of a standalone text element with a strict https `link`.
-  textLinkAt(p) {
-    if (!p) return null;
-    const hit = hitTest(this.doc, this.toWorld(p), this.tol());
-    const url = hit ? paintedTextLinkAt(this.doc, hit, p, this.view, { time: this.paintTime() ?? undefined }) : null;
-    return url ? { el: hit, url } : null;
+  textLinkAt(p, el = p ? this.paintedElementAt(p) : null) {
+    const url = el ? paintedTextLinkAt(this.doc, el, p, this.view, { time: this.paintTime() ?? undefined }) : null;
+    return url ? { el, url } : null;
+  }
+
+  // The topmost element that paints at screen point `p`, or null: blank parts of a text's box and invisible elements don't.
+  paintedElementAt(p) {
+    const w = this.toWorld(p), els = spatialIndex(this.doc).queryPoint(w.x, w.y, this.tol()), opts = { time: this.paintTime() ?? undefined };
+    for (let i = els.length - 1; i >= 0; i--) if (paintsAt(this.doc, els[i], p, this.view, opts)) return els[i];
+    return null;
   }
 
   // Create and select a Jira, Linear, or GitHub rich link card centered at `at`. Returns its id, or null if invalid.
@@ -2473,7 +2478,7 @@ export class Editor {
   displayList(theme) {
     const time = this.paintTime();
     const items = paintScene(this.doc, this.view, theme, { time: time ?? undefined, clip: this.size ? { w: this.size.w, h: this.size.h } : null });
-    if (this.text) { const hide = this.text.id; for (let i = items.length - 1; i >= 0; i--) if ((items[i].id === hide && items[i].t === "text") || items[i].id === hide + ":link") items.splice(i, 1); }
+    if (this.text) { const hide = this.text.id; for (let i = items.length - 1; i >= 0; i--) if ((items[i].id === hide && items[i].t === "text") || items[i].id === hide + ":link" || items[i].id === hide + ":link-halo") items.splice(i, 1); }
     if (this.erasing.size) for (const it of items) if (this.erasing.has(it.id)) it.opacity = (it.opacity ?? 1) * 0.25;
     if (time != null) return items;   // playback: the board only
     const P = project(this.view), acc = theme.accent;

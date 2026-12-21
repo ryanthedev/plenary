@@ -18,7 +18,7 @@
 
 import { Editor, TOOLS } from "../../packages/core/editor.js";
 import { makeElement, isLabel } from "../../packages/core/model.js";
-import { hits, hitTest, shapeAt } from "../../packages/core/geometry.js";
+import { hitTest, shapeAt } from "../../packages/core/geometry.js";
 import { openLink, BLOB_PENDING_MS } from "./sync.js";
 import { uiRole, mayUseTool, streamFor, canEdit, viewKey, clipboardKey, settingsKey, EXTRAS } from "./roles.js";
 
@@ -557,10 +557,8 @@ export function createSession({ join, fetchSnapshot = null, uploadBlob = null, f
   /** The linked text a person sees at screen point `p`: `{ el, url }`, or null. A note on top covers the board's links. */
   s.textLinkAt = p => {
     for (const ed of s.paintedEditors().reverse()) {
-      const link = ed.textLinkAt(p);
-      if (link) return link;
-      const w = ed.toWorld(p), top = hitTest(ed.doc, w, 0);
-      if (top && (top.opacity ?? 100) > 0 && hits(ed.doc, top, w, 0)) return null;
+      const top = ed.paintedElementAt(p);
+      if (top) return ed.textLinkAt(p, top);
     }
     return null;
   };

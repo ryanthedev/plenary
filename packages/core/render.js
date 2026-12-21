@@ -8,7 +8,7 @@
 // Colors arrive as #rrggbb or #rrggbbaa; the theme decides what "default ink" is.
 
 import { DEFAULT_STROKE, isShape, isLinear, isLabel, isMedia, textSize, MIN_PRESSURE, MAX_PRESSURE } from "./model.js";
-import { bbox, bounds, hits, rotate, resolvedPoints, drawnPoints, inBox, toLocal, toWorld, angleOf, centerOf, outlineDistance, labelAnchor, portsOf } from "./geometry.js";
+import { bbox, bounds, center, hits, rotate, resolvedPoints, drawnPoints, inBox, toLocal, toWorld, angleOf, centerOf, outlineDistance, labelAnchor, portsOf } from "./geometry.js";
 import { spatialIndex } from "./spatial.js";
 import { animState } from "./anim.js";
 import { labelLines, textWidth } from "./text.js";
@@ -536,11 +536,17 @@ function inClips(it, p) {
   return inPath(c.cmds ?? clipPathCommands(c.shape, c.x, c.y, c.w, c.h, c.radius), q.x, q.y);
 }
 
-// The painted text item of standalone text `el` and its glyph line under screen point `p`, or null where it draws nothing
-// that can be seen. Works on the painted item, not the element's box: that box is caller-supplied and may be far larger.
-function textInkAt(doc, el, p, view, opts) {
+// Hit tests need only the ink's alpha. With no `bg` to contrast with, paintElement never searches for backdrops.
+const HIT_THEME = { fg: "#000000", bg: null };
+const isMoved = a => !!a && !!(a.dx || a.dy || a.rotate || (a.scale ?? 1) !== 1 || (a.scaleX ?? 1) !== 1 || (a.scaleY ?? 1) !== 1);
+
+// The painted text item of standalone text `el` and its glyph line under screen point `p` (scene point `w`), or null where
+// it draws nothing that can be seen. Works on the painted item, not the element's box: that box is caller-supplied and may
+// be far larger. Text whose box is nowhere near is rejected before anything is laid out.
+function textInkAt(doc, el, p, w, view, a, opts) {
+  if (!isMoved(a) && !inBox(toLocal(el, w), bbox(el), el.fontSize)) return null;   // glyphs spill at most a font size past the box
   const items = [];
-  paintElement(doc, el, project(view), view, { fg: "#000000", bg: "#ffffff" }, items, opts);   // only the ink's alpha matters here
+  paintElement(doc, el, project(view), view, HIT_THEME, items, opts);
   const it = items.find(i => i.t === "text");
   if (!it || !it.color || !(it.size >= TEXT_MIN)) return null;
   const alpha = Math.max(0, Math.min(1, it.opacity)) * (hexToRgba(it.color)?.a ?? 1);   // clamped as paint.js does
@@ -550,38 +556,74 @@ function textInkAt(doc, el, p, view, opts) {
   return line ? { it, line, q } : null;
 }
 
-/**
- * Does `el` paint at screen point `p`? Text covers its glyph lines only; anything else where a precise hit lands.
- * @param {import("./doc.js").Doc} doc
- * @param {any} el
- * @param {{ x: number, y: number }} p
- * @param {{ x: number, y: number, scale: number }} view
- * @param {{ time?: number }} [opts]
- */
-export function paintsAt(doc, el, p, view, opts = {}) {
-  if (isLabel(el)) return false;   // its shape answers for it
-  if (el.type === "text") return !!textInkAt(doc, el, p, view, opts);
-  if (elementOpacity(doc, el) <= 0 || (opts.time != null && (animState(el, opts.time)?.opacity ?? 1) <= 0)) return false;
-  return hits(doc, el, { x: p.x / view.scale - view.x, y: p.y / view.scale - view.y }, 0);
+// The scene point that an element in animation state `a` has moved to `w`: where to test its resting geometry.
+function restPoint(el, w, a) {
+  if (!isMoved(a)) return w;
+  const c = center(bbox(el)), sx = (a.scale ?? 1) * (a.scaleX ?? 1), sy = (a.scale ?? 1) * (a.scaleY ?? 1);
+  if (!sx || !sy) return null;
+  const q = rotate({ x: w.x - a.dx, y: w.y - a.dy }, c, -(a.rotate ?? 0));
+  return { x: c.x + (q.x - c.x) / sx, y: c.y + (q.y - c.y) / sy };
+}
+
+// Does non-text `el` paint over scene point `w`? Its precise hit, and the parts that `hits` leaves out because they
+// aren't for grabbing: a card's or embed's own background, a metadata badge, arrowheads, the patch behind a line's label.
+function coversAt(doc, el, w) {
+  if (hits(doc, el, w, 0)) return true;
+  if (isShape(el)) {
+    return outlineDistance(el, w) <= 0 && !!(metaOf(el) || (el.type === "rectangle" && (parseLinkCardFromElement(el) || parseEmbedFromElement(el))));
+  }
+  if (!isLinear(el) || !(el.startArrowhead || el.endArrowhead)) return false;
+  const pts = drawnPoints(doc, el), r = 12 + 3 * el.strokeWidth;
+  const near = pt => !!pt && Math.hypot(w.x - pt[0], w.y - pt[1]) <= r;
+  return (!!el.endArrowhead && near(pts[pts.length - 1])) || (!!el.startArrowhead && near(pts[0]));
+}
+
+// A shape answers for its own label; a line's label has a patch of background around it (see paintElement).
+function lineLabelCoversAt(doc, el, w, scale) {
+  const line = doc.get(el.containerId);
+  if (!line || !isLinear(line)) return false;
+  const m = labelAnchor(doc, line) ?? [0, 0], s = textSize(el.text, el.fontSize, el.lineHeight ?? 1.25, el.fontFamily);
+  return Math.abs(w.x - m[0]) <= s.w / 2 + 5 / scale && Math.abs(w.y - m[1]) <= s.h / 2 + 2 / scale;
 }
 
 /**
- * The strict https URL of linked text `el` if screen point `p` is on its glyphs as they are painted now, else null.
- * The underline below that point must be painted too: it is what shows the text (blended, say) to be a link.
+ * What paints topmost at screen point `p`: `{ el, ink }` (`ink` for standalone text), or null for the bare board.
+ * Text covers its glyph lines only. Nothing is painted to find out but text whose box is at `p`.
  * @param {import("./doc.js").Doc} doc
- * @param {any} el
  * @param {{ x: number, y: number }} p
  * @param {{ x: number, y: number, scale: number }} view
  * @param {{ time?: number }} [opts]
- * @returns {string | null}
+ * @returns {{ el: any, ink: any } | null}
  */
-export function paintedTextLinkAt(doc, el, p, view, opts = {}) {
-  const url = textLinkUrl(el);
+export function topPaintAt(doc, p, view, opts = {}) {
+  const w = { x: p.x / view.scale - view.x, y: p.y / view.scale - view.y };
+  // The index knows where elements rest; while the timeline plays they may be anywhere.
+  const els = opts.time == null ? spatialIndex(doc).queryPoint(w.x, w.y) : doc.visible();
+  for (let i = els.length - 1; i >= 0; i--) {
+    const el = els[i], a = opts.time == null ? null : animState(el, opts.time);
+    if (elementOpacity(doc, el) <= 0 || (a && a.opacity <= 0)) continue;
+    if (el.type === "text" && !isLabel(el)) {
+      const ink = textInkAt(doc, el, p, w, view, a, opts);
+      if (ink) return { el, ink };
+      continue;
+    }
+    const r = restPoint(el, w, a);
+    if (r && (isLabel(el) ? lineLabelCoversAt(doc, el, r, view.scale) : coversAt(doc, el, r))) return { el, ink: null };
+  }
+  return null;
+}
+
+/**
+ * The strict https URL of the linked text that `top` (from topPaintAt) is, and the screen point of its underline below
+ * the pointer: that point must show too, as it is what tells the text (blended, say) to be a link. Else null.
+ * @param {{ el: any, ink: any } | null} top
+ * @returns {{ el: any, url: string, underline: { x: number, y: number } } | null}
+ */
+export function textLinkOf(top) {
+  const url = top?.ink ? textLinkUrl(top.el) : null;
   if (!url) return null;
-  const hit = textInkAt(doc, el, p, view, opts);
-  if (!hit) return null;
-  const { it, line, q } = hit;
-  return inClips(it, rotate({ x: q.x, y: underlineY(line, it.size) }, { x: it.cx, y: it.cy }, it.angle)) ? url : null;
+  const { it, line, q } = top.ink;
+  return { el: top.el, url, underline: rotate({ x: q.x, y: underlineY(line, it.size) }, { x: it.cx, y: it.cy }, it.angle) };
 }
 
 // Paint one element into `out`. `P` maps scene → screen.

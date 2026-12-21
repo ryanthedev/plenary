@@ -554,11 +554,14 @@ export function createSession({ join, fetchSnapshot = null, uploadBlob = null, f
   };
   /** The Editors being painted, bottom first: notes are hidden while the timeline plays. */
   s.paintedEditors = () => (eds.board.time() == null ? [eds.board, eds.notes] : [eds.board]);
-  /** The linked text a person sees at screen point `p`: `{ el, url }`, or null. A note on top covers the board's links. */
+  /** The linked text a person sees at screen point `p`: `{ el, url }`, or null. A note on top covers the board's links and their underlines. */
   s.textLinkAt = p => {
-    for (const ed of s.paintedEditors().reverse()) {
-      const top = ed.paintedElementAt(p);
-      if (top) return ed.textLinkAt(p, top);
+    const down = s.paintedEditors().reverse();
+    for (const [i, ed] of down.entries()) {
+      const top = ed.paintAt(p);
+      if (!top) continue;
+      const link = ed.textLinkAt(p, top);
+      return link && !down.slice(0, i).some(above => above.paintAt(link.underline)) ? link : null;
     }
     return null;
   };

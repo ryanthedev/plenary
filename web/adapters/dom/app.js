@@ -676,6 +676,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
       if (!hit) return;
       const { hitEl, hitStream, ed } = hit;
       linkPress = null;
+      pointLinkHint(null);
       S.pointerCancel(point, { pointerId, pointerType: "touch", button: "left" });
       const canSelectHit = hitStream === "board"
         ? S.role === "presenter"
@@ -694,6 +695,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   canvas.addEventListener("contextmenu", e => {
     e.preventDefault();
     linkPress = null;
+    pointLinkHint(null);
     dismissOverlays();
     const p = at(e);
     const w = worldAt(p);
@@ -836,7 +838,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
       selectedIds,
       dragging: !!S.gesture,
     });
-    canvas.style.cursor = S.may() || S.tool === "hand" ? S.ed.cursor() ?? "default" : "grab";
+    syncLinkHint();
     syncText();
   }
 
@@ -927,6 +929,35 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   /** @type {{ pointerId: number, x: number, y: number, slop: number, id: string, url: string } | null} */
   let linkPress = null;
   const isLinkTap = (e, p) => !!linkPress && (e.pointerId ?? 0) === linkPress.pointerId && Math.hypot(p.x - linkPress.x, p.y - linkPress.y) < linkPress.slop;
+  // When a click can open linked text (with Cmd/Ctrl held, for those who may edit).
+  const canOpenLinks = () => !space && (S.tool === "select" || S.tool === "hand" || !S.may());
+  // The destination of the linked text under the pointer, shown above everything on the page: whatever the board paints
+  // (white ink on white, something over the rest of the underline), a link never opens without having said so.
+  const linkHint = h("div.link-hint", { role: "tooltip", hidden: true });
+  document.body.append(linkHint);
+  /** @type {{ x: number, y: number, clientX: number, clientY: number } | null} */
+  let linkPointer = null;
+  let linkHintDirty = false;
+  function pointLinkHint(e) {
+    linkPointer = e ? { ...at(e), clientX: e.clientX, clientY: e.clientY } : null;
+    linkHintDirty = true;   // looked up once a frame, however many moves arrive
+  }
+  function syncLinkHint() {
+    linkHintDirty = false;
+    const link = linkPointer && canOpenLinks() && (!S.gesture || linkPress) ? S.textLinkAt(linkPointer) : null;
+    linkHint.hidden = !link;
+    canvas.style.cursor = link && !S.may() ? "pointer" : S.may() || S.tool === "hand" ? S.ed.cursor() ?? "default" : "grab";
+    if (!link || !linkPointer) return;
+    // The host always in full, it says who gets the click; only the rest is cut.
+    const url = new URL(link.url), rest = url.pathname === "/" && !url.search && !url.hash ? "" : url.pathname + url.search + url.hash;
+    const text = `${S.may() ? "Cmd/Ctrl+click to open" : "Open"} ${url.host}${rest.length > 60 ? `${rest.slice(0, 59)}…` : rest} ↗`;
+    if (linkHint.textContent !== text) linkHint.textContent = text;
+    const { w, h: hh } = S.eds.board.size, { x, y, clientX, clientY } = linkPointer;
+    const flipX = x > w / 2, flipY = y > hh / 2;
+    linkHint.style.left = `${clientX + (flipX ? -12 : 12)}px`;
+    linkHint.style.top = `${clientY + (flipY ? -12 : 20)}px`;
+    linkHint.style.transform = `translate(${flipX ? "-100%" : "0"}, ${flipY ? "-100%" : "0"})`;
+  }
   function armLinkPress(e, p, hit) {
     const ed = S.gesture ? S.eds[S.gesture] : null, pointerId = e.pointerId ?? 0;
     // No gesture: a press the session refused (someone else's note). Otherwise it must be the only pointer, off the handles, not a palm.
@@ -970,7 +1001,8 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     if (S.tool === "image") { openPicker(); return; }
     const p = at(e);
     let textLink = null;
-    if (e.button === 0 && !space && (S.tool === "select" || S.tool === "hand" || !S.may())) {
+    pointLinkHint(e);
+    if (e.button === 0 && canOpenLinks()) {
       const badgeOnly = !(e.metaKey || e.ctrlKey) && clicks < 2;
       const linkHit = findLinkCardHit(p, { badgeOnly });
       if (linkHit) {
@@ -992,8 +1024,10 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     longPress.onPointerDown(e, p);
     if (collab && S.tool === "laser" && e.button === 0 && S.ed.pointers.size <= 1) collab.laser(worldAt(p));
   });
+  canvas.addEventListener("pointerleave", () => pointLinkHint(null));
   canvas.addEventListener("pointermove", e => {
     if (linkPress && (e.pointerId ?? 0) === linkPress.pointerId && !isLinkTap(e, at(e))) linkPress = null;
+    pointLinkHint(e.pointerType === "touch" && !linkPress ? null : e);
     const highRate = S.gesture && (S.tool === "freedraw" || S.tool === "highlighter" || S.tool === "laser");
     const coalesced = highRate && typeof e.getCoalescedEvents === "function" ? e.getCoalescedEvents() : null;
     if (coalesced && coalesced.length > 0) {
@@ -1019,6 +1053,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     longPress.onPointerUp(e);
     const p = at(e), tapped = isLinkTap(e, p) ? linkPress : null;
     linkPress = null;
+    pointLinkHint(e.pointerType === "touch" ? null : e);   // a lifted finger points at nothing
     S.pointerUp(p, pmods(e)); chromeDirty = true;
     const link = tapped && S.textLinkAt(p);   // the board may have changed under the press: open only what is still there
     if (link && link.el.id === tapped.id && link.url === tapped.url) openSafeTextLink(link.url);
@@ -1027,6 +1062,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   canvas.addEventListener("pointercancel", e => {
     longPress.onPointerCancel(e);
     linkPress = null;
+    pointLinkHint(null);
     S.pointerCancel(at(e), pmods(e)); chromeDirty = true;
     collabTick();
   });
@@ -3107,6 +3143,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     }
     const live = S.eds.board.needsTick() || S.eds.notes.needsTick();
     if (dirty || live || seen !== S.version()) { dirty = false; draw(); seen = S.version(); }
+    else if (linkHintDirty) syncLinkHint();
     collabTick();
     fitOnce();
     const f = S.takeFlash(); if (f) toast(f);

@@ -14,8 +14,7 @@ import {
   bbox, unionBox, inBox, boxInBox, center, normalize, hits, hitTest, shapeAt, bindTargetAt, bindingAt as resolveBindingAt, resolvedPoints, drawnPoints, curveThrough, settle, fileScene, portAt, mapIntoBox, segmentsIntersect,
   bounds, corners, rotate, rotateAbout, angleOf, centerOf, toLocal, toWorld as elToWorld, normAngle,
 } from "./geometry.js";
-import { spatialIndex } from "./spatial.js";
-import { paintScene, paintedTextLinkAt, paintsAt, project, rectCmds, withAlpha, paintSnapIndicator, paintHoverHighlight, outlineBoxCmds } from "./render.js";
+import { paintScene, topPaintAt, textLinkOf, project, rectCmds, withAlpha, paintSnapIndicator, paintHoverHighlight, outlineBoxCmds } from "./render.js";
 import {
   getPreset, getEasing, timelineEnd, stepTimeline, effectiveAnimTime,
   MAX_CUES, MAX_CUE_LABEL, MIN_CLIP_DURATION,
@@ -1663,17 +1662,18 @@ export class Editor {
     return { el: hit, card };
   }
 
-  // Return `{ el, url }` if screen point `p` is on the painted glyphs of a standalone text element with a strict https `link`.
-  textLinkAt(p, el = p ? this.paintedElementAt(p) : null) {
-    const url = el ? paintedTextLinkAt(this.doc, el, p, this.view, { time: this.paintTime() ?? undefined }) : null;
-    return url ? { el, url } : null;
+  // What paints topmost at screen point `p` of the viewport, `{ el, ink }`, or null: blank parts of a text's box and
+  // invisible elements don't paint.
+  paintAt(p) {
+    if (!(p.x >= 0 && p.y >= 0 && p.x <= this.size.w && p.y <= this.size.h)) return null;
+    return topPaintAt(this.doc, p, this.view, { time: this.paintTime() ?? undefined });
   }
 
-  // The topmost element that paints at screen point `p`, or null: blank parts of a text's box and invisible elements don't.
-  paintedElementAt(p) {
-    const w = this.toWorld(p), els = spatialIndex(this.doc).queryPoint(w.x, w.y, this.tol()), opts = { time: this.paintTime() ?? undefined };
-    for (let i = els.length - 1; i >= 0; i--) if (paintsAt(this.doc, els[i], p, this.view, opts)) return els[i];
-    return null;
+  // `{ el, url, underline }` if `p` is on the painted glyphs of a standalone text element with a strict https `link`, and
+  // its underline there is in the viewport with nothing over it. `top` is `paintAt(p)` when the caller has it already.
+  textLinkAt(p, top = p ? this.paintAt(p) : null) {
+    const link = textLinkOf(top);
+    return link && this.paintAt(link.underline)?.el === link.el ? link : null;
   }
 
   // Create and select a Jira, Linear, or GitHub rich link card centered at `at`. Returns its id, or null if invalid.

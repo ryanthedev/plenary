@@ -14,6 +14,7 @@ import { opProblem } from "../../packages/protocol/envelope.js";
 import { Doc } from "../../packages/core/doc.js";
 import { Editor } from "../../packages/core/editor.js";
 import { paintScene } from "../../packages/core/render.js";
+import { SpatialIndex, spatialIndex } from "../../packages/core/spatial.js";
 import { LIGHT } from "../../packages/core/export.js";
 import { makeElement } from "../../packages/core/model.js";
 
@@ -386,5 +387,80 @@ describe("Editor — clickable linked text", () => {
     const ed3 = new Editor();
     ed3.paste("see https://example.com/docs");
     expect(ed3.doc.live()[0].link ?? null).toBeNull();
+  });
+
+  /** An 800×600 view at 1:1 of `els`, and the link at a screen point. */
+  const linkAt = (els, p) => {
+    const ed = new Editor({ scene: { elements: els.map((el, i) => ({ ...el, customData: { layer: "base", z: i, ...el.customData } })) } });
+    ed.view = { x: 0, y: 0, scale: 1 };
+    ed.setSize(800, 600);
+    return ed.textLinkAt(p)?.url ?? null;
+  };
+  const docs = (f = {}) => makeElement("text", { id: "t", x: 100, y: 100, width: 60, height: 25, text: "Docs", fontSize: 20, link: "https://example.com", ...f });
+
+  test("glyphs whose underline is outside the viewport are not a link", () => {
+    const big = { x: 0, y: 0, width: 2000, height: 1250, fontSize: 1000, strokeColor: "#ffffff", customData: { effects: { blendMode: "multiply" } } };
+    expect(linkAt([docs(big)], { x: 400, y: 300 })).toBeNull();
+    expect(linkAt([docs({ ...big, y: -700 })], { x: 400, y: 300 })).not.toBeNull();   // the underline is at y = 300
+  });
+
+  test("glyphs whose underline is painted over are not a link", () => {
+    const at = { x: 110, y: 105 }, box = { id: "c", x: 90, y: 117, width: 100, height: 20 };   // the underline is at y = 123.75
+    const card = { ...buildLinkCard("https://github.com/a/b/pull/1", { x: 90, y: 117 }), backgroundColor: "transparent" };
+    const arrow = { id: "a", x: 0, y: 124, points: [[0, 0], [220, 0]], endArrowhead: null };
+    const label = makeElement("text", { id: "l", containerId: "a", text: "label over", fontSize: 20 });
+    for (const over of [
+      [makeElement("rectangle", { ...box, backgroundColor: "#ffffff" })],
+      [makeElement("image", { ...box, fileId: "f" })],
+      [makeElement("text", { ...box, x: 100, y: 112, text: "Words", fontSize: 20 })],
+      [card],   // painted opaque whatever its background says
+      [makeElement("arrow", arrow)],
+      [makeElement("arrow", { ...arrow, y: 124, points: [[0, 0], [220, 0]] }), label],
+      [makeElement("arrow", { ...arrow, y: 60, points: [[110, 0], [110, 52]], endArrowhead: "triangle" })],
+    ]) expect({ over: over[0].type, url: linkAt([docs(), ...over], at) }).toEqual({ over: over[0].type, url: null });
+    expect(linkAt([docs(), makeElement("rectangle", { ...box, backgroundColor: "transparent", x: 50, y: 50, width: 300, height: 300 })], at)).not.toBeNull();
+    expect(linkAt([docs(), makeElement("rectangle", { ...box, x: 200, backgroundColor: "#ffffff" })], at)).not.toBeNull();
+    expect(linkAt([makeElement("rectangle", { ...box, backgroundColor: "#ffffff" }), docs()], at)).not.toBeNull();   // below it
+    // The patch behind a line's label is wider than the line is thick.
+    expect(linkAt([docs(), makeElement("arrow", { ...arrow, y: 135, points: [[0, 0], [220, 0]] }), label], at)).toBeNull();
+    expect(linkAt([docs(), makeElement("arrow", { ...arrow, y: 135, points: [[0, 0], [220, 0]] })], at)).not.toBeNull();
+  });
+
+  test("something the timeline has moved over a link covers it, and uncovers where it rests", () => {
+    const slab = keys => makeElement("rectangle", { id: "c", x: 90, y: 400, width: 100, height: 60, backgroundColor: "#ffffff", customData: { anim: { keys } } });
+    const at = (dy, p) => {
+      const els = [docs(), slab([{ t: 0, dy }, { t: 1000, dy }])].map((el, i) => ({ ...el, customData: { layer: "base", z: i, ...el.customData } }));
+      const ed = new Editor({ scene: { elements: els } });
+      ed.view = { x: 0, y: 0, scale: 1 }; ed.scrub = 500;
+      return ed.paintAt(p)?.el.id ?? null;
+    };
+    expect(at(0, { x: 110, y: 112 })).toBe("t");
+    expect(at(-300, { x: 110, y: 112 })).toBe("c");
+    expect(at(-300, { x: 110, y: 420 })).toBeNull();
+  });
+
+  test("queries at huge coordinates end, and find what is there", () => {
+    const far = makeElement("text", { id: "far", x: 1e21, y: 0, width: 60, height: 25, text: "far", fontSize: 20 });
+    const doc = new Doc({ elements: [docs(), far] }), idx = spatialIndex(doc);
+    for (const v of [1e21, -1e21, 2 ** 53 * 256, Number.MAX_VALUE]) {
+      expect(idx.queryPoint(v, 0, 5).map(e => e.id)).toEqual(["far"]);
+      expect(idx.queryPoint(0, v, 5).map(e => e.id)).toEqual(["far"]);
+    }
+    expect(idx.queryRect(-1e21, -1e21, 1e21, 1e21).map(e => e.id).sort()).toEqual(["far", "t"]);
+    expect(idx.queryPoint(NaN, NaN).map(e => e.id)).toEqual(["far"]);
+    expect(idx.queryPoint(110, 110).map(e => e.id).sort()).toEqual(["far", "t"]);
+    expect(linkAt([far, docs()], { x: 400, y: 300 })).toBeNull();
+    expect(linkAt([docs(), far], { x: 110, y: 112 })).not.toBeNull();
+    paintScene(doc, { x: 0, y: 0, scale: 1 }, LIGHT);   // its ink looks for a backdrop out there
+  });
+
+  test("a hit test makes one index query per point, however much text shares the cell", () => {
+    const crowd = Array.from({ length: 2000 }, (_, i) => makeElement("text", { id: `c${i}`, x: 160, y: 130 + (i % 20), width: 60, height: 25, text: "crowd", fontSize: 20 }));
+    const stack = Array.from({ length: 2000 }, (_, i) => makeElement("text", { id: `s${i}`, x: 100, y: 100, width: 60, height: 25, text: " ", fontSize: 20 }));   // over the link, painting nothing
+    const real = SpatialIndex.prototype.queryRect;
+    let queries = 0;
+    SpatialIndex.prototype.queryRect = function (...a) { queries++; return real.apply(this, a); };
+    try { expect(linkAt([docs(), ...crowd, ...stack], { x: 110, y: 112 })).not.toBeNull(); } finally { SpatialIndex.prototype.queryRect = real; }
+    expect(queries).toBe(2);   // the pointer and the underline
   });
 });

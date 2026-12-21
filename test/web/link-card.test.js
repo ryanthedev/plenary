@@ -388,3 +388,45 @@ test("only what a note paints covers the board's link: not a blank, faint or ove
   tap();
   expect(opened).toEqual([]);
 });
+
+test("a note over the underline of the board's linked text covers its link", () => {
+  for (const [y, opens] of [[218, 0], [260, 1]]) {   // the underline is at y = 223.75
+    const { edit, tap, opened } = linkedTextApp();
+    edit("notes", tx => tx.add(makeElement("rectangle", { id: "n", x: 150, y, width: 200, height: 20, backgroundColor: "#ffffff" })));
+    tap();
+    expect(opened.length).toBe(opens);
+  }
+});
+
+test("hovering linked text names its destination above the page, whatever the board paints", () => {
+  const hintOf = a => a.doc.body.all().find(e => e.classList.contains("link-hint"));
+  const white = { strokeColor: "#ffffff", link: `https://example.com/${"a".repeat(200)}`, customData: { effects: { blendMode: "multiply" } } };
+  const a = linkedTextApp({ fields: white }), hint = hintOf(a);
+  expect(hint.parentNode).toBe(a.doc.body);
+  expect(hint.hidden).toBe(true);
+  a.ev("pointermove"); a.step();
+  expect(hint.hidden).toBe(false);
+  expect(hint.textContent).toMatch(/^Open example\.com\/a+… ↗$/);
+  expect(a.board.style.cursor).toBe("pointer");
+  a.ev("pointermove", 300); a.step();
+  expect(hint.hidden).toBe(true);
+  expect(a.board.style.cursor).toBe("grab");
+  a.ev("pointermove"); a.step(); a.ev("pointerleave"); a.step();
+  expect(hint.hidden).toBe(true);
+  // It follows the board, not just the pointer.
+  a.ev("pointermove"); a.step();
+  a.edit("board", tx => { tx.get("lt").link = null; });
+  expect(hint.hidden).toBe(true);
+
+  // An editor is told how; a finger sees it from press to release, but not while panning.
+  const b = linkedTextApp({ token: "t-ada" });
+  b.app.S.setTool("select"); b.ev("pointermove"); b.step();
+  expect(hintOf(b).textContent).toBe("Cmd/Ctrl+click to open example.com/docs ↗");
+  const c = linkedTextApp(), touch = { pointerType: "touch" };
+  c.ev("pointerdown", 0, touch); c.step();
+  expect(hintOf(c).hidden).toBe(false);
+  c.ev("pointermove", 60, touch); c.step();
+  expect(hintOf(c).hidden).toBe(true);
+  c.ev("pointerup", 60, touch); c.step();
+  expect(hintOf(c).hidden).toBe(true);
+});

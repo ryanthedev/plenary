@@ -472,3 +472,22 @@ test("same-frame touch cannot open text with its contrasting halo covered", () =
     expect(a.opened).toEqual([]);
   }
 });
+
+test("same-frame touch requires a continuous visible underline despite subpixel mask gaps", () => {
+  for (const [stream, scale, gap, strokeColor] of [["board", 1, 0.2, "#ffffff"], ["notes", 1.5, 0.0003, "transparent"]]) {
+    const a = linkedTextApp({ fields: { x: 100, y: 100, width: 600, height: 200, fontSize: 160, strokeColor: "#ffffff" } });
+    a.app.S.zoomAt(scale, a.pt);
+    expect(a.app.S.textLinkAt(a.pt)).toBeTruthy();
+    a.edit(stream, tx => {
+      let y = 275;
+      for (const edge of [290 - 100 / 14, 290, 290 + 100 / 14, 305]) {
+        tx.add(makeElement("rectangle", { id: "slab" + y, x: 50, y, width: 700, height: edge - gap / 2 - y,
+          backgroundColor: "#ffffff", strokeWidth: 0, strokeColor, roughness: 0, customData: { z: y } }));
+        y = edge + gap / 2;
+      }
+    });
+    for (const type of ["pointerdown", "pointerup"]) a.ev(type, 0, { pointerType: "touch" });
+    expect(a.opened).toEqual([]);
+    expect(a.app.S.textLinkAt(a.pt)).toBeNull();
+  }
+});

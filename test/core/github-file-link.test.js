@@ -404,6 +404,17 @@ describe("Editor — clickable linked text", () => {
     expect(linkAt([docs({ ...big, y: -700 })], { x: 400, y: 300 })).not.toBeNull();   // the underline is at y = 300
   });
 
+  test("the full halo must clear the viewport, clip and minimum painted stroke", () => {
+    const at = { x: 210, y: 212 };
+    const big = { width: 600, height: 200, fontSize: 160 }; // halo extends from 281.43 to 298.57
+    expect(linkAt([docs({ ...big, y: 402 })], { ...at, y: 514 })).toBeNull();
+    expect(linkAt([docs({ ...big, height: 192, lineHeight: 1.2, customData: { effects: { clipShape: "rect" } } })], at)).toBeNull();
+    const edge = y => makeElement("rectangle", { id: "edge", x: 50, y, width: 700, height: 10,
+      backgroundColor: "transparent", strokeWidth: 0, roughness: 0 });
+    expect(linkAt([docs(big), edge(298.7)], at)).toBeNull();
+    expect(linkAt([docs(big), edge(299)], at)).not.toBeNull();
+  });
+
   test("glyphs whose underline is painted over are not a link", () => {
     const at = { x: 110, y: 105 }, box = { id: "c", x: 90, y: 117, width: 100, height: 20 };   // the underline is at y = 123.75
     const card = { ...buildLinkCard("https://github.com/a/b/pull/1", { x: 90, y: 117 }), backgroundColor: "transparent" };
@@ -443,6 +454,13 @@ describe("Editor — clickable linked text", () => {
     const shape = makeElement("rectangle", { id: "shape", x: 50, y: 50, width: 450, height: 400, backgroundColor: "transparent", customData: { meta: { service: "router" } } });
     expect(linkAt([docs(), shape], { x: 110, y: 105 })).not.toBeNull();
     expect(linkAt([docs({ x: 60, y: 425 }), shape], { x: 70, y: 435 })).toBeNull();
+  });
+
+  test("empty grid queries preserve paint order after incremental patches", () => {
+    const doc = new Doc({ elements: [docs(), docs({ id: "u", x: 1e21 }), docs({ id: "v", x: 1e21 })] });
+    const idx = spatialIndex(doc);
+    idx.patch(doc, 0, { ...idx.elements[0], x: 1e21 });
+    for (const x of [NaN, 1e21]) expect(idx.queryPoint(x, 0)).toEqual(idx.elements);
   });
 
   test("queries at huge coordinates end, and find what is there", () => {

@@ -1664,16 +1664,16 @@ export class Editor {
 
   // What paints topmost at screen point `p` of the viewport, `{ el, ink }`, or null: blank parts of a text's box and
   // invisible elements don't paint.
-  paintAt(p, halo = []) {
-    if (![p, ...halo].every(q => q.x >= 0 && q.y >= 0 && q.x <= this.size.w && q.y <= this.size.h)) return null;
-    return topPaintAt(this.doc, p, this.view, { halo, time: this.paintTime() ?? undefined });
+  paintAt(p, radius = 0) {
+    if (!(p.x >= radius && p.y >= radius && p.x + radius <= this.size.w && p.y + radius <= this.size.h)) return null;
+    return topPaintAt(this.doc, p, this.view, { radius, time: this.paintTime() ?? undefined });
   }
 
   // `{ el, url, underline }` if `p` is on the painted glyphs of a standalone text element with a strict https `link`, and
   // its underline there is in the viewport with nothing over it. `top` is `paintAt(p)` when the caller has it already.
   textLinkAt(p, top = p ? this.paintAt(p) : null) {
     const link = textLinkOf(top);
-    return link && this.paintAt(link.underline, link.halo)?.el === link.el ? link : null;
+    return link && this.paintAt(link.underline, link.radius)?.el === link.el ? link : null;
   }
 
   // Create and select a Jira, Linear, or GitHub rich link card centered at `at`. Returns its id, or null if invalid.

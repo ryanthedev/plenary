@@ -8,7 +8,7 @@
 // Colors arrive as #rrggbb or #rrggbbaa; the theme decides what "default ink" is.
 
 import { DEFAULT_STROKE, isShape, isLinear, isLabel, isMedia, textSize, MIN_PRESSURE, MAX_PRESSURE } from "./model.js";
-import { bbox, bounds, center, hits, rotate, resolvedPoints, drawnPoints, inBox, toLocal, toWorld, angleOf, centerOf, outlineDistance, labelAnchor, portsOf } from "./geometry.js";
+import { bbox, bounds, center, hits, distToSeg, rotate, resolvedPoints, drawnPoints, inBox, toLocal, toWorld, angleOf, centerOf, outlineDistance, labelAnchor, portsOf } from "./geometry.js";
 import { spatialIndex } from "./spatial.js";
 import { animState } from "./anim.js";
 import { labelLines, textWidth } from "./text.js";
@@ -516,7 +516,7 @@ function linkUnderline(it, fontFamily) {
 }
 
 // Is (x, y) inside a closed path? Curves are flattened; even-odd rule.
-function inPath(cmds, x, y) {
+function inPath(cmds, x, y, radius) {
   const pts = [];
   for (const c of cmds) {
     if (c[0] === "Q") {
@@ -527,18 +527,19 @@ function inPath(cmds, x, y) {
   let inside = false;
   for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
     const [ax, ay] = pts[i], [bx, by] = pts[j];
+    if (radius && distToSeg(x, y, ax, ay, bx, by) <= radius) return false;
     if ((ay > y) !== (by > y) && x < ((bx - ax) * (y - ay)) / (by - ay) + ax) inside = !inside;
   }
   return inside;
 }
 
 // Does the item's clipping (an animation's wipe, an effect's shape) let screen point `p` through?
-function inClips(it, p) {
+function inClips(it, p, radius = 0) {
   const local = f => rotate(p, { x: f.cx ?? 0, y: f.cy ?? 0 }, -(f.angle ?? 0));
-  if (it.clip && !inBox(local(it.clip), it.clip)) return false;
+  if (it.clip && !inBox(local(it.clip), it.clip, -radius)) return false;
   if (!it.clipShape) return true;
   const c = it.clipShape, q = local(c);
-  return inPath(c.cmds ?? clipPathCommands(c.shape, c.x, c.y, c.w, c.h, c.radius), q.x, q.y);
+  return inPath(c.cmds ?? clipPathCommands(c.shape, c.x, c.y, c.w, c.h, c.radius), q.x, q.y, radius);
 }
 
 // Hit tests need only the ink's alpha. With no `bg` to contrast with, paintElement never searches for backdrops.
@@ -549,15 +550,16 @@ const isMoved = a => !!a && !!(a.dx || a.dy || a.rotate || (a.scale ?? 1) !== 1 
 // it draws nothing that can be seen. Works on the painted item, not the element's box: that box is caller-supplied and may
 // be far larger. Text whose box is nowhere near is rejected before anything is laid out.
 function textInkAt(doc, el, p, w, view, a, opts) {
-  if (!isMoved(a) && !inBox(toLocal(el, w), bbox(el), el.fontSize)) return null;   // glyphs spill at most a font size past the box
+  const radius = opts.radius ?? 0;
+  if (!isMoved(a) && !inBox(toLocal(el, w), bbox(el), el.fontSize + radius / view.scale)) return null;   // glyphs spill at most a font size past the box
   const items = [];
   paintElement(doc, el, project(view), view, HIT_THEME, items, opts);
   const it = items.find(i => i.t === "text");
   if (!it || !it.color || !(it.size >= TEXT_MIN)) return null;
   const alpha = Math.max(0, Math.min(1, it.opacity)) * (hexToRgba(it.color)?.a ?? 1);   // clamped as paint.js does
-  if (!(alpha >= LINK_MIN_ALPHA) || !inClips(it, p)) return null;
+  if (!(alpha >= LINK_MIN_ALPHA) || (!radius && !inClips(it, p))) return null;
   const q = rotate(p, { x: it.cx, y: it.cy }, -it.angle);
-  const line = glyphLines(it, el.fontFamily).find(l => q.x >= l.x0 && q.x <= l.x1 && q.y >= l.y - it.size && q.y <= l.y + it.size * 0.3);
+  const line = glyphLines(it, el.fontFamily).find(l => q.x >= l.x0 - radius && q.x <= l.x1 + radius && q.y >= l.y - it.size - radius && q.y <= l.y + it.size * 0.3 + radius);
   return line ? { it, line, q } : null;
 }
 
@@ -572,26 +574,26 @@ function restPoint(el, w, a) {
 
 // Does non-text `el` paint over scene point `w`? Its precise hit, and the parts that `hits` leaves out because they
 // aren't for grabbing: a card's or embed's own background, a metadata badge, arrowheads, the patch behind a line's label.
-function coversAt(doc, el, w) {
-  if (hits(doc, el, w, 0)) return true;
+function coversAt(doc, el, w, pad) {
+  if (hits(doc, el, w, pad)) return true;
   if (isShape(el)) {
-    if (outlineDistance(el, w) > 0) return false;
+    if (outlineDistance(el, w) > pad) return false;
     if (el.type === "rectangle" && (parseLinkCardFromElement(el) || parseEmbedFromElement(el))) return true;
     const meta = metaOf(el), badge = meta && metaBadgeLayout(el, meta);
-    return !!badge && inBox(toLocal(el, w), badge);
+    return !!badge && inBox(toLocal(el, w), badge, pad);
   }
   if (!isLinear(el) || !(el.startArrowhead || el.endArrowhead)) return false;
-  const pts = drawnPoints(doc, el), r = 12 + 3 * el.strokeWidth;
+  const pts = drawnPoints(doc, el), r = pad + 12 + 3 * el.strokeWidth;
   const near = pt => !!pt && Math.hypot(w.x - pt[0], w.y - pt[1]) <= r;
   return (!!el.endArrowhead && near(pts[pts.length - 1])) || (!!el.startArrowhead && near(pts[0]));
 }
 
 // A shape answers for its own label; a line's label has a patch of background around it (see paintElement).
-function lineLabelCoversAt(doc, el, w, scale) {
+function lineLabelCoversAt(doc, el, w, scale, pad) {
   const line = doc.get(el.containerId);
   if (!line || !isLinear(line)) return false;
   const m = labelAnchor(doc, line) ?? [0, 0], s = textSize(el.text, el.fontSize, el.lineHeight ?? 1.25, el.fontFamily);
-  return Math.abs(w.x - m[0]) <= s.w / 2 + 5 / scale && Math.abs(w.y - m[1]) <= s.h / 2 + 2 / scale;
+  return Math.abs(w.x - m[0]) <= s.w / 2 + pad + 5 / scale && Math.abs(w.y - m[1]) <= s.h / 2 + pad + 2 / scale;
 }
 
 /**
@@ -600,30 +602,28 @@ function lineLabelCoversAt(doc, el, w, scale) {
  * @param {import("./doc.js").Doc} doc
  * @param {{ x: number, y: number }} p
  * @param {{ x: number, y: number, scale: number }} view
- * @param {{ time?: number, halo?: {x:number,y:number}[] }} [opts]
+ * @param {{ time?: number, radius?: number }} [opts]
  * @returns {{ el: any, ink: any } | null}
  */
 export function topPaintAt(doc, p, view, opts = {}) {
-  // Probe both contrasting edges with the center in a single spatial lookup.
-  const points = [p, ...(opts.halo ?? [])];
-  const world = points.map(q => ({ x: q.x / view.scale - view.x, y: q.y / view.scale - view.y }));
-  const [w] = world;
-  const pad = Math.max(...world.map(q => Math.max(Math.abs(q.x - w.x), Math.abs(q.y - w.y))));
+  const w = { x: p.x / view.scale - view.x, y: p.y / view.scale - view.y };
+  // The renderer strokes even zero-width paths at 0.5 screen pixels.
+  const pad = opts.radius ? (opts.radius + 0.25) / view.scale : 0;
   // The index knows where elements rest; while the timeline plays they may be anywhere.
   const els = opts.time == null ? spatialIndex(doc).queryPoint(w.x, w.y, pad) : doc.visible();
   for (let i = els.length - 1; i >= 0; i--) {
     const el = els[i], a = opts.time == null ? null : animState(el, opts.time);
     if (elementOpacity(doc, el) <= 0 || (a && a.opacity <= 0)) continue;
-    for (let n = 0; n < points.length; n++) {
-      const point = world[n];
-      if (el.type === "text" && !isLabel(el)) {
-        const ink = textInkAt(doc, el, points[n], point, view, a, opts);
-        if (ink) return { el, ink };
-        continue;
-      }
-      const r = restPoint(el, point, a);
-      if (r && (isLabel(el) ? lineLabelCoversAt(doc, el, r, view.scale) : coversAt(doc, el, r))) return { el, ink: null };
+    if (el.type === "text" && !isLabel(el)) {
+      const ink = textInkAt(doc, el, p, w, view, a, opts);
+      if (ink) return { el, ink };
+      continue;
     }
+    const r = restPoint(el, w, a);
+    if (!r) continue;
+    const scale = a ? Math.abs(a.scale ?? 1) * Math.min(Math.abs(a.scaleX ?? 1), Math.abs(a.scaleY ?? 1)) : 1;
+    const localPad = pad / Math.min(1, scale);
+    if (isLabel(el) ? lineLabelCoversAt(doc, el, r, view.scale, localPad) : coversAt(doc, el, r, localPad)) return { el, ink: null };
   }
   return null;
 }
@@ -632,17 +632,20 @@ export function topPaintAt(doc, p, view, opts = {}) {
  * The strict https URL of the linked text that `top` (from topPaintAt) is, and the screen point of its underline below
  * the pointer: that point must show too, as it is what tells the text (blended, say) to be a link. Else null.
  * @param {{ el: any, ink: any } | null} top
- * @returns {{ el: any, url: string, underline: { x: number, y: number }, halo: {x:number,y:number}[] } | null}
+ * @returns {{ el: any, url: string, underline: { x: number, y: number }, radius: number } | null}
  */
 export function textLinkOf(top) {
   const url = top?.ink ? textLinkUrl(top.el) : null;
   if (!url) return null;
   const { it, line, q } = top.ink;
-  const widths = underlineWidths(it.size), offset = (widths.width + widths.halo) / 4;
-  const at = dy => rotate({ x: q.x, y: underlineY(line, it.size) + dy }, { x: it.cx, y: it.cy }, it.angle);
-  const underline = at(0), halo = [at(-offset), at(offset)];
-  if (![underline, ...halo].every(p => inClips(it, p))) return null;
-  return { el: top.el, url, underline, halo };
+  // Enclose a one-screen-pixel length of the entire contrasting band in a disk.
+  // Its radius is rotation invariant, including at the ends of the line.
+  if (!(line.x1 - line.x0 >= 1)) return null;
+  const x = Math.max(line.x0 + 0.5, Math.min(line.x1 - 0.5, q.x));
+  const radius = Math.hypot(0.5, underlineWidths(it.size).halo / 2);
+  const underline = rotate({ x, y: underlineY(line, it.size) }, { x: it.cx, y: it.cy }, it.angle);
+  if (!inClips(it, underline, radius)) return null;
+  return { el: top.el, url, underline, radius };
 }
 
 // Paint one element into `out`. `P` maps scene → screen.

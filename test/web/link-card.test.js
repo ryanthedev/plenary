@@ -301,6 +301,32 @@ test("invisible or oversized linked notes do not take a viewer's clicks", () => 
   }
 });
 
+for (const state of ["faint", "cleared", "changed", "faded layer"]) {
+  test(`a ${state} card cannot take a viewer's click`, () => {
+    const a = linkedTextApp({ fields: { link: null } });
+    const card = buildLinkCard("https://github.com/example/demo/issues/7", { id: "card", x: 100, y: 170 });
+    card.opacity = state === "faint" ? 1 : 20;
+    a.edit("notes", tx => tx.add(card));
+    const doc = a.app.S.eds.notes.doc;
+    if (state === "cleared") a.resize();
+    if (state === "changed") doc.get("card").link = "https://github.com/example/demo/issues/8";
+    if (state === "faded layer") doc.layer = (get => id => ({ ...get(id), opacity: 25 }))(doc.layer.bind(doc));
+    a.tap();
+    expect(a.opened).toEqual([]);
+  });
+}
+
+test("Present Laser leaves links and the camera alone", () => {
+  const a = linkedTextApp({ token: "t-ada" });
+  a.byId.topbar.all().find(n => n.attrs["data-mode"] === "present").click();
+  a.app.S.setTool("laser");
+  const before = { ...a.app.S.eds.board.view };
+  a.tap();
+  a.ev("pointerdown"); a.ev("pointermove", 45, { buttons: 1 }); a.ev("pointerup", 45);
+  expect(a.opened).toEqual([]);
+  expect(a.app.S.eds.board.view).toEqual(before);
+});
+
 test("linked notes open while painted, not while the timeline hides them", () => {
   const hidden = linkedTextApp({ stream: "notes" });
   hidden.app.S.eds.board.scrub = 0;

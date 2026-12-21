@@ -14,7 +14,7 @@ import {
   bbox, unionBox, inBox, boxInBox, center, normalize, hits, hitTest, shapeAt, bindTargetAt, bindingAt as resolveBindingAt, resolvedPoints, drawnPoints, curveThrough, settle, fileScene, portAt, mapIntoBox, segmentsIntersect,
   bounds, corners, rotate, rotateAbout, angleOf, centerOf, toLocal, toWorld as elToWorld, normAngle,
 } from "./geometry.js";
-import { paintScene, topPaintAt, textLinkOf, project, rectCmds, withAlpha, paintSnapIndicator, paintHoverHighlight, outlineBoxCmds } from "./render.js";
+import { paintScene, cardSurfaceAt, topPaintAt, textLinkOf, project, rectCmds, withAlpha, paintSnapIndicator, paintHoverHighlight, outlineBoxCmds } from "./render.js";
 import {
   getPreset, getEasing, timelineEnd, stepTimeline, effectiveAnimTime,
   MAX_CUES, MAX_CUE_LABEL, MIN_CLIP_DURATION,
@@ -1659,7 +1659,8 @@ export class Editor {
     const card = parseLinkCardFromElement(hit);
     if (!card) return null;
     if (badgeOnly && !isPointInLinkCardOpenAction(hit, w, Math.max(4, 4 / this.view.scale))) return null;
-    return { el: hit, card };
+    const cardKey = cardSurfaceAt(this.doc, hit, p, this.view, this.paintTime());
+    return cardKey ? { el: hit, card, cardKey } : null;
   }
 
   // What paints topmost at screen point `p` of the viewport, `{ el, ink }`, or null: blank parts of a text's box and

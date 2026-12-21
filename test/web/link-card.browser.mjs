@@ -102,6 +102,18 @@ try {
   await page.mouse.up();
   assert.deepEqual(await opened(), ["https://example.com/board", "https://example.com/notes", "https://example.com/notes",
     "https://github.com/example/demo/issues/7"].map(url => [url, "_blank", "noopener,noreferrer"]));
+  const laser = page.locator('button[data-present-action="laser"]');
+  await laser.click();
+  const card = await point(400);
+  await page.mouse.click(...card);
+  await page.locator(".link-hint").waitFor({ state: "hidden" });
+  await page.mouse.down();
+  await page.mouse.move(card[0] + 80, card[1], { steps: 5 });
+  await screenshot("laser");
+  await page.mouse.up();
+  assert.deepEqual(await point(400), card);
+  assert.equal((await opened()).length, 4);
+  await laser.click();
   const cdp = await page.context().newCDPSession(page);
   const [x, y] = await point(400);
   const touch = (type, touchPoints) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints });

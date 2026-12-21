@@ -454,7 +454,7 @@ function validCrop(crop) {
 
 // ── linked text ──────────────────────────────────────────────────────────
 
-const LINK_MIN_ALPHA = 0.1;      // fainter linked text can't be seen, so it can't be clicked
+const LINK_MIN_ALPHA = 0.1;      // fainter links can't be seen, so it can't be clicked
 const BLANK_RE = /^[\s\p{Cc}\p{Cf}\u115f\u1160\u2800\u3164\uffa0]$/u;   // characters that draw nothing
 
 // The [start, end) of a line without its blank edges (empty when it is all blank). Two scans from the ends: a regex
@@ -627,6 +627,20 @@ function textInkAt(doc, el, p, w, view, a, opts) {
   if (action) index = lines.findIndex(l => q.x > l.x1 && q.x <= l.x1 + LINK_ACTION_PAD
     && Math.abs(q.y - underlineY(l, it.size) + 5) <= 7);
   return index >= 0 ? { it, line: lines[index], q, offset: index * 2, underline, action: !!action } : null;
+}
+
+// Match the destination and projected surface, including animation and effect masks, to the last canvas paint.
+export function cardSurfaceKey(it) {
+  if (!it.cardUrl || !(it.opacity >= LINK_MIN_ALPHA)) return null;
+  return JSON.stringify(["card", it.id, it.cardUrl, it.cmds, it.clip, it.clipShape]);
+}
+
+export function cardSurfaceAt(doc, el, p, view, time) {
+  const items = [];
+  paintElement(doc, el, project(view), view, HIT_THEME, items, { time });
+  const surface = items.find(it => it.cardUrl);
+  if (!surface || !inClips(surface, p) || !inPath(surface.cmds, p.x, p.y, 0)) return null;
+  return cardSurfaceKey(surface);
 }
 
 // The scene point that an element in animation state `a` has moved to `w`: where to test its resting geometry.
@@ -1267,7 +1281,7 @@ function paintLinkCard(el, card, Q, QNoRot, view, theme, out, { opacity, progres
   }
 
   // Card surface
-  out.push({ t: "path", id: el.id, cmds: cardPolyCmds(el, cardPts, Q), fill: surface, opacity });
+  out.push({ t: "path", id: el.id, cmds: cardPolyCmds(el, cardPts, Q), fill: surface, opacity, cardUrl: card.url });
 
   // Left provider accent stripe (inset strictly within card bounds)
   const barInsetX = Math.min(1, b.w * 0.15);

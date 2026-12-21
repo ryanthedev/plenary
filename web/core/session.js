@@ -567,7 +567,7 @@ export function createSession({ join, fetchSnapshot = null, uploadBlob = null, f
       if (!top) continue;
       if (!top.ink) {
         const hit = ed.linkCardAt(p, { badgeOnly, top });
-        return hit ? { card: hit.card, el: hit.el } : null;
+        return hit;
       }
       const link = ed.textLinkAt(p, top);
       return link && !down.slice(0, i).some(above => above.paintAt(link.underline, link.radius)) ? { text: link } : null;

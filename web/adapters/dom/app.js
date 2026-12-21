@@ -14,6 +14,7 @@ import { trapFocus, hasActiveOverlay } from "./a11y.js";
 import { parsePanel, serializePanel, applyPanel, panelLayout, dragWidth, panelSections } from "../../../packages/core/panel.js";
 import { isLabel, layerOf } from "../../../packages/core/model.js";
 import { listNamedFrames, viewsOf, addView, deleteView, resolveLocalLayers, captureCurrentView, stepViewIndex } from "../../../packages/core/views.js";
+import { cardSurfaceKey } from "../../../packages/core/render.js";
 import { parseLinkCardUrl, parseLinkCardFromElement, elementLinkUrl, safeHttpsUrl } from "../../../packages/core/link-card.js";
 import { parseEmbedFromElement, embedPlayButtonRect } from "../../../packages/core/embed.js";
 import { buildTemplateScene, getTemplate } from "../../../packages/core/templates.js";
@@ -829,7 +830,10 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
       }
     }
     paint(ctx, items, { width: w, height: hh, dpr: canvas.width / Math.max(1, w), background: theme.bg, image });
-    for (const item of items) if (item.indicatorKey) paintedLinks.add(item.indicatorKey);
+    for (const item of items) {
+      const key = item.indicatorKey ?? cardSurfaceKey(item);
+      if (key) paintedLinks.add(key);
+    }
     const visibleElements = [...S.eds.board.doc.visible(), ...(S.eds.board.time() == null ? S.eds.notes.doc.visible() : [])];
     const selectedIds = new Set([...S.eds.board.sel, ...S.eds.notes.sel]);
     videoOverlay.sync({
@@ -944,7 +948,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   /** @type {{ pointerId: number, x: number, y: number, slop: number, id: string, url: string, card: boolean } | null} */
   let linkPress = null;
   const isLinkTap = (e, p) => !!linkPress && (e.pointerId ?? 0) === linkPress.pointerId && Math.hypot(p.x - linkPress.x, p.y - linkPress.y) < linkPress.slop;
-  const navigation = () => !S.may() || S.tool === "hand" || ui.workspaceMode === "present";
+  const navigation = () => !S.may() || S.tool === "hand" || (ui.workspaceMode === "present" && S.tool !== "laser");
   const canOpenLinks = () => !space && (navigation() || S.tool === "select");
   // The destination of the linked text under the pointer, shown above everything on the page: whatever the board paints
   // (white ink on white, something over the rest of the underline), a link never opens without having said so.
@@ -960,8 +964,8 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   // DOM media paint above both streams even when pointer-events:none makes hit testing skip them.
   function visibleLink(p, badgeOnly = false) {
     const hit = S.linkAt(p, badgeOnly);
-    const link = hit?.card ? { el: hit.el, url: hit.card.url, card: true } : hit?.text;
-    if (!link || (!link.card && !paintedLinks.has(link.indicatorKey))) return null;
+    const link = hit?.card ? { el: hit.el, url: hit.card.url, card: true, cardKey: hit.cardKey } : hit?.text;
+    if (!link || !paintedLinks.has(link.cardKey ?? link.indicatorKey)) return null;
     const { left, top } = canvas.getBoundingClientRect();
     const { underline, radius } = link;
     for (const node of document.querySelectorAll?.("#canvas .video-el, #canvas .embed-el") ?? []) {

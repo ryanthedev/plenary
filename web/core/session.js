@@ -563,11 +563,11 @@ export function createSession({ join, fetchSnapshot = null, uploadBlob = null, f
   s.linkAt = (p, badgeOnly = true) => {
     const down = s.paintedEditors().reverse();
     for (const [i, ed] of down.entries()) {
-      const top = ed.paintAt(p);
+      const top = ed.paintAt(p, 0, true);
       if (!top) continue;
       if (!top.ink) {
         const hit = ed.linkCardAt(p, { badgeOnly, top });
-        return hit ? { card: hit.card } : null;
+        return hit ? { card: hit.card, el: hit.el } : null;
       }
       const link = ed.textLinkAt(p, top);
       return link && !down.slice(0, i).some(above => above.paintAt(link.underline, link.radius)) ? { text: link } : null;

@@ -617,6 +617,15 @@ export function parseLinkCardFromElement(el) {
   };
 }
 
+/** Resolve a live canvas destination without treating a rejected card as an ordinary URL.
+ * @param {{ type: string, isDeleted?: boolean } | null | undefined} el
+ * @returns {string | null}
+ */
+export function elementLinkUrl(el) {
+  if (!el || el.isDeleted) return null;
+  return el.type === "text" ? textLinkUrl(el) : parseLinkCardFromElement(el)?.url ?? null;
+}
+
 export const isLinkCard = el => parseLinkCardFromElement(el) !== null;
 
 /**

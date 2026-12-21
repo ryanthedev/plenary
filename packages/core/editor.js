@@ -1664,9 +1664,9 @@ export class Editor {
 
   // What paints topmost at screen point `p` of the viewport, `{ el, ink }`, or null: blank parts of a text's box and
   // invisible elements don't paint.
-  paintAt(p, radius = 0) {
+  paintAt(p, radius = 0, linkActions = false) {
     if (!(p.x >= radius && p.y >= radius && p.x + radius <= this.size.w && p.y + radius <= this.size.h)) return null;
-    return topPaintAt(this.doc, p, this.view, { radius, time: this.paintTime() ?? undefined });
+    return topPaintAt(this.doc, p, this.view, { radius, linkActions, time: this.paintTime() ?? undefined });
   }
 
   // `{ el, url, underline }` if `p` is on the painted glyphs of a standalone text element with a strict https `link`, and

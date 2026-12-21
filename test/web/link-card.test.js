@@ -601,3 +601,86 @@ test("a covered line cannot lend its indicator to another line of the same link"
   a.ev("pointerup", 0, second);
   expect(a.opened).toHaveLength(1);
 });
+
+for (const mode of ["hand", "present", "viewer"]) {
+  for (const card of [false, true]) {
+    test(`${mode} opens ${card ? "card body" : "note text"} only on a clean release`, () => {
+      const a = linkedTextApp({ token: mode === "viewer" ? "t-vi" : "t-ada", stream: "notes" });
+      const url = card ? "https://github.com/example/demo/issues/7" : "https://example.com/docs";
+      if (card) a.edit("notes", tx => tx.add(buildLinkCard(url, { x: 100, y: 170, z: 5 })));
+      if (mode === "hand") a.app.S.setTool("hand");
+      if (mode === "present") a.byId.topbar.all().find(n => n.attrs["data-mode"] === "present").click();
+      a.ev("pointermove"); a.step();
+      expect(a.board.style.cursor).toBe("pointer");
+      expect(a.doc.body.all().find(n => n.classList.contains("link-hint")).textContent).toContain(url.slice(8));
+      a.ev("pointerdown"); a.ev("pointermove", 45); a.ev("pointermove"); a.ev("pointerup");
+      expect(a.opened).toEqual([]);
+      a.step(30);
+      a.ev("pointerdown");
+      expect(a.opened).toEqual([]);
+      a.ev("pointerup");
+      expect(a.opened).toEqual([{ url, target: "_blank", features: "noopener,noreferrer" }]);
+    });
+  }
+}
+
+test("selected text has an explicit Open action that rejects a stale destination", () => {
+  const a = linkedTextApp({ token: "t-ada" });
+  a.tap(); a.step();
+  const button = a.byId.hudBL.all().find(n => n.attrs["data-action"] === "open-link");
+  expect(button.textContent).toContain("↗");
+  button.click();
+  a.edit("board", tx => { tx.get("lt").link = "javascript:alert(1)"; });
+  button.click();
+  expect(a.opened.map(o => o.url)).toEqual(["https://example.com/docs"]);
+});
+
+test("Draw opens the painted inline arrow on release, leaving text editable", () => {
+  const a = linkedTextApp({ token: "t-ada" });
+  const mark = a.app.S.displayList(THEMES.light).find(i => i.indicatorKey);
+  const [, clientX, clientY] = mark.cmds[3];
+  a.ev("pointerdown", 0, { clientX, clientY });
+  expect(a.opened).toEqual([]);
+  a.ev("pointerup", 0, { clientX, clientY });
+  expect(a.opened.map(o => o.url)).toEqual(["https://example.com/docs"]);
+  a.tap(); a.tap();
+  expect(a.app.S.textEditor()).toBeTruthy();
+  expect(a.opened).toHaveLength(1);
+});
+
+test("card badge cannot open on pinch, cancel, wheel or provider change in Hand", () => {
+  for (const spoil of [
+    a => { a.ev("pointerdown", 80, { pointerId: 2, pointerType: "touch" }); a.ev("pointerup", 80, { pointerId: 2, pointerType: "touch" }); },
+    a => a.ev("pointercancel"),
+    a => a.ev("wheel", 0, { deltaX: 1, deltaY: 0 }),
+    a => a.edit("notes", tx => { tx.get("card").link = "https://example.com/unsupported"; }),
+  ]) {
+    const a = linkedTextApp({ token: "t-ada" });
+    a.app.S.setTool("hand");
+    const card = buildLinkCard("https://github.com/example/demo/issues/7", { id: "card" });
+    const badge = linkCardOpenBadgeRect(card);
+    card.x = 210 - badge.x - badge.w / 2;
+    card.y = 212 - badge.y - badge.h / 2;
+    a.edit("notes", tx => tx.add(card));
+    const touch = { pointerType: "touch" };
+    a.ev("pointerdown", 0, touch);
+    expect(a.opened).toEqual([]);
+    spoil(a);
+    a.ev("pointerup", 0, touch);
+    expect(a.opened).toEqual([]);
+  }
+});
+
+test("Ctrl-click in Select rechecks the destination on release", () => {
+  const a = linkedTextApp({ token: "t-ada" });
+  const ctrl = { ctrlKey: true };
+  a.ev("pointerdown", 0, ctrl);
+  expect(a.opened).toEqual([]);
+  a.ev("pointerup", 0, ctrl);
+  expect(a.opened.map(o => o.url)).toEqual(["https://example.com/docs"]);
+  a.step(30);
+  a.ev("pointerdown", 0, ctrl);
+  a.edit("board", tx => { tx.get("lt").link = "https://example.com/changed"; });
+  a.ev("pointerup", 0, ctrl);
+  expect(a.opened).toHaveLength(1);
+});

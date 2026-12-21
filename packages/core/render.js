@@ -495,6 +495,8 @@ function underlineWidths(size) {
   return { width, halo: width + Math.max(2, width / 2) };
 }
 
+// Screen-space hit area around the inline ↗ drawn 4–10 px beyond each underline.
+const LINK_ACTION_PAD = 14;
 const underlineY = (line, size) => line.y + size * 0.25;
 
 // The underline of a linked text item: a line in the text's color on a wider one that contrasts with it, so one of the
@@ -610,7 +612,7 @@ const isMoved = a => !!a && !!(a.dx || a.dy || a.rotate || (a.scale ?? 1) !== 1 
 // be far larger. Text whose box is nowhere near is rejected before anything is laid out.
 function textInkAt(doc, el, p, w, view, a, opts) {
   const radius = opts.radius ?? 0;
-  if (!isMoved(a) && !inBox(toLocal(el, w), bbox(el), el.fontSize + radius / view.scale)) return null;   // glyphs spill at most a font size past the box
+  if (!isMoved(a) && !inBox(toLocal(el, w), bbox(el), el.fontSize + (opts.linkActions ? LINK_ACTION_PAD : radius) / view.scale)) return null;   // glyphs spill at most a font size past the box
   const items = [];
   paintElement(doc, el, project(view), view, HIT_THEME, items, opts);
   const it = items.find(i => i.t === "text");
@@ -619,8 +621,12 @@ function textInkAt(doc, el, p, w, view, a, opts) {
   if (!(alpha >= LINK_MIN_ALPHA) || (!radius && !inClips(it, p))) return null;
   const q = rotate(p, { x: it.cx, y: it.cy }, -it.angle);
   const lines = glyphLines(it, el.fontFamily);
-  const index = lines.findIndex(l => q.x >= l.x0 - radius && q.x <= l.x1 + radius && q.y >= l.y - it.size - radius && q.y <= l.y + it.size * 0.3 + radius);
-  return index >= 0 ? { it, line: lines[index], q, offset: index * 2, underline: items.find(i => i.linkUrl) } : null;
+  let index = lines.findIndex(l => q.x >= l.x0 - radius && q.x <= l.x1 + radius && q.y >= l.y - it.size - radius && q.y <= l.y + it.size * 0.3 + radius);
+  const underline = items.find(i => i.linkUrl);
+  const action = index < 0 && opts.linkActions && underline;
+  if (action) index = lines.findIndex(l => q.x > l.x1 && q.x <= l.x1 + LINK_ACTION_PAD
+    && Math.abs(q.y - underlineY(l, it.size) + 5) <= 7);
+  return index >= 0 ? { it, line: lines[index], q, offset: index * 2, underline, action: !!action } : null;
 }
 
 // The scene point that an element in animation state `a` has moved to `w`: where to test its resting geometry.
@@ -666,7 +672,7 @@ function labelCoversAt(doc, el, w, scale, pad) {
  * @param {import("./doc.js").Doc} doc
  * @param {{ x: number, y: number }} p
  * @param {{ x: number, y: number, scale: number }} view
- * @param {{ time?: number, radius?: number }} [opts]
+ * @param {{ time?: number, radius?: number, linkActions?: boolean }} [opts]
  * @returns {{ el: any, ink: any } | null}
  */
 export function topPaintAt(doc, p, view, opts = {}) {
@@ -674,7 +680,7 @@ export function topPaintAt(doc, p, view, opts = {}) {
   // The renderer strokes even zero-width paths at 0.5 screen pixels.
   const pad = opts.radius ? (opts.radius + 0.25) / view.scale : 0;
   // The index knows where elements rest; while the timeline plays they may be anywhere.
-  const els = opts.time == null ? spatialIndex(doc).queryPoint(w.x, w.y, pad) : doc.visible();
+  const els = opts.time == null ? spatialIndex(doc).queryPoint(w.x, w.y, opts.linkActions ? LINK_ACTION_PAD / view.scale : pad) : doc.visible();
   for (let i = els.length - 1; i >= 0; i--) {
     const el = els[i], a = opts.time == null ? null : animState(el, opts.time);
     if (elementOpacity(doc, el) <= 0 || (a && a.opacity <= 0)) continue;
@@ -696,7 +702,7 @@ export function topPaintAt(doc, p, view, opts = {}) {
  * The strict https URL of the linked text that `top` (from topPaintAt) is, and the screen point of its underline below
  * the pointer: that point must show too, as it is what tells the text (blended, say) to be a link. Else null.
  * @param {{ el: any, ink: any } | null} top
- * @returns {{ el: any, url: string, underline: { x: number, y: number }, radius: number, indicatorKey: string } | null}
+ * @returns {{ el: any, url: string, underline: { x: number, y: number }, radius: number, action: boolean, indicatorKey: string } | null}
  */
 export function textLinkOf(top) {
   const url = top?.ink ? textLinkUrl(top.el) : null;
@@ -710,7 +716,7 @@ export function textLinkOf(top) {
   const underline = rotate({ x, y: underlineY(line, it.size) }, { x: it.cx, y: it.cy }, it.angle);
   if (!inClips(it, underline, radius)) return null;
   const { underline: path, offset } = top.ink;
-  return { el: top.el, url, underline, radius, indicatorKey: indicatorKey(path, path.cmds.slice(offset, offset + 2)) };
+  return { el: top.el, url, underline, radius, action: top.ink.action, indicatorKey: indicatorKey(path, path.cmds.slice(offset, offset + 2)) };
 }
 
 // Paint one element into `out`. `P` maps scene → screen.

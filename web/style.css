@@ -289,6 +289,7 @@ body:has(#timeline:not([hidden])) .tool-rail { bottom: calc(102px + env(safe-are
 .canvas textarea.ink { position: absolute; display: none; resize: none; border: 1.5px dashed var(--accent); border-radius: 6px; background: color-mix(in srgb, var(--surface) 82%, transparent); color: var(--ink); padding: 4px 6px; outline: none; font-family: var(--font); line-height: 1.25; z-index: 4; overflow: hidden; }
 .toast { position: absolute; top: 14px; left: 50%; transform: translateX(-50%); z-index: 28; background: var(--fg); color: var(--surface); border: 1px solid transparent; border-radius: 999px; padding: 6px 14px; font-size: 12px; font-weight: 500; box-shadow: var(--shadow-md); pointer-events: none; transition: opacity .2s; }
 .link-hint { position: fixed; z-index: 1300; max-width: min(340px, calc(50vw + 12px)); padding: 5px 10px; border-radius: 8px; background: var(--fg); color: var(--surface); font-size: 12px; font-weight: 500; line-height: 1.35; overflow-wrap: anywhere; box-shadow: var(--shadow-md); pointer-events: none; }
+.link-hint.viewer-link::before { content: "Click or tap · "; }
 .link-hint[hidden] { display: none; }
 .list-row { width: 100%; text-align: left; }
 .list-row button { min-width: 24px; }

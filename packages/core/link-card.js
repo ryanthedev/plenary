@@ -72,6 +72,9 @@ const WHITESPACE_RE = /\s/;
 const UNSAFE_URL_CHAR_RE = /["<>]/;
 const HTTPS_URL_RE = /^https:\/\/([^/?#]+)(\/[^?#]*)?(\?[^#]*)?(#.*)?$/i;
 const HOSTNAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+const MAX_HOST_LENGTH = 253;
+const NUMERIC_LABEL_RE = /^(?:[0-9]+|0x[0-9a-f]*)$/;
+const IPV4_OCTET_RE = /^(?:0|[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])$/;
 const GITHUB_OWNER_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 const GITHUB_REPO_RE = /^[A-Za-z0-9._-]{1,100}$/;
 const GITHUB_NUM_RE = /^[1-9][0-9]{0,9}$/;
@@ -95,6 +98,62 @@ function cleanAdoSeg(raw) {
   if (decoded === "." || decoded === ".." || decoded.includes("/") || decoded.includes("\\")) return null;
   const clean = sanitizeCardText(decoded, 64);
   return clean || null;
+}
+
+/** Strict URI component decode: `null` when any percent escape is malformed (`%ZZ`, a truncated or invalid UTF-8 sequence). */
+function strictDecode(str) {
+  try {
+    return decodeURIComponent(str);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether a Punycode label body (the part after `xn--`) decodes to at least one real non-ASCII code point (RFC 3492).
+ * Browsers refuse a host whose `xn--` label does not. (They also check the Unicode IDNA tables, which core does not carry.)
+ * @param {string} body
+ */
+function isPunycode(body) {
+  const cut = body.lastIndexOf("-");
+  let len = Math.max(cut, 0), pos = cut > 0 ? cut + 1 : 0;
+  if (pos >= body.length) return false;
+  let n = 128, i = 0, bias = 72, first = true;
+  while (pos < body.length) {
+    const prev = i;
+    for (let w = 1, k = 36; ; k += 36) {
+      const c = body.charCodeAt(pos++);
+      const digit = c >= 97 && c <= 122 ? c - 97 : c >= 48 && c <= 57 ? c - 22 : -1;   // NaN past the end: -1
+      if (digit < 0) return false;
+      i += digit * w;
+      if (i > 0x7fffffff) return false;
+      const t = k <= bias ? 1 : k >= bias + 26 ? 26 : k - bias;
+      if (digit < t) break;
+      w *= 36 - t;
+    }
+    len++;
+    let delta = first ? Math.floor((i - prev) / 700) : (i - prev) >> 1, k = 0;
+    delta += Math.floor(delta / len);
+    for (; delta > 455; k += 36) delta = Math.floor(delta / 35);
+    bias = k + Math.floor((36 * delta) / (delta + 38));
+    first = false;
+    n += Math.floor(i / len);
+    i = (i % len) + 1;
+    if (n < 0xa1 || n > 0x10ffff || (n >= 0xd800 && n <= 0xdfff)) return false;
+  }
+  return true;
+}
+
+/**
+ * Whether a lower-cased host is one a browser accepts: a DNS name, or a plain dotted-quad IPv4 address.
+ * A host whose last label is numeric is parsed as IPv4 by browsers, so `example.123` and `999.999.999.999` are invalid.
+ * @param {string} host
+ */
+function isValidHost(host) {
+  if (host.length > MAX_HOST_LENGTH || !HOSTNAME_RE.test(host)) return false;
+  const labels = host.split(".");
+  if (NUMERIC_LABEL_RE.test(labels[labels.length - 1])) return labels.length === 4 && labels.every(l => IPV4_OCTET_RE.test(l));
+  return labels.every(l => !l.startsWith("xn--") || isPunycode(l.slice(4)));
 }
 
 /** Safe URI component decode that never throws and rejects control characters. */
@@ -152,7 +211,7 @@ export function parseStrictHttpsUrl(raw) {
   // Reject userinfo (`user:pass@host`) and explicit ports (`host:8080`).
   if (authority.includes("@") || authority.includes(":")) return null;
   const host = authority.toLowerCase();
-  if (!HOSTNAME_RE.test(host)) return null;
+  if (!isValidHost(host)) return null;
   const path = m[2] ?? "/";
   const query = m[3] ?? "";
   const hash = m[4] ?? "";
@@ -180,13 +239,13 @@ export function safeHttpsUrl(raw) {
 }
 
 /**
- * Decode and validate one GitHub file path / ref segment. Rejects traversal, separators, and control characters.
+ * Decode and validate one GitHub file path / ref segment. Rejects malformed escapes, traversal, separators, and control characters.
  * @param {string} raw
  * @returns {string | null}
  */
 function cleanGithubPathSeg(raw) {
   if (typeof raw !== "string" || !raw) return null;
-  const decoded = safeDecode(raw);
+  const decoded = strictDecode(raw);
   if (!decoded || decoded === "." || decoded === ".." || decoded.includes("/") || decoded.includes("\\")) return null;
   if (CONTROL_CHAR_RE.test(decoded) || /[<>"]/.test(decoded)) return null;
   return decoded;
@@ -264,6 +323,18 @@ function parseGithubFileUrl(u, owner, repo) {
 export function textLinkUrl(el) {
   if (!el || el.type !== "text" || el.isDeleted || el.containerId || typeof el.link !== "string") return null;
   return safeHttpsUrl(el.link);
+}
+
+/**
+ * The `link` a text element should have once its text becomes `text`. A link that was simply its own displayed URL
+ * (as a pasted URL is) follows the text: the new URL, or none. A link behind a custom label is kept as it is.
+ * @param {any} el the element before the edit
+ * @param {string} text
+ * @returns {string | null}
+ */
+export function linkAfterTextEdit(el, text) {
+  const link = el.link ?? null, url = textLinkUrl(el);
+  return url && url === safeHttpsUrl(el.text) ? safeHttpsUrl(text) : link;
 }
 
 /** Extract a query parameter value from a raw `?a=1&b=2` query string. */

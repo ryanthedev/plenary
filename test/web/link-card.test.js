@@ -8,6 +8,7 @@ import { mountApp } from "../../web/adapters/dom/app.js";
 import { paint, THEMES } from "../../web/adapters/dom/paint.js";
 import { buildLinkCard, linkCardOpenBadgeRect, parseLinkCardFromElement } from "../../packages/core/link-card.js";
 import { Editor } from "../../packages/core/editor.js";
+import { makeElement } from "../../packages/core/model.js";
 
 class N {
   constructor(type) { this.nodeType = type; this.parentNode = null; this.childNodes = []; }
@@ -62,6 +63,7 @@ afterAll(() => {
 const USERS = {
   "t-ada": { user: "ada", role: "owner" },
   "t-vi": { user: "vi", role: "viewer" },
+  "t-cy": { user: "cy", role: "annotator" },
 };
 
 function setupApp({ token = "t-ada", phone = false, clipboard = undefined } = {}) {
@@ -126,7 +128,7 @@ function setupApp({ token = "t-ada", phone = false, clipboard = undefined } = {}
     for (const fn of docL[t] ?? []) fn(e);
     return e;
   };
-  return { app, doc, byId, board, ink, opened, step, fireDoc };
+  return { app, net, doc, byId, board, ink, opened, step, fireDoc };
 }
 
 test("desktop paste creates a rich link card, toasts, and supports click-to-open via badge, Cmd+Click, and HUD pill", () => {
@@ -233,4 +235,117 @@ test("Canvas2D paint() renders GitHub, Linear, and Jira cards cleanly in light &
     expect(calls.some(c => c[0] === "fill")).toBe(true);
     expect(calls.some(c => c[0] === "stroke")).toBe(true);
   }
+});
+
+/**
+ * A viewer (or `token`) looking at linked text that another person put in the room (an element only pushed into the local
+ * Editor would be dropped by the next sync). `edit(stream, fn)` runs that person's edit; `tap()` is a plain click.
+ */
+function linkedTextApp({ token = "t-vi", stream = "board", fields = {}, ...o } = {}) {
+  const a = setupApp({ token, ...o });
+  const author = createSession({ join: () => a.net.join(), token: "t-ada", board: "link-card-board", client: "author", user: "ada", clock: a.net.clock });
+  a.step(3);
+  const edit = (to, fn) => { expect(author.act(to, ed => ed.transact(tx => fn(tx)))).toBe(true); a.step(3); };
+  edit(stream, tx => tx.add(makeElement("text", { id: "lt", x: 200, y: 200, width: 60, height: 25, text: "Docs", fontSize: 20, link: "https://example.com/docs", ...fields })));
+  expect(a.app.S.eds[stream].doc.get("lt")).not.toBeNull();
+  const pt = a.app.S.eds.board.toScreen({ x: 210, y: 212 });
+  const ev = (type, dx = 0, more = {}) => a.board.fire(type, { clientX: pt.x + dx, clientY: pt.y, pointerId: 1, pointerType: "mouse", ...more });
+  const tap = () => { ev("pointerdown"); ev("pointerup"); };
+  return { ...a, pt, ev, tap, edit };
+}
+
+test("linked text opens on release of a viewer's click or tap, not on press", () => {
+  const { ev, opened } = linkedTextApp();
+  ev("pointerdown");
+  expect(opened).toEqual([]);
+  ev("pointermove", 1); ev("pointerup", 1);
+  expect(opened).toEqual([{ url: "https://example.com/docs", target: "_blank", features: "noopener,noreferrer" }]);
+});
+
+test("a pan that starts on linked text pans and does not open it, even if it comes back", () => {
+  const { app, ev, opened } = linkedTextApp();
+  const x0 = app.S.eds.board.view.x;
+  ev("pointerdown"); ev("pointermove", 60);
+  expect(app.S.eds.board.view.x).not.toBe(x0);
+  ev("pointermove", 0); ev("pointerup", 0);
+  expect(opened).toEqual([]);
+});
+
+test("a pinch, a cancelled pointer, a context menu or a changed link drops the press", () => {
+  const touch = { pointerType: "touch" }, second = { pointerType: "touch", pointerId: 2 };
+  for (const [first, last] of [[0, 150], [150, 0]]) {   // the link under the first finger, then under the second
+    const { ev, opened } = linkedTextApp();
+    ev("pointerdown", first, touch); ev("pointerdown", last, second);
+    ev("pointerup", last, second); ev("pointerup", first, touch);
+    expect(opened).toEqual([]);
+  }
+  for (const spoil of [
+    a => a.ev("pointercancel"),
+    a => a.ev("contextmenu"),
+    a => a.fireDoc("keydown", { key: "Escape", code: "Escape" }),
+    a => a.edit("board", tx => { tx.get("lt").link = "https://evil.example"; }),
+  ]) {
+    const a = linkedTextApp();
+    a.ev("pointerdown"); spoil(a); a.ev("pointerup");
+    expect(a.opened).toEqual([]);
+    expect(a.app.S.textLinkAt(a.pt)).not.toBeNull();   // the link is still there: only the press was dropped
+  }
+});
+
+test("invisible or oversized linked notes do not take a viewer's clicks", () => {
+  for (const fields of [{ opacity: 0 }, { text: "" }, { text: "x", x: 100, y: 100, width: 4000, height: 4000 }]) {
+    const { tap, opened } = linkedTextApp({ stream: "notes", fields });
+    tap();
+    expect(opened).toEqual([]);
+  }
+});
+
+test("linked notes open while painted, not while the timeline hides them", () => {
+  const hidden = linkedTextApp({ stream: "notes" });
+  hidden.app.S.eds.board.scrub = 0;
+  hidden.tap();
+  expect(hidden.opened).toEqual([]);
+  const shown = linkedTextApp({ stream: "notes" });
+  shown.tap();
+  expect(shown.opened.length).toBe(1);
+});
+
+test("a note covering the board's linked text covers its link too; an outline around it does not", () => {
+  for (const [backgroundColor, opens] of [["#ffec99", 0], ["transparent", 1]]) {
+    const { edit, tap, opened } = linkedTextApp();
+    edit("notes", tx => tx.add(makeElement("rectangle", { id: "n", x: 150, y: 150, width: 200, height: 200, backgroundColor })));
+    tap();
+    expect(opened.length).toBe(opens);
+  }
+});
+
+test("an editor's Cmd+click opens linked text on release; a plain click selects it", () => {
+  const { app, ev, opened } = linkedTextApp({ token: "t-ada" });
+  app.S.setTool("select");
+  ev("pointerdown", 0, { metaKey: true });
+  expect(opened).toEqual([]);
+  ev("pointerup", 0, { metaKey: true });
+  expect(opened.length).toBe(1);
+  const b = linkedTextApp({ token: "t-ada" });
+  b.app.S.setTool("select");
+  b.ev("pointerdown"); b.ev("pointerup");
+  expect(b.opened).toEqual([]);
+  expect(b.app.S.eds.board.sel.has("lt")).toBe(true);
+});
+
+test("an annotator's Cmd+click opens the link on someone else's note without the locked notice", () => {
+  const { app, ev, opened } = linkedTextApp({ token: "t-cy", stream: "notes" });
+  app.S.setTool("select");
+  ev("pointerdown", 0, { metaKey: true }); ev("pointerup", 0, { metaKey: true });
+  expect(opened.length).toBe(1);
+  expect(app.S.takeFlash()).toBeNull();
+});
+
+test("a long press on linked text opens the action sheet, not the link", () => {
+  const { app, ev, step, opened } = linkedTextApp({ phone: true });
+  ev("pointerdown", 0, { pointerType: "touch" });
+  step(60);   // about a second
+  expect(app.S.gesture).toBeNull();
+  ev("pointerup", 0, { pointerType: "touch" });
+  expect(opened).toEqual([]);
 });

@@ -8,7 +8,7 @@
 // Colors arrive as #rrggbb or #rrggbbaa; the theme decides what "default ink" is.
 
 import { DEFAULT_STROKE, isShape, isLinear, isLabel, isMedia, textSize, MIN_PRESSURE, MAX_PRESSURE } from "./model.js";
-import { bbox, bounds, resolvedPoints, drawnPoints, inBox, toLocal, toWorld, angleOf, centerOf, outlineDistance, labelAnchor, portsOf } from "./geometry.js";
+import { bbox, bounds, rotate, resolvedPoints, drawnPoints, inBox, toLocal, toWorld, angleOf, centerOf, outlineDistance, labelAnchor, portsOf } from "./geometry.js";
 import { spatialIndex } from "./spatial.js";
 import { animState } from "./anim.js";
 import { labelLines, textWidth } from "./text.js";
@@ -452,6 +452,71 @@ function validCrop(crop) {
   return out;
 }
 
+// ── linked text ──────────────────────────────────────────────────────────
+
+const LINK_MIN_ALPHA = 0.1;      // fainter linked text can't be seen, so it can't be clicked
+const BLANK_EDGE_RE = /^[\s\p{Cc}\p{Cf}\u115f\u1160\u2800\u3164\uffa0]+|[\s\p{Cc}\p{Cf}\u115f\u1160\u2800\u3164\uffa0]+$/gu;   // characters that draw nothing
+
+// The glyph extents of a left-aligned text item, line by line, in its unrotated screen frame: { x0, x1, y } with `y`
+// the baseline, where paint.js draws it. Blank lines and blank edges have no extent; `reveal` cuts the text as paint does.
+function glyphLines(it, fontFamily) {
+  let text = String(it.text ?? "");
+  if (it.reveal != null && it.reveal < 1) text = text.slice(0, Math.round(text.length * Math.max(0, it.reveal)));
+  const lh = it.size * it.lineHeight, out = [];
+  text.split("\n").forEach((line, i) => {
+    const ink = line.replace(BLANK_EDGE_RE, "");
+    if (!ink) return;
+    const x0 = it.x + textWidth(line.slice(0, line.indexOf(ink)), it.size, fontFamily);
+    out.push({ x0, x1: x0 + textWidth(ink, it.size, fontFamily), y: it.y + lh * (i + 0.75) });
+  });
+  return out;
+}
+
+// Is (x, y) inside a closed path? Curves are flattened; even-odd rule.
+function inPath(cmds, x, y) {
+  const pts = [];
+  for (const c of cmds) {
+    if (c[0] === "Q") {
+      const [ax, ay] = pts[pts.length - 1];
+      for (let i = 1; i <= 8; i++) { const t = i / 8, u = 1 - t; pts.push([u * u * ax + 2 * u * t * c[3] + t * t * c[1], u * u * ay + 2 * u * t * c[4] + t * t * c[2]]); }
+    } else pts.push([c[1], c[2]]);
+  }
+  let inside = false;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const [ax, ay] = pts[i], [bx, by] = pts[j];
+    if ((ay > y) !== (by > y) && x < ((bx - ax) * (y - ay)) / (by - ay) + ax) inside = !inside;
+  }
+  return inside;
+}
+
+/**
+ * The strict https URL of linked text `el` if screen point `p` is on its glyphs as they are painted now, else null.
+ * Works on the painted item, not the element's box: that box is caller-supplied and may be far larger than the text.
+ * @param {import("./doc.js").Doc} doc
+ * @param {any} el
+ * @param {{ x: number, y: number }} p
+ * @param {{ x: number, y: number, scale: number }} view
+ * @param {{ time?: number }} [opts]
+ * @returns {string | null}
+ */
+export function paintedTextLinkAt(doc, el, p, view, opts = {}) {
+  const url = textLinkUrl(el);
+  if (!url) return null;
+  const items = [];
+  paintElement(doc, el, project(view), view, { fg: "#000000", bg: "#ffffff" }, items, opts);   // only the ink's alpha matters here
+  const it = items.find(i => i.t === "text");
+  if (!it || !it.color || !(it.size >= TEXT_MIN)) return null;
+  if (!(it.opacity * (hexToRgba(it.color)?.a ?? 1) >= LINK_MIN_ALPHA)) return null;
+  const local = f => rotate(p, { x: f.cx ?? 0, y: f.cy ?? 0 }, -(f.angle ?? 0));
+  if (it.clip && !inBox(local(it.clip), it.clip)) return null;
+  if (it.clipShape) {
+    const c = it.clipShape, q = local(c);
+    if (!inPath(c.cmds ?? clipPathCommands(c.shape, c.x, c.y, c.w, c.h, c.radius), q.x, q.y)) return null;
+  }
+  const q = local(it);
+  return glyphLines(it, el.fontFamily).some(l => q.x >= l.x0 && q.x <= l.x1 && q.y >= l.y - it.size && q.y <= l.y + it.size * 0.3) ? url : null;
+}
+
 // Paint one element into `out`. `P` maps scene → screen.
 export function paintElement(doc, el, P, view, theme, out, opts = {}) {
   const a = opts.time == null ? null : animState(el, opts.time);
@@ -575,16 +640,14 @@ export function paintElement(doc, el, P, view, theme, out, opts = {}) {
     } else {
       const [x, y] = QNoRot(el.x, el.y), c = centerOf(el), [cx, cy] = QNoRot(c.x, c.y);
       const color = standaloneTextInk(doc, el, theme);
-      out.push({ t: "text", id: el.id, font: fontClass(el.fontFamily), angle: angleOf(el) + aRot, cx, cy, x, y, text: el.text, size: el.fontSize * s * aScale, color, align: "left", lineHeight: el.lineHeight ?? 1.25, opacity, reveal: progress });
-      // Linked text (`text.link`, strict https only): underline each line so it reads as clickable.
-      if (textLinkUrl(el)) {
-        const lh = el.fontSize * (el.lineHeight ?? 1.25), lines = String(el.text).split("\n");
-        lines.forEach((line, i) => {
-          const lw = textWidth(line, el.fontSize, el.fontFamily);
-          if (!(lw > 0)) return;
-          const uy = el.y + i * lh + (lh + el.fontSize) / 2 + el.fontSize * 0.06;
-          out.push({ t: "path", id: el.id + ":link", cmds: [["M", ...Q(el.x, uy)], ["L", ...Q(el.x + lw, uy)]], stroke: color, width: Math.max(1, el.fontSize * s * aScale / 14), dash: null, opacity });
-        });
+      const it = { t: "text", id: el.id, font: fontClass(el.fontFamily), angle: angleOf(el) + aRot, cx, cy, x, y, text: el.text, size: el.fontSize * s * aScale, color, align: "left", lineHeight: el.lineHeight ?? 1.25, opacity, reveal: progress };
+      out.push(it);
+      // Linked text (`text.link`, strict https only): underline each line, turned with the text, so it reads as clickable.
+      if (color && textLinkUrl(el)) {
+        for (const l of glyphLines(it, el.fontFamily)) {
+          const y = l.y + it.size * 0.25, a = rotate({ x: l.x0, y }, { x: cx, y: cy }, it.angle), b = rotate({ x: l.x1, y }, { x: cx, y: cy }, it.angle);
+          out.push({ t: "path", id: el.id + ":link", cmds: [["M", a.x, a.y], ["L", b.x, b.y]], stroke: color, width: Math.max(1, it.size / 14), dash: null, opacity });
+        }
       }
     }
     return;

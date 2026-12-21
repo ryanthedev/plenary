@@ -108,6 +108,11 @@ describe("parseLinkCardUrl — GitHub file links", () => {
       "https://github.com/acme/../blob/main/a.js",                    // bad repo
       "https://github.com/acme/plenary/tree/main/src",                // tree, not a file
       "https://github.com/acme/plenary/blob/main/a%0aB.js",           // encoded control char
+      "https://github.com/acme/plenary/blob/main/f%ZZ",               // malformed escape
+      "https://github.com/acme/plenary/blob/main/a%2Fb%GG",           // encoded slash hidden by a malformed escape
+      "https://github.com/acme/plenary/blob/main/a%20b%2",            // valid then truncated escape
+      "https://github.com/acme/plenary/blob/main/%FF.js",             // not UTF-8
+      "https://github.com/acme/plenary/blob/ma%ZZin/a.js",            // malformed escape in the ref
       `https://github.com/acme/plenary/blob/${"r".repeat(256)}/a.js`, // ref too long
     ];
     for (const u of bad) {
@@ -166,6 +171,16 @@ describe("strict reusable https validation for ordinary text links", () => {
     }
   });
 
+  test("safeHttpsUrl accepts only hosts a browser accepts", () => {
+    for (const host of ["example.123", "999.999.999.999", "1.2.3", "01.2.3.4", "a.0x1f", "xn--.com", "xn--a.com", "xn--abc.com", `${"a.".repeat(130)}com`]) {
+      expect({ host, url: safeHttpsUrl(`https://${host}/`) }).toEqual({ host, url: null });
+    }
+    for (const host of ["1.2.3.4", "3m.com", "a.1b", "ab--c.com", "xn--mnchen-3ya.de", "xn--fsqu00a.xn--0zwm56d"]) {
+      expect(URL.canParse(`https://${host}/`)).toBe(true);
+      expect(safeHttpsUrl(`https://${host}/`)).toBe(`https://${host}/`);
+    }
+  });
+
   test("textLinkUrl only treats standalone text elements with a strict https link as linked text", () => {
     const linked = makeElement("text", { text: "Docs", link: "https://example.com/docs" });
     expect(textLinkUrl(linked)).toBe("https://example.com/docs");
@@ -194,7 +209,69 @@ describe("Editor — clickable linked text", () => {
     ed.pointerMove(center);
     expect(ed.cursor()).toBe("pointer");
     ed.pointerDown(center, { button: "left" });
+    expect(opened).toEqual([]);   // on release, not on press
+    ed.pointerUp(center, { button: "left" });
     expect(opened).toEqual(["https://example.com/docs"]);
+  });
+
+  test("a drag, a second finger, a cancel, or a link changed under the press never opens", () => {
+    const { ed, opened, center } = setup({ readOnly: true });
+    const far = { x: center.x + 40, y: center.y }, touch = id => ({ button: "left", pointerId: id, pointerType: "touch" });
+    const x0 = ed.view.x;
+    ed.pointerDown(center); ed.pointerMove(far); ed.pointerUp(far);
+    expect(ed.view.x).toBe(x0 + 40);   // the drag still pans
+    ed.view = { ...ed.view, x: x0 }; ed.cancelCamera();
+    ed.pointerDown(center); ed.pointerMove(far); ed.pointerMove(center); ed.pointerUp(center);   // out and back
+    ed.pointerDown(center, touch(1)); ed.pointerDown(far, touch(2)); ed.pointerUp(far, touch(2)); ed.pointerUp(center, touch(1));
+    ed.pointerDown(center, touch(1)); ed.pointerCancel(center, touch(1)); ed.pointerUp(center, touch(1));
+    ed.pointerDown(center);
+    ed.receive({ elements: [{ ...ed.doc.get("t1"), link: "https://evil.example", version: 99 }] });
+    ed.pointerUp(center);
+    expect(opened).toEqual([]);
+  });
+
+  test("Cmd+drag on linked text moves it and does not open; locked linked text still opens", () => {
+    const { ed, opened, center } = setup();
+    const m = { button: "left", cmd: true }, far = { x: center.x + 50, y: center.y };
+    ed.pointerDown(center, m); ed.pointerMove(far, m); ed.pointerUp(far, m);
+    expect(ed.doc.get("t1").x).toBeGreaterThan(100);
+    expect(opened).toEqual([]);
+    ed.receive({ elements: [{ ...ed.doc.get("t1"), locked: true, version: 99 }] });
+    ed.pointerDown(far, m); ed.pointerUp(far, m);
+    expect(opened.length).toBe(1);
+  });
+
+  test("only painted glyphs are a link: not empty, blank, transparent, tiny, hidden or oversized text", () => {
+    const at = { x: 110, y: 112 };
+    const hit = (fields, p = at, layers) => {
+      const el = makeElement("text", { id: "t", x: 100, y: 100, width: 600, height: 400, text: "Docs", fontSize: 20, link: "https://example.com", ...fields });
+      const ed = new Editor({ scene: { elements: [el], ...(layers ? { appState: { herdr: { layers } } } : {}) } });
+      return ed.textLinkAt(ed.toScreen(p))?.url ?? null;
+    };
+    expect(hit({})).toBe("https://example.com/");
+    for (const p of [{ x: 300, y: 112 }, { x: 110, y: 300 }, { x: 98, y: 112 }]) expect(hit({}, p)).toBeNull();   // in the box, off the text
+    for (const f of [{ text: "" }, { text: null }, { text: "   \n  " }, { text: "\u200b\u3164" }, { opacity: 0 }, { opacity: 1 },
+      { strokeColor: "transparent" }, { strokeColor: "#ff000000" }, { fontSize: 2 }]) expect({ f, url: hit(f) }).toEqual({ f, url: null });
+    expect(hit({ text: "      Docs" })).toBeNull();                    // leading blanks
+    expect(hit({ text: "\nDocs" })).toBeNull();                       // first line is empty
+    expect(hit({ text: "\nDocs" }, { x: 110, y: 137 })).not.toBeNull();
+    const layer = { id: "base", name: "L", visible: true, locked: false, opacity: 100 };
+    expect(hit({}, at, [layer])).not.toBeNull();
+    expect(hit({}, at, [{ ...layer, opacity: 0 }])).toBeNull();
+    expect(hit({}, at, [{ ...layer, visible: false }])).toBeNull();
+    // Clipped to an ellipse over its whole (oversized) box, the text near the corner isn't painted.
+    expect(hit({ customData: { effects: { clipShape: "ellipse" } } })).toBeNull();
+    expect(hit({ customData: { effects: { clipShape: "rect" } } })).not.toBeNull();
+  });
+
+  test("a link not yet revealed by the timeline can't be clicked", () => {
+    const { ed, center } = setup();
+    ed.receive({ elements: [{ ...ed.doc.get("t1"), version: 99, customData: { layer: "base", z: 0, anim: { preset: "fade", start: 1000, duration: 500 } } }] });
+    expect(ed.textLinkAt(center)).not.toBeNull();   // editing view
+    ed.scrub = 0;
+    expect(ed.textLinkAt(center)).toBeNull();
+    ed.scrub = 1500;
+    expect(ed.textLinkAt(center)).not.toBeNull();
   });
 
   test("editors select on plain click and open with Cmd/Ctrl+click", () => {
@@ -204,8 +281,10 @@ describe("Editor — clickable linked text", () => {
     expect(opened).toEqual([]);
     expect(ed.sel.has("t1")).toBe(true);
     ed.pointerDown(center, { button: "left", cmd: true });
+    ed.pointerUp(center, { button: "left", cmd: true });
     expect(opened).toEqual(["https://example.com/docs"]);
     ed.pointerDown(center, { button: "left", ctrl: true });
+    ed.pointerUp(center, { button: "left", ctrl: true });
     expect(opened.length).toBe(2);
   });
 
@@ -213,7 +292,38 @@ describe("Editor — clickable linked text", () => {
     const { ed, opened, center } = setup({ readOnly: true, link: "javascript:alert(1)" });
     expect(ed.doc.get("t1").link).toBe("javascript:alert(1)");
     ed.pointerDown(center, { button: "left" });
+    ed.pointerUp(center, { button: "left" });
     expect(opened).toEqual([]);
+  });
+
+  test("the underline turns with rotated text, and its glyphs stay clickable", () => {
+    const el = makeElement("text", { id: "r", x: 100, y: 100, width: 200, height: 25, text: "Docs", fontSize: 20, angle: Math.PI / 2, link: "https://example.com" });
+    const ed = new Editor({ scene: { elements: [el] } });
+    ed.view = { x: 0, y: 0, scale: 1 };
+    const [[, ax, ay], [, bx, by]] = paintScene(ed.doc, ed.view, LIGHT).find(it => it.id === "r:link").cmds;
+    // A quarter turn about the box centre (200, 112.5): the text runs downwards from (200, 12.5), the underline on its left.
+    expect(bx).toBeCloseTo(ax); expect(ax).toBeLessThan(200);
+    expect(ay).toBeCloseTo(12.5); expect(by).toBeGreaterThan(ay + 20);
+    expect(ed.textLinkAt({ x: 200, y: 25 })?.url).toBe("https://example.com/");
+    expect(ed.textLinkAt({ x: 110, y: 112 })).toBeNull();
+  });
+
+  test("text without content paints no underline", () => {
+    const els = [null, "", "  "].map((text, i) => makeElement("text", { id: `n${i}`, text, link: "https://example.com" }));
+    expect(paintScene(new Doc({ elements: els }), { x: 0, y: 0, scale: 1 }, LIGHT).filter(it => it.t === "path")).toEqual([]);
+  });
+
+  test("editing a pasted URL moves its link along; a custom label keeps its link", () => {
+    const ed = new Editor();
+    ed.paste("https://example.com/old");
+    const id = ed.doc.live()[0].id;
+    const edit = v => { ed.beginText(ed.doc.get(id), { x: 0, y: 0 }); ed.setText(v); ed.commitText(); return ed.doc.get(id).link; };
+    expect(edit("https://example.com/new")).toBe("https://example.com/new");
+    expect(edit("just words")).toBeNull();
+
+    const { ed: ed2 } = setup();
+    ed2.beginText(ed2.doc.get("t1"), { x: 0, y: 0 }); ed2.setText("https://other.example"); ed2.commitText();
+    expect(ed2.doc.get("t1").link).toBe("https://example.com/docs");
   });
 
   test("linked text renders an underline; plain text does not", () => {

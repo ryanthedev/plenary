@@ -14,7 +14,7 @@ import {
   bbox, unionBox, inBox, boxInBox, center, normalize, hits, hitTest, shapeAt, bindTargetAt, bindingAt as resolveBindingAt, resolvedPoints, drawnPoints, curveThrough, settle, fileScene, portAt, mapIntoBox, segmentsIntersect,
   bounds, corners, rotate, rotateAbout, angleOf, centerOf, toLocal, toWorld as elToWorld, normAngle,
 } from "./geometry.js";
-import { paintScene, project, rectCmds, withAlpha, paintSnapIndicator, paintHoverHighlight, outlineBoxCmds } from "./render.js";
+import { paintScene, paintedTextLinkAt, project, rectCmds, withAlpha, paintSnapIndicator, paintHoverHighlight, outlineBoxCmds } from "./render.js";
 import {
   getPreset, getEasing, timelineEnd, stepTimeline, effectiveAnimTime,
   MAX_CUES, MAX_CUE_LABEL, MIN_CLIP_DURATION,
@@ -25,7 +25,7 @@ import { labelHostHeight, labelHostWidth, fitLabelFontSize } from "./text.js";
 import { isMermaid, mermaidToElements } from "./mermaid.js";
 import { itemFromElements } from "./library.js";
 import { parseExcalidraw, toExcalidrawClipboard, remapExcalidrawIds } from "./excalidraw.js";
-import { parseLinkCardUrl, buildLinkCard, parseLinkCardFromElement, isPointInLinkCardOpenAction, textLinkUrl, safeHttpsUrl } from "./link-card.js";
+import { parseLinkCardUrl, buildLinkCard, parseLinkCardFromElement, isPointInLinkCardOpenAction, linkAfterTextEdit, safeHttpsUrl } from "./link-card.js";
 import { parseEmbedUrl, buildEmbedElement, parseEmbedFromElement } from "./embed.js";
 import { alignElements, distributeElements, tidyElements, computeSmartGuides } from "./layout.js";
 import { isContainer, childrenOfContainer, findContainingFrame, expandContainerBounds, buildSwimlane } from "./containers.js";
@@ -69,6 +69,7 @@ const STALE_POINTER_MS = 15_000; // M5: prune orphaned pointers from missed poin
 const OP_CHUNK_TARGET_BYTES = 512 * 1024;  // target UTF-8 JSON bytes per emitted op (well below 1 MB protocol MAX_OP_BYTES)
 const MAX_ELEMENT_OP_BYTES = 950_000;      // single-element wire cap (headroom for wrapper & version fields)
 const OP_WRAPPER_BYTES = 16;               // {"elements":[]}
+export const HANDLE_GESTURES = new Set(["resize", "rotate", "point"]);   // a press on a selection handle, not on what is under it
 const DRAWING_TOOLS = new Set(["rectangle", "diamond", "ellipse", "arrow", "line", "freedraw", "text", "frame"]);
 const RESIZE_CURSOR = { n: "ns-resize", s: "ns-resize", e: "ew-resize", w: "ew-resize", nw: "nwse-resize", se: "nwse-resize", ne: "nesw-resize", sw: "nesw-resize" };
 
@@ -457,11 +458,13 @@ export class Editor {
     if (this.readOnly && m.button !== "middle" && !m.space && typeof this.onOpenLink === "function") {
       const linkHit = this.linkCardAt(p, { badgeOnly: !(m.cmd || m.ctrl) });
       if (linkHit) { this.onOpenLink(linkHit.card.url, linkHit.el, linkHit.card); return; }
-      const textHit = this.textLinkAt(p);   // viewers open linked text with a plain click
-      if (textHit) { this.onOpenLink(textHit.url, textHit.el, null); return; }
     }
+    // Linked text opens on release (pointerUp): a plain click for viewers, Cmd/Ctrl+click for editors (a plain click
+    // selects, double-click edits). The press still starts its usual gesture, so a drag pans or moves as ever.
+    const pressLink = typeof this.onOpenLink === "function" && (m.button ?? "left") === "left" && !m.space && !(m.clickCount >= 2)
+      && (this.readOnly || (this.tool === "select" && (m.cmd || m.ctrl))) ? this.textLinkAt(p) : null;
     if (this.readOnly || m.button === "middle" || this.tool === "hand" || m.space) {
-      this.g = { kind: "pan", start: p, view: { ...this.view }, pointerId: pid, pointerType: type, maxMove: 0 };
+      this.g = { kind: "pan", start: p, view: { ...this.view }, pointerId: pid, pointerType: type, maxMove: 0, link: pressLink };
       return;
     }
 
@@ -488,16 +491,16 @@ export class Editor {
         this.onOpenLink(linkHit.card.url, linkHit.el, linkHit.card);
         return;
       }
-      // Editors open linked text with Cmd/Ctrl+click; a plain click still selects, double-click still edits.
-      const textHit = (m.cmd || m.ctrl) && !(m.clickCount >= 2) ? this.textLinkAt(p) : null;
-      if (textHit && typeof this.onOpenLink === "function") {
-        this.onOpenLink(textHit.url, textHit.el, null);
-        return;
-      }
     }
 
     switch (this.tool) {
-      case "select": this.downSelect(p, w, m); break;
+      case "select":
+        this.downSelect(p, w, m);
+        if (pressLink) {
+          if (!this.g) this.g = { kind: "press" };   // locked text starts no gesture of its own
+          if (!HANDLE_GESTURES.has(this.g.kind)) this.g.link = pressLink;
+        }
+        break;
       case "text": return this.beginText(null, w);
       case "laser": {
         const laserStart = this.laser.length;
@@ -510,6 +513,9 @@ export class Editor {
     }
     if (this.g) { this.g.pointerId = pid; this.g.pointerType = type; this.g.maxMove = 0; }
   }
+
+  // How far a press may travel (screen px) and still be a click or tap.
+  dragSlop(pointerType = this.lastPointerType) { return DRAG_SLOP * this.slopScale(pointerType); }
 
   tol(pointerType = this.lastPointerType) { return (SNAP * this.slopScale(pointerType)) / this.view.scale; }
 
@@ -691,7 +697,11 @@ export class Editor {
     const g = this.g; if (!g || g.kind === "poly") return;   // a click-by-click line keeps going
     if (g.pointerId != null && m.pointerId != null && g.pointerId !== pid) return;
     this.g = null; this.guides = []; this.clearSnapPreview();
-    return this.finishSingleGesture(g, p, m);
+    this.finishSingleGesture(g, p, m);
+    if (g.link && Math.max(g.maxMove ?? 0, Math.hypot(p.x - this.downAt.p.x, p.y - this.downAt.p.y)) < this.dragSlop(type)) {
+      const now = this.textLinkAt(p);   // the board may have changed under the press: open only what is still there
+      if (now && now.el.id === g.link.el.id && now.url === g.link.url) this.onOpenLink(now.url, now.el, null);
+    }
   }
 
   pointerCancel(p, m = {}) {
@@ -991,8 +1001,7 @@ export class Editor {
   }
 
   moveSel(g, p, w, m) {
-    const dragSlop = DRAG_SLOP * this.slopScale(g.pointerType ?? m.pointerType);
-    if (!g.moved && Math.hypot(p.x - g.p.x, p.y - g.p.y) < dragSlop) return;
+    if (!g.moved && Math.hypot(p.x - g.p.x, p.y - g.p.y) < this.dragSlop(g.pointerType ?? m.pointerType)) return;
     if (!g.moved) {
       g.moved = true;
       // Alt-drag leaves copies behind (the originals move).
@@ -1340,6 +1349,7 @@ export class Editor {
     this.transact(tx => {
       const el = t.isNew ? tx.add(t.draft) : tx.get(t.id);
       if (!el) return;
+      el.link = linkAfterTextEdit(el, value);
       el.text = el.originalText = value;
       if (el.containerId) {
         const host = tx.get(el.containerId);
@@ -1653,11 +1663,11 @@ export class Editor {
     return { el: hit, card };
   }
 
-  // Return `{ el, url }` if screen point `p` hits a standalone text element with a strict https `link`.
+  // Return `{ el, url }` if screen point `p` is on the painted glyphs of a standalone text element with a strict https `link`.
   textLinkAt(p) {
     if (!p) return null;
     const hit = hitTest(this.doc, this.toWorld(p), this.tol());
-    const url = textLinkUrl(hit);
+    const url = hit ? paintedTextLinkAt(this.doc, hit, p, this.view, { time: this.paintTime() ?? undefined }) : null;
     return url ? { el: hit, url } : null;
   }
 
@@ -2454,14 +2464,18 @@ export class Editor {
     return outlineBoxCmds(this.doc, el, this.view, padPx / this.view.scale);
   }
 
-  displayList(theme) {
+  // The timeline time to paint at, or null for the editing view.
+  paintTime() {
     const explicitPlay = !!this.play?.explicit || this.userTimeline;
-    const rawTime = this.time();
-    const time = effectiveAnimTime(rawTime, this.duration(), this.reducedMotion, explicitPlay);
+    return effectiveAnimTime(this.time(), this.duration(), this.reducedMotion, explicitPlay);
+  }
+
+  displayList(theme) {
+    const time = this.paintTime();
     const items = paintScene(this.doc, this.view, theme, { time: time ?? undefined, clip: this.size ? { w: this.size.w, h: this.size.h } : null });
-    if (this.text) { const hide = this.text.id; for (let i = items.length - 1; i >= 0; i--) if (items[i].id === hide && items[i].t === "text") items.splice(i, 1); }
+    if (this.text) { const hide = this.text.id; for (let i = items.length - 1; i >= 0; i--) if ((items[i].id === hide && items[i].t === "text") || items[i].id === hide + ":link") items.splice(i, 1); }
     if (this.erasing.size) for (const it of items) if (this.erasing.has(it.id)) it.opacity = (it.opacity ?? 1) * 0.25;
-    if (rawTime != null) return items;   // playback: the board only
+    if (time != null) return items;   // playback: the board only
     const P = project(this.view), acc = theme.accent;
     if (this.hover && !this.sel.has(this.hover)) {
       const el = this.doc.get(this.hover);

@@ -47,6 +47,9 @@ describe("plenary-client v2 validators & normalizeElement", () => {
     for (const bad of ["javascript:alert(1)", "http://example.com", "https://u:p@example.com", "https://example.com:81", "https://example.com/a b", 7]) {
       expect(() => normalizeElement({ id: "lt3", type: "text", x: 0, y: 0, text: "x", link: bad })).toThrow(/link must be/);
     }
+    // Only standalone text links are clickable, so only they are restricted.
+    expect(normalizeElement({ id: "r", type: "rectangle", link: "http://intranet/wiki" }).link).toBe("http://intranet/wiki");
+    expect(normalizeElement({ id: "lb", type: "text", text: "x", containerId: "r", link: "http://intranet/wiki" }).link).toBe("http://intranet/wiki");
   });
 
   test("MCP tool descriptions distinguish rich cards from compact text.link", () => {
@@ -60,6 +63,7 @@ describe("plenary-client v2 validators & normalizeElement", () => {
     expect(link.type).toEqual(["string", "null"]);
     expect(link.description).toContain("strict https://");
     expect(link.description).toContain("add_link_card");
+    expect(link.description).toContain("standalone text");
   });
 
   test("normalizeElement allows layer, anim, startBinding/endBinding, and crop while stripping internal fields", () => {

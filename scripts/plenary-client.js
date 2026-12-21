@@ -132,15 +132,16 @@ function assertString(val, name, { allowNull = false } = {}) {
 }
 
 /**
- * Validate an ordinary element `link` (e.g. a compact clickable `text.link`): `null` clears it,
- * otherwise it must be a strict `https://` URL. Returns the normalized URL.
+ * Validate an element `link`; `null` clears it. On standalone text (the only clickable compact link) it must be a
+ * strict `https://` URL and is returned normalized. Other elements only store theirs, so any string is kept as is.
+ * @param {{ type: string, containerId?: string | null }} el
  * @param {unknown} val
  * @param {string} [name]
  * @returns {string | null}
  */
-function assertLink(val, name = "link") {
+function assertLink(el, val, name = "link") {
   const raw = assertString(val, name, { allowNull: true });
-  if (raw === null) return null;
+  if (raw === null || el.type !== "text" || el.containerId) return raw;
   const url = safeHttpsUrl(raw);
   if (!url) {
     throw new PlenaryError(`${name} must be a strict https:// URL (no credentials, ports, whitespace, quotes, angle brackets, or control characters)`, { code: "bad-request" });
@@ -389,7 +390,7 @@ export function normalizeElement(raw) {
   for (const k of ["strokeColor", "backgroundColor", "fillStyle", "strokeStyle"]) {
     if (raw[k] !== undefined) fields[k] = assertString(raw[k], k);
   }
-  if (raw.link !== undefined) fields.link = assertLink(raw.link, "link");
+  if (raw.link !== undefined) fields.link = assertLink({ type, containerId: raw.containerId }, raw.link);
   if (raw.locked !== undefined) fields.locked = assertBoolean(raw.locked, "locked");
   if (raw.roundness !== undefined) fields.roundness = assertRoundness(raw.roundness, "roundness");
   if (raw.crop !== undefined) fields.crop = validateCrop(raw.crop, "crop");
@@ -537,7 +538,7 @@ function applyElementPatch(existing, rawPatch) {
     }
   }
   if (rawPatch.link !== undefined) {
-    next.link = assertLink(rawPatch.link, "link");
+    next.link = assertLink(next, rawPatch.link);
     mutated = true;
   }
   if (rawPatch.locked !== undefined) {

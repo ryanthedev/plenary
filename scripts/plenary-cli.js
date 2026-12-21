@@ -65,8 +65,8 @@ Commands:
 Links:
   add-link-card makes a rich provider card: GitHub issue/PR/discussion or file
   (https://github.com/<owner>/<repo>/blob/<ref>/<path>[#L21|#L21-L40]), Linear, Jira, or Azure DevOps.
-  For any other strict https:// URL, add a compact clickable text link: add-elements with
-  {"type":"text","text":"...","link":"https://..."}.
+  For any other strict https:// URL, add a compact clickable link on standalone text (no containerId):
+  add-elements --board <id> --elements '[{"type":"text","x":0,"y":0,"text":"Docs","link":"https://example.com/docs"}]'
 
 Aliases: snake_case command names (e.g. list_boards, read_board, set_moderation) are also accepted.`;
 

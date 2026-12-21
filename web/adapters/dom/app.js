@@ -73,6 +73,7 @@ import {
   buildDeepLink,
 } from "../../core/settings.js";
 import { hitTest, toLocal } from "../../../packages/core/geometry.js";
+import { HANDLE_GESTURES } from "../../../packages/core/editor.js";
 
 const RAW_BOARD_ID_RE = /^(?:b-[a-z0-9]{8,}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 const CONTROL_BIDI_RE = /[\p{Cc}\u2028\u2029\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]/gu;
@@ -674,6 +675,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
       const hit = hitElementAt(point);
       if (!hit) return;
       const { hitEl, hitStream, ed } = hit;
+      linkPress = null;
       S.pointerCancel(point, { pointerId, pointerType: "touch", button: "left" });
       const canSelectHit = hitStream === "board"
         ? S.role === "presenter"
@@ -691,6 +693,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   });
   canvas.addEventListener("contextmenu", e => {
     e.preventDefault();
+    linkPress = null;
     dismissOverlays();
     const p = at(e);
     const w = worldAt(p);
@@ -919,22 +922,27 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     if (typeof opener === "function") opener.call(globalThis.window ?? globalThis, url, "_blank", "noopener,noreferrer");
     return true;
   }
-  function findTextLinkHit(p) {
-    for (const ed of [S.eds.notes, S.eds.board]) {
-      const hit = ed.textLinkAt(p);
-      if (hit) return hit;
-    }
-    return null;
+  // A press on linked text, opened by its release if it stayed a click or tap: movement, a second pointer, a cancelled
+  // pointer, a context menu, a long press and Escape all drop it. The press still reaches the session (a drag pans).
+  /** @type {{ pointerId: number, x: number, y: number, slop: number, id: string, url: string } | null} */
+  let linkPress = null;
+  const isLinkTap = (e, p) => !!linkPress && (e.pointerId ?? 0) === linkPress.pointerId && Math.hypot(p.x - linkPress.x, p.y - linkPress.y) < linkPress.slop;
+  function armLinkPress(e, p, hit) {
+    const ed = S.gesture ? S.eds[S.gesture] : null, pointerId = e.pointerId ?? 0;
+    // No gesture: a press the session refused (someone else's note). Otherwise it must be the only pointer, off the handles, not a palm.
+    if (ed && (!ed.g || ed.pointers.size !== 1 || !ed.pointers.has(pointerId) || HANDLE_GESTURES.has(ed.g.kind))) return;
+    if (!ed) S.flash = null;   // the "someone else's note" notice is about editing it, not opening its link
+    linkPress = { pointerId, x: p.x, y: p.y, slop: S.eds.board.dragSlop(e.pointerType || "mouse"), id: hit.el.id, url: hit.url };
   }
   function findLinkCardHit(p, { badgeOnly = true } = {}) {
-    for (const ed of [S.eds.notes, S.eds.board]) {
+    for (const ed of S.paintedEditors().reverse()) {
       const hit = ed.linkCardAt(p, { badgeOnly });
       if (hit) return hit;
     }
     return null;
   }
   function findEmbedHit(p, { playOnly = true } = {}) {
-    for (const ed of [S.eds.notes, S.eds.board]) {
+    for (const ed of S.paintedEditors().reverse()) {
       const w = ed.toWorld(p);
       const hit = hitTest(ed.doc, w, ed.tol());
       if (!hit) continue;
@@ -954,12 +962,14 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   // Pointer input: core Editor owns multi-touch (pinch-zoom/pan, 2/3-finger tap undo/redo, palm rejection).
   canvas.addEventListener("pointerdown", e => {
     lastPointerTouch = e.pointerType === "touch";
+    linkPress = null;
     canvas.focus(); canvas.setPointerCapture?.(e.pointerId); e.preventDefault();
     if (ui.sheet) setSheet(null, { restore: false });
     if (ui.colorPicker && !isPhone()) { cancelActiveSampler(); ui.colorPicker = null; chromeDirty = true; }
     clicks = Math.max(e.detail || 0, countClick(e));
     if (S.tool === "image") { openPicker(); return; }
     const p = at(e);
+    let textLink = null;
     if (e.button === 0 && !space && (S.tool === "select" || S.tool === "hand" || !S.may())) {
       const badgeOnly = !(e.metaKey || e.ctrlKey) && clicks < 2;
       const linkHit = findLinkCardHit(p, { badgeOnly });
@@ -969,12 +979,8 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
         return;
       }
       // Linked text: a plain click for viewers, Cmd/Ctrl+click for editors (plain click selects, double-click edits).
-      const textLinkHit = clicks < 2 && (!S.may() || e.metaKey || e.ctrlKey) ? findTextLinkHit(p) : null;
-      if (textLinkHit && openSafeTextLink(textLinkHit.url)) {
-        chromeDirty = true;
-        return;
-      }
-      const embedHit = findEmbedHit(p, { playOnly: clicks < 2 });
+      textLink = clicks < 2 && (!S.may() || e.metaKey || e.ctrlKey) ? S.textLinkAt(p) : null;
+      const embedHit = textLink ? null : findEmbedHit(p, { playOnly: clicks < 2 });
       if (embedHit) {
         embedOverlay.activate(embedHit.el.id);
         chromeDirty = true;
@@ -982,10 +988,12 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
       }
     }
     S.pointerDown(p, pmods(e));
+    if (textLink) armLinkPress(e, p, textLink);
     longPress.onPointerDown(e, p);
     if (collab && S.tool === "laser" && e.button === 0 && S.ed.pointers.size <= 1) collab.laser(worldAt(p));
   });
   canvas.addEventListener("pointermove", e => {
+    if (linkPress && (e.pointerId ?? 0) === linkPress.pointerId && !isLinkTap(e, at(e))) linkPress = null;
     const highRate = S.gesture && (S.tool === "freedraw" || S.tool === "highlighter" || S.tool === "laser");
     const coalesced = highRate && typeof e.getCoalescedEvents === "function" ? e.getCoalescedEvents() : null;
     if (coalesced && coalesced.length > 0) {
@@ -1009,11 +1017,16 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   });
   canvas.addEventListener("pointerup", e => {
     longPress.onPointerUp(e);
-    S.pointerUp(at(e), pmods(e)); chromeDirty = true;
+    const p = at(e), tapped = isLinkTap(e, p) ? linkPress : null;
+    linkPress = null;
+    S.pointerUp(p, pmods(e)); chromeDirty = true;
+    const link = tapped && S.textLinkAt(p);   // the board may have changed under the press: open only what is still there
+    if (link && link.el.id === tapped.id && link.url === tapped.url) openSafeTextLink(link.url);
     collabTick();
   });
   canvas.addEventListener("pointercancel", e => {
     longPress.onPointerCancel(e);
+    linkPress = null;
     S.pointerCancel(at(e), pmods(e)); chromeDirty = true;
     collabTick();
   });
@@ -1061,6 +1074,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     if (e.defaultPrevented) return;
     const t = e.target;
     const k0 = keyName(e), m0 = mods(e);
+    if (e.key === "Escape") linkPress = null;
     const resolved = resolveKeybind(userSettings, e);
     if (resolved?.kind === "action" && resolved.action === "action.views" && viewsMenu.isOpen()) {
       e.preventDefault(); e.stopPropagation?.();

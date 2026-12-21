@@ -62,6 +62,12 @@ Commands:
   export-compliance-data  [--scope <board|tenant>] [--board <id>] [--tenant-id <id>]
   gdpr-erase-user         --user-id <id> --confirm [--tenant-id <id>]
 
+Links:
+  add-link-card makes a rich provider card: GitHub issue/PR/discussion or file
+  (https://github.com/<owner>/<repo>/blob/<ref>/<path>[#L21|#L21-L40]), Linear, Jira, or Azure DevOps.
+  For any other strict https:// URL, add a compact clickable text link: add-elements with
+  {"type":"text","text":"...","link":"https://..."}.
+
 Aliases: snake_case command names (e.g. list_boards, read_board, set_moderation) are also accepted.`;
 
 const COMMAND_ALIASES = {

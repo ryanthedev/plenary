@@ -13,7 +13,7 @@ import { spatialIndex } from "./spatial.js";
 import { animState } from "./anim.js";
 import { labelLines, textWidth } from "./text.js";
 import { cornerRadius, roundPolygon, fillLines, arrowheadCmds, fontClass, FONT_FAMILY } from "./style.js";
-import { parseLinkCardFromElement, linkCardOpenBadgeRect } from "./link-card.js";
+import { parseLinkCardFromElement, linkCardOpenBadgeRect, textLinkUrl } from "./link-card.js";
 import { parseEmbedFromElement } from "./embed.js";
 import { effectsOf, clipPathCommands } from "./effects.js";
 import { metaOf, formatMetaBadgeText } from "./metadata.js";
@@ -576,6 +576,16 @@ export function paintElement(doc, el, P, view, theme, out, opts = {}) {
       const [x, y] = QNoRot(el.x, el.y), c = centerOf(el), [cx, cy] = QNoRot(c.x, c.y);
       const color = standaloneTextInk(doc, el, theme);
       out.push({ t: "text", id: el.id, font: fontClass(el.fontFamily), angle: angleOf(el) + aRot, cx, cy, x, y, text: el.text, size: el.fontSize * s * aScale, color, align: "left", lineHeight: el.lineHeight ?? 1.25, opacity, reveal: progress });
+      // Linked text (`text.link`, strict https only): underline each line so it reads as clickable.
+      if (textLinkUrl(el)) {
+        const lh = el.fontSize * (el.lineHeight ?? 1.25), lines = String(el.text).split("\n");
+        lines.forEach((line, i) => {
+          const lw = textWidth(line, el.fontSize, el.fontFamily);
+          if (!(lw > 0)) return;
+          const uy = el.y + i * lh + (lh + el.fontSize) / 2 + el.fontSize * 0.06;
+          out.push({ t: "path", id: el.id + ":link", cmds: [["M", ...Q(el.x, uy)], ["L", ...Q(el.x + lw, uy)]], stroke: color, width: Math.max(1, el.fontSize * s * aScale / 14), dash: null, opacity });
+        });
+      }
     }
     return;
   }
@@ -955,7 +965,7 @@ function paintProviderEmblem(el, provider, ix, iy, size, fg, Q, s, out, opacity)
   out.push({ t: "path", id: el.id + ":ic", cmds: cardPolyCmds(el, [pt(0.50, 0.54), pt(0.68, 0.72), pt(0.50, 0.84), pt(0.32, 0.72)], Q), fill: fg, opacity });
 }
 
-/** Paint a Jira, Linear, or GitHub rich link card with pure vector display-list items. */
+/** Paint a Jira, Linear, Azure DevOps, or GitHub (issue/PR/discussion/file) rich link card with pure vector display-list items. */
 function paintLinkCard(el, card, Q, QNoRot, view, theme, out, { opacity, progress, aRot, aScale, glow, allText }) {
   const b = bbox(el);
   const s = view.scale;
@@ -1039,7 +1049,7 @@ function paintLinkCard(el, card, Q, QNoRot, view, theme, out, { opacity, progres
 
   // Header row: monospace key pill + subtitle
   const pillFontSize = Math.min(11, Math.max(8, b.h * 0.105));
-  const pillLabel = card.provider === "github" ? `${card.kind} ${card.shortKey}` : card.shortKey;
+  const pillLabel = card.provider === "github" ? `${card.kind} ${card.shortKey}`.trim() : card.shortKey;
   const pillPadX = 6;
   const pillH = Math.min(20, iconSize, Math.max(12, iconSize - 2));
   const pillTextW = textWidth(pillLabel, pillFontSize, FONT_FAMILY.mono);

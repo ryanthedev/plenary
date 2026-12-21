@@ -1,0 +1,245 @@
+// GitHub file link cards (/blob/<ref>/<path>#L21[-L40]) and compact clickable text links (`text.link`).
+import { describe, test, expect } from "bun:test";
+import {
+  parseLinkCardUrl,
+  parseStrictHttpsUrl,
+  safeHttpsUrl,
+  safeLinkCardUrl,
+  textLinkUrl,
+  buildLinkCard,
+  parseLinkCardFromElement,
+  isLinkCard,
+} from "../../packages/core/link-card.js";
+import { opProblem } from "../../packages/protocol/envelope.js";
+import { Doc } from "../../packages/core/doc.js";
+import { Editor } from "../../packages/core/editor.js";
+import { paintScene } from "../../packages/core/render.js";
+import { LIGHT } from "../../packages/core/export.js";
+import { makeElement } from "../../packages/core/model.js";
+
+describe("parseLinkCardUrl — GitHub file links", () => {
+  test("single line anchor: shows filename and line, keeps the exact URL", () => {
+    const url = "https://github.com/acme/plenary/blob/main/packages/core/link-card.js#L21";
+    const res = parseLinkCardUrl(url);
+    expect(res).toMatchObject({
+      provider: "github",
+      kind: "File",
+      key: "acme/plenary/blob/main/packages/core/link-card.js#L21",
+      shortKey: "L21",
+      subtitle: "acme/plenary@main",
+      title: "link-card.js · L21",
+      url,
+      displayUrl: "github.com/acme/plenary/blob/main/packages/core/link-card.js#L21",
+    });
+    expect(res.file).toEqual({
+      owner: "acme", repo: "plenary", ref: "main", path: "packages/core/link-card.js",
+      filename: "link-card.js", lines: { start: 21, end: 21 },
+    });
+  });
+
+  test("line range, commit-sha ref, www host canonicalized, query preserved", () => {
+    const sha = "0123456789abcdef0123456789abcdef01234567";
+    const res = parseLinkCardUrl(`https://www.github.com/acme/plenary/blob/${sha}/src/app.ts?plain=1#L21-L40`);
+    expect(res.title).toBe("app.ts · L21–L40");
+    expect(res.shortKey).toBe("L21–L40");
+    expect(res.file.lines).toEqual({ start: 21, end: 40 });
+    expect(res.file.ref).toBe(sha);
+    expect(res.url).toBe(`https://github.com/acme/plenary/blob/${sha}/src/app.ts?plain=1#L21-L40`);
+  });
+
+  test("no anchor: filename only; same-line range collapses; column form keeps URL", () => {
+    const readme = parseLinkCardUrl("https://github.com/acme/plenary/blob/main/README.md");
+    expect(readme.title).toBe("README.md");
+    expect(readme.shortKey).toBe("");
+    expect(readme.file.lines).toBeNull();
+
+    const same = parseLinkCardUrl("https://github.com/acme/plenary/blob/main/a.js#L7-L7");
+    expect(same.title).toBe("a.js · L7");
+
+    const cols = parseLinkCardUrl("https://github.com/acme/plenary/blob/main/a.js#L5C3-L9C12");
+    expect(cols.title).toBe("a.js · L5–L9");
+    expect(cols.url).toBe("https://github.com/acme/plenary/blob/main/a.js#L5C3-L9C12");
+  });
+
+  test("percent-encoded file names are decoded and sanitized for display", () => {
+    const res = parseLinkCardUrl("https://github.com/acme/plenary/blob/main/app/%5Bid%5D/page%20one.tsx#L3");
+    expect(res.title).toBe("[id]/page one.tsx".split("/").pop() + " · L3");
+    expect(res.file.path).toBe("app/[id]/page one.tsx");
+    expect(res.url).toBe("https://github.com/acme/plenary/blob/main/app/%5Bid%5D/page%20one.tsx#L3");
+  });
+
+  test("re-parsing the canonical URL is stable (cards re-validate el.link)", () => {
+    for (const u of [
+      "https://github.com/acme/plenary/blob/main/packages/core/link-card.js#L21",
+      "https://www.github.com/acme/plenary/blob/v1.2.0/src/a.ts#L21-L40",
+      "https://github.com/acme/plenary/blob/main/README.md",
+    ]) {
+      const parsed = parseLinkCardUrl(u);
+      expect(parseLinkCardUrl(parsed.url)).toEqual(parsed);
+      expect(safeLinkCardUrl(u)).toBe(parsed.url);
+    }
+  });
+
+  test("rejects malformed GitHub file links", () => {
+    const bad = [
+      "https://github.com/acme/plenary/blob/main",                    // no path
+      "https://github.com/acme/plenary/blob/main/",                   // empty path
+      "https://github.com/acme/plenary/blob/main/src/",               // directory (trailing slash)
+      "https://github.com/acme/plenary/blob/main//a.js",              // empty segment
+      "https://github.com/acme/plenary/blob/main/../secret.js",       // traversal
+      "https://github.com/acme/plenary/blob/main/%2e%2e/secret.js",   // encoded traversal
+      "https://github.com/acme/plenary/blob/main/a%2Fb.js",           // encoded slash
+      "https://github.com/acme/plenary/blob/main/a%5Cb.js",           // encoded backslash
+      "https://github.com/acme/plenary/blob/%2e%2e/a.js",             // traversal ref
+      "https://github.com/acme/plenary/blob/main/a.js#L0",            // line 0
+      "https://github.com/acme/plenary/blob/main/a.js#L40-L21",       // reversed range
+      "https://github.com/acme/plenary/blob/main/a.js#L21-40",        // missing L on end
+      "https://github.com/acme/plenary/blob/main/a.js#L21-",          // dangling range
+      "https://github.com/acme/plenary/blob/main/a.js#Labc",          // not a number
+      "https://github.com/acme/plenary/blob/main/a.js#L012",          // leading zero
+      "https://github.com/acme/plenary/blob/main/a.js#L12345678",     // absurd line number
+      "https://github.com/acme/plenary/blob/main/a.js#L1#L2",         // double hash
+      "https://github.com/acme/plenary/blob/main/a.js#install",       // non-line anchor
+      "http://github.com/acme/plenary/blob/main/a.js#L1",             // not https
+      "https://github.com:443/acme/plenary/blob/main/a.js#L1",        // explicit port
+      "https://me@github.com/acme/plenary/blob/main/a.js#L1",         // userinfo
+      "https://github.com/acme/plenary/blob/main/a.js#L1 extra",      // whitespace
+      "https://github.com/-acme/plenary/blob/main/a.js",              // bad owner
+      "https://github.com/acme/../blob/main/a.js",                    // bad repo
+      "https://github.com/acme/plenary/tree/main/src",                // tree, not a file
+      "https://github.com/acme/plenary/blob/main/a%0aB.js",           // encoded control char
+      `https://github.com/acme/plenary/blob/${"r".repeat(256)}/a.js`, // ref too long
+    ];
+    for (const u of bad) {
+      expect({ u, parsed: parseLinkCardUrl(u) }).toEqual({ u, parsed: null });
+    }
+  });
+
+  test("issue/PR/discussion parsing is unchanged", () => {
+    expect(parseLinkCardUrl("https://github.com/acme/plenary/issues/30")?.kind).toBe("Issue");
+    expect(parseLinkCardUrl("https://github.com/acme/plenary/pull/42/files")?.kind).toBe("PR");
+    expect(parseLinkCardUrl("https://github.com/acme/plenary/issues/30/extra/more")).toBeNull();
+  });
+});
+
+describe("GitHub file link cards — build, protocol, render", () => {
+  test("builds a protocol-valid card that renders the filename, lines, and repo@ref", () => {
+    const url = "https://github.com/acme/plenary/blob/main/packages/core/link-card.js#L21-L40";
+    const card = buildLinkCard(url, { x: 0, y: 0, id: "gh-file" });
+    expect(card).not.toBeNull();
+    expect(card.link).toBe(url);
+    expect(card.customData.linkCard).toMatchObject({ provider: "github", kind: "File", title: "link-card.js · L21–L40" });
+    expect(isLinkCard(card)).toBe(true);
+    expect(parseLinkCardFromElement(card)?.file?.lines).toEqual({ start: 21, end: 40 });
+    expect(opProblem({ t: "op", stream: "board", id: "c1:1", sentAt: 0, op: { elements: [card] } })).toBeNull();
+
+    const texts = paintScene(new Doc({ elements: [card] }), { x: 0, y: 0, scale: 1 }, LIGHT, { allText: true })
+      .filter(it => it.t === "text").map(it => it.text);
+    expect(texts).toEqual(expect.arrayContaining(["File L21–L40", "link-card.js · L21–L40", "acme/plenary@main"]));
+  });
+
+  test("a file card without lines paints a plain 'File' pill (no trailing space)", () => {
+    const card = buildLinkCard("https://github.com/acme/plenary/blob/main/README.md");
+    const texts = paintScene(new Doc({ elements: [card] }), { x: 0, y: 0, scale: 1 }, LIGHT, { allText: true })
+      .filter(it => it.t === "text").map(it => it.text);
+    expect(texts).toContain("File");
+    expect(texts).toContain("README.md");
+  });
+});
+
+describe("strict reusable https validation for ordinary text links", () => {
+  test("safeHttpsUrl accepts any strict https host and lower-cases only the host", () => {
+    expect(safeHttpsUrl("https://Example.COM/Docs/Page?q=A#Top")).toBe("https://example.com/Docs/Page?q=A#Top");
+    expect(safeHttpsUrl("  https://docs.example.org  ")).toBe("https://docs.example.org/");
+    expect(parseStrictHttpsUrl("https://example.com/a/b")?.segments).toEqual(["a", "b"]);
+  });
+
+  test("safeHttpsUrl rejects unsafe or malformed URLs", () => {
+    for (const bad of [
+      null, undefined, 42, "", "   ", "javascript:alert(1)", "http://example.com", "//example.com",
+      "https://user:pw@example.com", "https://example.com:8443/x", "https://example.com/a b",
+      "https://example.com/\"onmouseover=x", "https://example.com/<script>", "https://example.com\\x",
+      "https://example.com/%0d%0aSet-Cookie:a", "https://localhost/x", "https://exa_mple.com/x",
+      `https://example.com/${"a".repeat(2100)}`,
+    ]) {
+      expect(safeHttpsUrl(bad)).toBeNull();
+    }
+  });
+
+  test("textLinkUrl only treats standalone text elements with a strict https link as linked text", () => {
+    const linked = makeElement("text", { text: "Docs", link: "https://example.com/docs" });
+    expect(textLinkUrl(linked)).toBe("https://example.com/docs");
+    expect(textLinkUrl({ ...linked, link: "javascript:alert(1)" })).toBeNull();
+    expect(textLinkUrl({ ...linked, link: null })).toBeNull();
+    expect(textLinkUrl({ ...linked, containerId: "box" })).toBeNull();
+    expect(textLinkUrl(makeElement("rectangle", { link: "https://example.com" }))).toBeNull();
+    // Cards keep provider restrictions: an ordinary https URL never becomes a card.
+    expect(parseLinkCardUrl("https://example.com/docs")).toBeNull();
+  });
+});
+
+describe("Editor — clickable linked text", () => {
+  /** @returns {{ ed: Editor, opened: string[], el: any, center: { x: number, y: number } }} */
+  function setup({ readOnly = false, link = "https://example.com/docs" } = {}) {
+    const opened = [];
+    const el = makeElement("text", { id: "t1", x: 100, y: 100, width: 120, height: 25, text: "Docs", fontSize: 20, link });
+    const ed = new Editor({ scene: { elements: [el] }, onOpenLink: url => opened.push(url), readOnly });
+    ed.setSize(800, 600);
+    const center = ed.toScreen({ x: el.x + 20, y: el.y + 12 });
+    return { ed, opened, el, center };
+  }
+
+  test("viewers open linked text with a plain click and see a pointer cursor", () => {
+    const { ed, opened, center } = setup({ readOnly: true });
+    ed.pointerMove(center);
+    expect(ed.cursor()).toBe("pointer");
+    ed.pointerDown(center, { button: "left" });
+    expect(opened).toEqual(["https://example.com/docs"]);
+  });
+
+  test("editors select on plain click and open with Cmd/Ctrl+click", () => {
+    const { ed, opened, center } = setup();
+    ed.pointerDown(center, { button: "left" });
+    ed.pointerUp(center, { button: "left" });
+    expect(opened).toEqual([]);
+    expect(ed.sel.has("t1")).toBe(true);
+    ed.pointerDown(center, { button: "left", cmd: true });
+    expect(opened).toEqual(["https://example.com/docs"]);
+    ed.pointerDown(center, { button: "left", ctrl: true });
+    expect(opened.length).toBe(2);
+  });
+
+  test("an unsafe link on text is never opened", () => {
+    const { ed, opened, center } = setup({ readOnly: true, link: "javascript:alert(1)" });
+    expect(ed.doc.get("t1").link).toBe("javascript:alert(1)");
+    ed.pointerDown(center, { button: "left" });
+    expect(opened).toEqual([]);
+  });
+
+  test("linked text renders an underline; plain text does not", () => {
+    const linked = makeElement("text", { id: "a", x: 0, y: 0, text: "Docs", fontSize: 20, link: "https://example.com" });
+    const plain = makeElement("text", { id: "b", x: 0, y: 100, text: "Docs", fontSize: 20 });
+    const items = paintScene(new Doc({ elements: [linked, plain] }), { x: 0, y: 0, scale: 1 }, LIGHT);
+    expect(items.filter(it => it.id === "a:link").length).toBe(1);
+    expect(items.filter(it => it.id === "b:link").length).toBe(0);
+  });
+
+  test("pasting a non-provider https URL makes clickable linked text; a GitHub file URL makes a card", () => {
+    const ed = new Editor();
+    ed.setSize(800, 600);
+    ed.paste("https://example.com/docs");
+    const [text] = ed.doc.live();
+    expect(text.type).toBe("text");
+    expect(text.link).toBe("https://example.com/docs");
+
+    const ed2 = new Editor();
+    ed2.setSize(800, 600);
+    ed2.paste("https://github.com/acme/plenary/blob/main/a.js#L3-L9");
+    expect(ed2.flash).toBe("Added GitHub File card");
+    expect(parseLinkCardFromElement(ed2.doc.live()[0])?.title).toBe("a.js · L3–L9");
+
+    const ed3 = new Editor();
+    ed3.paste("see https://example.com/docs");
+    expect(ed3.doc.live()[0].link ?? null).toBeNull();
+  });
+});

@@ -14,7 +14,7 @@ import { trapFocus, hasActiveOverlay } from "./a11y.js";
 import { parsePanel, serializePanel, applyPanel, panelLayout, dragWidth, panelSections } from "../../../packages/core/panel.js";
 import { isLabel, layerOf } from "../../../packages/core/model.js";
 import { listNamedFrames, viewsOf, addView, deleteView, resolveLocalLayers, captureCurrentView, stepViewIndex } from "../../../packages/core/views.js";
-import { parseLinkCardUrl, parseLinkCardFromElement } from "../../../packages/core/link-card.js";
+import { parseLinkCardUrl, parseLinkCardFromElement, safeHttpsUrl } from "../../../packages/core/link-card.js";
 import { parseEmbedFromElement, embedPlayButtonRect } from "../../../packages/core/embed.js";
 import { buildTemplateScene, getTemplate } from "../../../packages/core/templates.js";
 import { buildTableElements } from "../../../packages/core/metadata.js";
@@ -911,6 +911,21 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     if (typeof opener === "function") opener.call(globalThis.window ?? globalThis, parsed.url, "_blank", "noopener,noreferrer");
     return true;
   }
+  // Ordinary linked text (`text.link`): any strict https:// URL, re-validated right before opening.
+  function openSafeTextLink(rawUrl) {
+    const url = safeHttpsUrl(rawUrl);
+    if (!url) return false;
+    const opener = globalThis.window?.open ?? globalThis.open;
+    if (typeof opener === "function") opener.call(globalThis.window ?? globalThis, url, "_blank", "noopener,noreferrer");
+    return true;
+  }
+  function findTextLinkHit(p) {
+    for (const ed of [S.eds.notes, S.eds.board]) {
+      const hit = ed.textLinkAt(p);
+      if (hit) return hit;
+    }
+    return null;
+  }
   function findLinkCardHit(p, { badgeOnly = true } = {}) {
     for (const ed of [S.eds.notes, S.eds.board]) {
       const hit = ed.linkCardAt(p, { badgeOnly });
@@ -950,6 +965,12 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
       const linkHit = findLinkCardHit(p, { badgeOnly });
       if (linkHit) {
         openSafeLink(linkHit.card.url);
+        chromeDirty = true;
+        return;
+      }
+      // Linked text: a plain click for viewers, Cmd/Ctrl+click for editors (plain click selects, double-click edits).
+      const textLinkHit = clicks < 2 && (!S.may() || e.metaKey || e.ctrlKey) ? findTextLinkHit(p) : null;
+      if (textLinkHit && openSafeTextLink(textLinkHit.url)) {
         chromeDirty = true;
         return;
       }
@@ -2183,7 +2204,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
             title: `Open ${selCard.url}`,
             "aria-label": `Open ${selCard.providerName} ${selCard.kind} ${selCard.key}`,
             onclick: () => { openSafeLink(selCard.url); },
-          }, `${selCard.providerName} ${selCard.shortKey} ↗`))
+          }, `${selCard.providerName} ${selCard.kind === "File" ? `${selCard.kind} ${selCard.shortKey}`.trim() : selCard.shortKey} ↗`))
       : null;
     const selPill = isPhone() && S.role !== "viewer" && may && sel.length > 0
       ? h("div.grp.phone-only.phone-sel-pill", {

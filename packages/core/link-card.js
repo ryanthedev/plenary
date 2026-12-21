@@ -76,6 +76,10 @@ const GITHUB_OWNER_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 const GITHUB_REPO_RE = /^[A-Za-z0-9._-]{1,100}$/;
 const GITHUB_NUM_RE = /^[1-9][0-9]{0,9}$/;
 const GITHUB_PR_SUBPATHS = new Set(["files", "commits", "checks"]);
+const GITHUB_LINE_RE = /^[1-9][0-9]{0,6}$/;
+// `#L21`, `#L21-L40`, and GitHub's column form `#L21C3-L40C9` (columns are kept in the URL, not displayed).
+const GITHUB_LINE_HASH_RE = /^#L([0-9]+)(?:C[1-9][0-9]{0,4})?(?:-L([0-9]+)(?:C[1-9][0-9]{0,4})?)?$/;
+const GITHUB_MAX_REF_LEN = 255;
 const LINEAR_WORKSPACE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const LINEAR_KEY_RE = /^[A-Za-z][A-Za-z0-9]{0,15}-[1-9][0-9]{0,9}$/;
 const JIRA_HOST_RE = /^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.atlassian\.net$/;
@@ -126,11 +130,18 @@ function slugToTitle(rawSlug) {
 }
 
 /**
+ * @typedef {{ host: string, path: string, query: string, hash: string, segments: string[], url: string }} StrictHttpsUrl
+ */
+
+/**
  * Strictly validate an `https://` URL without host-runtime dependencies.
  * Rejects non-https schemes, userinfo credentials, non-default ports, backslashes,
- * control characters, embedded whitespace, and overly long URLs.
+ * control characters, embedded whitespace, HTML-breaking characters, and overly long URLs.
+ * Reusable for ordinary (compact) text links; rich link cards add provider restrictions on top.
+ * @param {unknown} raw
+ * @returns {StrictHttpsUrl | null}
  */
-function parseStrictHttpsUrl(raw) {
+export function parseStrictHttpsUrl(raw) {
   if (typeof raw !== "string") return null;
   const trimmed = raw.trim();
   if (!trimmed || trimmed.length > MAX_LINK_CARD_URL_LENGTH) return null;
@@ -158,6 +169,103 @@ function parseStrictHttpsUrl(raw) {
   };
 }
 
+/**
+ * Return the normalized (lower-cased host) strict `https://` URL for an ordinary text link, or `null`.
+ * Any https host is allowed; use `parseLinkCardUrl` when a supported rich card provider is required.
+ * @param {unknown} raw
+ * @returns {string | null}
+ */
+export function safeHttpsUrl(raw) {
+  return parseStrictHttpsUrl(raw)?.url ?? null;
+}
+
+/**
+ * Decode and validate one GitHub file path / ref segment. Rejects traversal, separators, and control characters.
+ * @param {string} raw
+ * @returns {string | null}
+ */
+function cleanGithubPathSeg(raw) {
+  if (typeof raw !== "string" || !raw) return null;
+  const decoded = safeDecode(raw);
+  if (!decoded || decoded === "." || decoded === ".." || decoded.includes("/") || decoded.includes("\\")) return null;
+  if (CONTROL_CHAR_RE.test(decoded) || /[<>"]/.test(decoded)) return null;
+  return decoded;
+}
+
+/**
+ * Parse a GitHub file link hash: `""` (no lines), `#L21`, `#L21-L40`, or `#L21C3-L40C9`.
+ * Returns `undefined` for a malformed hash (reject the URL), `null` for no line anchor.
+ * @param {string} hash
+ * @returns {{ start: number, end: number } | null | undefined}
+ */
+function parseGithubLineHash(hash) {
+  if (!hash) return null;
+  const m = GITHUB_LINE_HASH_RE.exec(hash);
+  if (!m) return undefined;
+  const [, a, b] = m;
+  if (!GITHUB_LINE_RE.test(a) || (b !== undefined && !GITHUB_LINE_RE.test(b))) return undefined;
+  const start = Number(a);
+  const end = b === undefined ? start : Number(b);
+  if (end < start) return undefined;
+  return { start, end };
+}
+
+/**
+ * Parse `https://github.com/<owner>/<repo>/blob/<ref>/<path…>[#L21[-L40]]` into card metadata.
+ * The ref is the first segment after `blob` (slashed branch names cannot be resolved offline).
+ * @param {StrictHttpsUrl} u
+ * @param {string} owner
+ * @param {string} repo
+ */
+function parseGithubFileUrl(u, owner, repo) {
+  const { segments } = u;
+  if (segments.length < 5) return null;
+  const ref = cleanGithubPathSeg(segments[3]);
+  if (!ref || ref.length > GITHUB_MAX_REF_LEN) return null;
+  /** @type {string[]} */
+  const pathSegs = [];
+  for (const seg of segments.slice(4)) {
+    const clean = cleanGithubPathSeg(seg);
+    if (!clean) return null;
+    pathSegs.push(clean);
+  }
+  // Reject empty segments (`//`) inside the file path: GitHub never emits them.
+  if (u.path.slice(1).split("/").length !== segments.length) return null;
+  const lines = parseGithubLineHash(u.hash);
+  if (lines === undefined) return null;
+  const filePath = pathSegs.join("/");
+  const filename = sanitizeCardText(pathSegs[pathSegs.length - 1], 96);
+  if (!filename) return null;
+  const lineLabel = lines ? (lines.start === lines.end ? `L${lines.start}` : `L${lines.start}–L${lines.end}`) : "";
+  const lineAnchor = lines ? (lines.start === lines.end ? `#L${lines.start}` : `#L${lines.start}-L${lines.end}`) : "";
+  const repoSlug = `${owner}/${repo}`;
+  const canonicalHost = "github.com";
+  const rawPath = segments.slice(4).join("/");
+  return {
+    provider: "github",
+    providerName: LINK_CARD_PROVIDERS.github.name,
+    kind: "File",
+    key: `${repoSlug}/blob/${ref}/${filePath}${lineAnchor}`,
+    shortKey: lineLabel,
+    subtitle: sanitizeCardText(`${repoSlug}@${ref}`, 96),
+    title: lineLabel ? `${filename} · ${lineLabel}` : filename,
+    url: `https://${canonicalHost}${u.path}${u.query}${u.hash}`,
+    displayUrl: `${canonicalHost}/${repoSlug}/blob/${segments[3]}/${rawPath}${lineAnchor}`,
+    file: { owner, repo, ref, path: filePath, filename, lines },
+  };
+}
+
+/**
+ * Strict `https://` URL of a standalone text element's compact link (`text.link`), or `null`.
+ * Ordinary text links accept any strict https host; rich cards keep their provider restrictions.
+ * @param {any} el
+ * @returns {string | null}
+ */
+export function textLinkUrl(el) {
+  if (!el || el.type !== "text" || el.isDeleted || el.containerId || typeof el.link !== "string") return null;
+  return safeHttpsUrl(el.link);
+}
+
 /** Extract a query parameter value from a raw `?a=1&b=2` query string. */
 function queryParam(query, name) {
   if (!query || query[0] !== "?") return null;
@@ -172,7 +280,7 @@ function queryParam(query, name) {
 }
 
 /**
- * Parse a single Jira, Linear, or GitHub issue/PR/discussion URL into structured card metadata.
+ * Parse a single Jira, Linear, Azure DevOps, or GitHub issue/PR/discussion/file URL into structured card metadata.
  * Returns `null` if the input is not a strictly valid, supported `https://` URL.
  */
 export function parseLinkCardUrl(raw) {
@@ -181,11 +289,14 @@ export function parseLinkCardUrl(raw) {
   const { host, segments, query } = u;
 
   // 1. GitHub: https://github.com/<owner>/<repo>/(issues|pull|discussions)/<num>
+  //         or https://github.com/<owner>/<repo>/blob/<ref>/<path…>[#L21[-L40]]
   if (host === "github.com" || host === "www.github.com") {
-    if (segments.length < 4 || segments.length > 5) return null;
+    if (segments.length < 4) return null;
     const [owner, repo, section, num, extra] = segments;
     if (!GITHUB_OWNER_RE.test(owner)) return null;
     if (!GITHUB_REPO_RE.test(repo) || repo === "." || repo === "..") return null;
+    if (section === "blob") return parseGithubFileUrl(u, owner, repo);
+    if (segments.length > 5) return null;
     if (!GITHUB_NUM_RE.test(num)) return null;
     const kind = section === "issues" ? "Issue" : section === "pull" ? "PR" : section === "discussions" ? "Discussion" : null;
     if (!kind) return null;

@@ -14,7 +14,7 @@ import { BASE_LAYER, clone, isLabel, isShape, layerOf, layersOf, makeElement, ne
 import { TEXT_CONTAINERS } from "../packages/core/excalidraw.js";
 import { mermaidToElements } from "../packages/core/mermaid.js";
 import { getEasing, getPreset } from "../packages/core/anim.js";
-import { buildLinkCard, parseLinkCardUrl } from "../packages/core/link-card.js";
+import { buildLinkCard, parseLinkCardUrl, safeHttpsUrl } from "../packages/core/link-card.js";
 import { checkBoardLayout, findClearRect } from "../packages/core/layout-check.js";
 import { labelHostHeight } from "../packages/core/text.js";
 
@@ -129,6 +129,23 @@ function assertString(val, name, { allowNull = false } = {}) {
     throw new PlenaryError(`${name} must be a string`, { code: "bad-request" });
   }
   return val;
+}
+
+/**
+ * Validate an ordinary element `link` (e.g. a compact clickable `text.link`): `null` clears it,
+ * otherwise it must be a strict `https://` URL. Returns the normalized URL.
+ * @param {unknown} val
+ * @param {string} [name]
+ * @returns {string | null}
+ */
+function assertLink(val, name = "link") {
+  const raw = assertString(val, name, { allowNull: true });
+  if (raw === null) return null;
+  const url = safeHttpsUrl(raw);
+  if (!url) {
+    throw new PlenaryError(`${name} must be a strict https:// URL (no credentials, ports, whitespace, quotes, angle brackets, or control characters)`, { code: "bad-request" });
+  }
+  return url;
 }
 
 function assertId(val, name = "id") {
@@ -372,7 +389,7 @@ export function normalizeElement(raw) {
   for (const k of ["strokeColor", "backgroundColor", "fillStyle", "strokeStyle"]) {
     if (raw[k] !== undefined) fields[k] = assertString(raw[k], k);
   }
-  if (raw.link !== undefined) fields.link = assertString(raw.link, "link", { allowNull: true });
+  if (raw.link !== undefined) fields.link = assertLink(raw.link, "link");
   if (raw.locked !== undefined) fields.locked = assertBoolean(raw.locked, "locked");
   if (raw.roundness !== undefined) fields.roundness = assertRoundness(raw.roundness, "roundness");
   if (raw.crop !== undefined) fields.crop = validateCrop(raw.crop, "crop");
@@ -520,7 +537,7 @@ function applyElementPatch(existing, rawPatch) {
     }
   }
   if (rawPatch.link !== undefined) {
-    next.link = assertString(rawPatch.link, "link", { allowNull: true });
+    next.link = assertLink(rawPatch.link, "link");
     mutated = true;
   }
   if (rawPatch.locked !== undefined) {
@@ -1496,16 +1513,20 @@ export function createPlenaryClient({ url, token, timeoutMs = DEFAULT_TIMEOUT_MS
     },
 
     /**
-     * Parse and add a validated GitHub, Linear, or Jira (or ADO if supported by core) rich link card.
+     * Parse and add a validated rich link card: GitHub issue/PR/discussion/file (`/blob/<ref>/<path>#L21[-L40]`),
+     * Linear issue, Jira issue, or Azure DevOps work item/PR/repo/board. Other https URLs belong on a compact `text.link`.
      * @param {{ board?: string, url?: string, x?: number, y?: number, width?: number, height?: number, title?: string, layer?: string, id?: string, signal?: AbortSignal }} [opts]
      */
     async addLinkCard({ board, url, x = 0, y = 0, width, height, title, layer, id, signal } = {}) {
       if (typeof url !== "string" || !url.trim()) {
         throw new PlenaryError("url is required for add_link_card", { code: "bad-request" });
       }
+      if (!safeHttpsUrl(url)) {
+        throw new PlenaryError("invalid link card URL: must be a strict https:// URL (no credentials, ports, whitespace, quotes, angle brackets, or control characters)", { code: "bad-request" });
+      }
       const parsed = parseLinkCardUrl(url);
       if (!parsed) {
-        throw new PlenaryError("unsupported or invalid link card URL (expected https:// GitHub, Linear, or Jira URL)", { code: "bad-request" });
+        throw new PlenaryError("unsupported link card URL: expected a GitHub issue/PR/discussion or file (/<owner>/<repo>/blob/<ref>/<path>, optional #L21 or #L21-L40 with start <= end), Linear issue, Jira issue, or Azure DevOps work item/PR/repo/board URL; for any other https link use a text element with `link`", { code: "bad-request" });
       }
       const nx = assertFiniteNum(x, "x");
       const ny = assertFiniteNum(y, "y");

@@ -174,6 +174,7 @@ export const TOOLS = [
               width: { type: "number" },
               height: { type: "number" },
               text: { type: "string" },
+              link: { type: ["string", "null"], description: "Compact clickable link: any strict https:// URL (no credentials, ports, whitespace, or control characters). On a text element it renders as linked text that opens on click for viewers and Cmd/Ctrl+click for editors. Use add_link_card for a rich provider card." },
               containerId: { type: ["string", "null"], description: "For text elements, ID of the host container (rectangle, ellipse, diamond, arrow, or line) in this batch or already on the board; boundElements is reconciled automatically." },
               name: { type: ["string", "null"] },
               strokeColor: { type: "string" },
@@ -278,7 +279,7 @@ export const TOOLS = [
               roughness: { type: "number" },
               opacity: { type: "number" },
               locked: { type: "boolean" },
-              link: { type: ["string", "null"] },
+              link: { type: ["string", "null"], description: "Strict https:// URL for a compact clickable link (null clears it)." },
               frameId: { type: ["string", "null"] },
               text: { type: "string" },
               name: { type: ["string", "null"] },
@@ -391,12 +392,12 @@ export const TOOLS = [
   },
   {
     name: "add_link_card",
-    description: "Parse and add a validated GitHub, Linear, or Jira rich link card element to a board via Protocol v1.1 WebSocket.",
+    description: "Add a rich link card (a 340x112 provider-styled card with title, key pill, subtitle, URL footer, and an open badge) to a board via Protocol v1.1 WebSocket. Supported providers only: GitHub issues, PRs, discussions, and files (https://github.com/<owner>/<repo>/blob/<ref>/<path> with optional #L21 or #L21-L40 line anchor; the card shows the filename and lines and keeps the exact URL); Linear issues; Jira issues; Azure DevOps work items, PRs, repos, and boards. Fails with bad-request for a non-strict https URL or an unsupported provider/shape (e.g. malformed or reversed line ranges). For any other https link, or a compact inline link, use add_elements with a text element and `link` instead.",
     inputSchema: {
       type: "object",
       properties: {
         board: { type: "string", description: "Board ID." },
-        url: { type: "string", description: "Strict https:// URL for a GitHub issue/PR/discussion, Linear issue, or Jira issue." },
+        url: { type: "string", description: "Strict https:// URL (no credentials, ports, whitespace, or control characters) for a GitHub issue/PR/discussion or file (/blob/<ref>/<path>[#L21|#L21-L40]), Linear issue, Jira issue, or Azure DevOps work item/PR/repo/board." },
         x: { type: "number", description: "X coordinate on the canvas (default 0)." },
         y: { type: "number", description: "Y coordinate on the canvas (default 0)." },
         width: { type: "number", exclusiveMinimum: 0, description: "Optional card width (default 340)." },

@@ -25,7 +25,7 @@ import { labelHostHeight, labelHostWidth, fitLabelFontSize } from "./text.js";
 import { isMermaid, mermaidToElements } from "./mermaid.js";
 import { itemFromElements } from "./library.js";
 import { parseExcalidraw, toExcalidrawClipboard, remapExcalidrawIds } from "./excalidraw.js";
-import { parseLinkCardUrl, buildLinkCard, parseLinkCardFromElement, isPointInLinkCardOpenAction } from "./link-card.js";
+import { parseLinkCardUrl, buildLinkCard, parseLinkCardFromElement, isPointInLinkCardOpenAction, textLinkUrl, safeHttpsUrl } from "./link-card.js";
 import { parseEmbedUrl, buildEmbedElement, parseEmbedFromElement } from "./embed.js";
 import { alignElements, distributeElements, tidyElements, computeSmartGuides } from "./layout.js";
 import { isContainer, childrenOfContainer, findContainingFrame, expandContainerBounds, buildSwimlane } from "./containers.js";
@@ -457,6 +457,8 @@ export class Editor {
     if (this.readOnly && m.button !== "middle" && !m.space && typeof this.onOpenLink === "function") {
       const linkHit = this.linkCardAt(p, { badgeOnly: !(m.cmd || m.ctrl) });
       if (linkHit) { this.onOpenLink(linkHit.card.url, linkHit.el, linkHit.card); return; }
+      const textHit = this.textLinkAt(p);   // viewers open linked text with a plain click
+      if (textHit) { this.onOpenLink(textHit.url, textHit.el, null); return; }
     }
     if (this.readOnly || m.button === "middle" || this.tool === "hand" || m.space) {
       this.g = { kind: "pan", start: p, view: { ...this.view }, pointerId: pid, pointerType: type, maxMove: 0 };
@@ -484,6 +486,12 @@ export class Editor {
       if (linkHit && typeof this.onOpenLink === "function") {
         this.select(this.withGroup(linkHit.el));
         this.onOpenLink(linkHit.card.url, linkHit.el, linkHit.card);
+        return;
+      }
+      // Editors open linked text with Cmd/Ctrl+click; a plain click still selects, double-click still edits.
+      const textHit = (m.cmd || m.ctrl) && !(m.clickCount >= 2) ? this.textLinkAt(p) : null;
+      if (textHit && typeof this.onOpenLink === "function") {
+        this.onOpenLink(textHit.url, textHit.el, null);
         return;
       }
     }
@@ -913,6 +921,7 @@ export class Editor {
     if (g?.kind === "move" || g?.kind === "point") return g.kind === "point" ? "pointer" : "move";
     if (g?.kind === "resize") return RESIZE_CURSOR[g.h.dir] ?? "default";
     if (g?.kind === "create" || g?.kind === "poly") return this.snapPreview || this.hint || this.endHint() ? "pointer" : "crosshair";
+    if (this.readOnly && this.pointer && this.textLinkAt(this.pointer)) return "pointer";   // viewers: linked text opens on click
     if (this.readOnly || this.tool === "hand") return "grab";
     if (this.tool === "text") return "text";
     if (this.tool === "arrow" || this.tool === "line") return this.snapPreview || this.hint ? "pointer" : "crosshair";
@@ -1644,6 +1653,14 @@ export class Editor {
     return { el: hit, card };
   }
 
+  // Return `{ el, url }` if screen point `p` hits a standalone text element with a strict https `link`.
+  textLinkAt(p) {
+    if (!p) return null;
+    const hit = hitTest(this.doc, this.toWorld(p), this.tol());
+    const url = textLinkUrl(hit);
+    return url ? { el: hit, url } : null;
+  }
+
   // Create and select a Jira, Linear, or GitHub rich link card centered at `at`. Returns its id, or null if invalid.
   addLinkCard(parsedOrUrl, at = this.toWorld({ x: this.size.w / 2, y: this.size.h / 2 })) {
     const parsed = typeof parsedOrUrl === "string" ? parseLinkCardUrl(parsedOrUrl) : (parsedOrUrl?.url ? parseLinkCardUrl(parsedOrUrl.url) : null);
@@ -1695,7 +1712,11 @@ export class Editor {
     }
     let data; try { data = JSON.parse(text); } catch { data = null; }
     if (!data?.elements?.length) {
-      if (text && typeof text === "string") { const c = at ?? this.toWorld({ x: this.size.w / 2, y: this.size.h / 2 }); this.beginText(null, c); this.text.value = text; this.commitText(); }
+      if (text && typeof text === "string") { const c = at ?? this.toWorld({ x: this.size.w / 2, y: this.size.h / 2 }); this.beginText(null, c); this.text.value = text;
+        // A lone strict https:// URL with no rich card provider becomes clickable linked text (`text.link`).
+        const url = safeHttpsUrl(text);
+        if (url && this.text?.draft) this.text.draft.link = url;
+        this.commitText(); }
       return;
     }
     this.insertElements(data.elements, data.files, at, { dropNonSha1: true });

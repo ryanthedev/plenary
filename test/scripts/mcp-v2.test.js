@@ -40,6 +40,28 @@ import { createMcpHandler, TOOLS, SERVER_INFO } from "../../scripts/plenary-mcp.
 // ── Unit tests: normalizeElement v2, validators, and H1 op chunking ──────────
 
 describe("plenary-client v2 validators & normalizeElement", () => {
+  test("normalizeElement validates compact text links as strict https and rejects unsafe ones", () => {
+    const t = normalizeElement({ id: "lt", type: "text", x: 0, y: 0, text: "Docs", link: "https://Docs.Example.com/a?b=1#c" });
+    expect(t.link).toBe("https://docs.example.com/a?b=1#c");
+    expect(normalizeElement({ id: "lt2", type: "text", x: 0, y: 0, text: "x", link: null }).link).toBeNull();
+    for (const bad of ["javascript:alert(1)", "http://example.com", "https://u:p@example.com", "https://example.com:81", "https://example.com/a b", 7]) {
+      expect(() => normalizeElement({ id: "lt3", type: "text", x: 0, y: 0, text: "x", link: bad })).toThrow(/link must be/);
+    }
+  });
+
+  test("MCP tool descriptions distinguish rich cards from compact text.link", () => {
+    const card = TOOLS.find(t => t.name === "add_link_card");
+    expect(card.description).toContain("blob/<ref>/<path>");
+    expect(card.description).toContain("#L21-L40");
+    expect(card.description).toContain("Azure DevOps");
+    expect(card.description).toContain("text element and `link`");
+    const add = TOOLS.find(t => t.name === "add_elements");
+    const link = add.inputSchema.properties.elements.items.properties.link;
+    expect(link.type).toEqual(["string", "null"]);
+    expect(link.description).toContain("strict https://");
+    expect(link.description).toContain("add_link_card");
+  });
+
   test("normalizeElement allows layer, anim, startBinding/endBinding, and crop while stripping internal fields", () => {
     const rect = normalizeElement({
       id: "r1",
@@ -626,6 +648,51 @@ describe("live E2E: MCP v2 & CLI v2 against real Plenary server", () => {
     for (const bad of ["javascript:alert(1)", "http://github.com/a/b/issues/1", "https://evil.example.com/x"]) {
       await expect(client.addLinkCard({ board: boardId, url: bad })).rejects.toMatchObject({ code: "bad-request" });
     }
+
+    // GitHub file links (single line and range) keep the exact URL and show filename + lines
+    const file = await client.addLinkCard({
+      board: boardId,
+      url: "https://github.com/acme/plenary/blob/main/packages/core/link-card.js#L21-L40",
+      x: 100,
+      y: 400,
+      id: "card-gh-file",
+    });
+    expect(file).toMatchObject({
+      provider: "github",
+      kind: "File",
+      key: "acme/plenary/blob/main/packages/core/link-card.js#L21-L40",
+      title: "link-card.js · L21–L40",
+      url: "https://github.com/acme/plenary/blob/main/packages/core/link-card.js#L21-L40",
+    });
+    const line = await client.addLinkCard({ board: boardId, url: "https://github.com/acme/plenary/blob/v1/README.md#L21", x: 500, y: 400 });
+    expect(line.title).toBe("README.md · L21");
+
+    // Distinct errors: non-strict https vs valid https with an unsupported provider/shape
+    await expect(client.addLinkCard({ board: boardId, url: "http://github.com/a/b/blob/main/x.js#L1" }))
+      .rejects.toThrow(/must be a strict https:\/\/ URL/);
+    for (const bad of [
+      "https://github.com/acme/plenary/blob/main/x.js#L40-L21",
+      "https://github.com/acme/plenary/blob/main/../x.js",
+      "https://github.com/acme/plenary/blob/main/",
+      "https://example.com/docs",
+    ]) {
+      const err = await client.addLinkCard({ board: boardId, url: bad }).catch(e => e);
+      expect(err).toBeInstanceOf(PlenaryError);
+      expect(err.code).toBe("bad-request");
+      expect(err.message).toContain("unsupported link card URL");
+      expect(err.message).toContain("use a text element with `link`");
+    }
+
+    // Compact clickable text links: strict https on add and update, null clears
+    await client.addElements({ board: boardId, elements: [{ id: "txt-link", type: "text", x: 0, y: 600, text: "Docs", link: "https://example.com/docs" }] });
+    await expect(client.addElements({ board: boardId, elements: [{ id: "txt-bad", type: "text", x: 0, y: 650, text: "x", link: "javascript:alert(1)" }] }))
+      .rejects.toMatchObject({ code: "bad-request" });
+    await expect(client.updateElements({ board: boardId, updates: [{ id: "txt-link", link: "http://example.com" }] }))
+      .rejects.toMatchObject({ code: "bad-request" });
+    await client.updateElements({ board: boardId, updates: [{ id: "txt-link", link: "https://Example.com/v2" }] });
+    const afterLink = await client.readBoard({ board: boardId });
+    expect(afterLink.elements.find(e => e.id === "txt-link").link).toBe("https://example.com/v2");
+    expect(afterLink.elements.find(e => e.id === "card-gh-file").link).toBe("https://github.com/acme/plenary/blob/main/packages/core/link-card.js#L21-L40");
 
     const synced = await client.readBoard({ board: boardId });
     const cardEl = synced.elements.find(e => e.id === "card-gh");

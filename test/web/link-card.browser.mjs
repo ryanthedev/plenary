@@ -52,13 +52,22 @@ try {
         if (stream === "board") tx.add(buildLinkCard("https://github.com/example/demo/issues/7", { x: 200, y: 350 }));
       }));
     }
+    S.act("board", ed => ed.transact(tx => {
+      for (const fields of [{ x: 600, y: 150, opacity: 10 }, { x: 600, y: 350, blend: true },
+        { x: 980, y: -4000, width: 180, height: 5000 }]) {
+        const { blend, ...geometry } = fields;
+        const card = buildLinkCard("https://github.com/example/demo/issues/8");
+        if (blend) card.customData = { ...card.customData, effects: { blendMode: "multiply" } };
+        tx.add(Object.assign(card, geometry));
+      }
+    }));
     S.setTool("select");
   });
-  const point = y => page.evaluate(y => {
+  const point = (y, x = 240) => page.evaluate(({ x, y }) => {
     const r = document.querySelector("#board").getBoundingClientRect();
-    const p = window.app.S.eds.board.toScreen({ x: 240, y });
+    const p = window.app.S.eds.board.toScreen({ x, y });
     return [r.left + p.x, r.top + p.y];
-  }, y);
+  }, { x, y });
   const screenshot = name => page.screenshot({ path: resolve(output, name + ".png") });
   const opened = () => page.evaluate(() => window.opened);
   const hover = async y => {
@@ -83,6 +92,14 @@ try {
   await page.keyboard.up("ControlOrMeta");
   assert.equal((await opened()).length, 2);
   await page.evaluate(() => window.app.S.setTool("hand"));
+  for (const [x, y] of [[640, 200], [640, 400], [1020, 400]]) {
+    const body = await point(y, x);
+    await page.mouse.move(...body);
+    await page.locator(".link-hint").waitFor({ state: "hidden" });
+    await page.mouse.click(...body);
+    assert.equal((await opened()).length, 2);
+  }
+  await screenshot("inactive-cards");
   const note = await hover(286);
   await screenshot("hand");
   await page.mouse.down();

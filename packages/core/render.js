@@ -630,17 +630,20 @@ function textInkAt(doc, el, p, w, view, a, opts) {
 }
 
 // Match the destination and projected surface, including animation and effect masks, to the last canvas paint.
-export function cardSurfaceKey(it) {
-  if (!it.cardUrl || !(it.opacity >= LINK_MIN_ALPHA)) return null;
-  return JSON.stringify(["card", it.id, it.cardUrl, it.cmds, it.clip, it.clipShape]);
+export function cardSurfaceKey(it, size) {
+  if (!it.cardUrl || it.opacity !== 1 || (it.blendMode && it.blendMode !== "normal")) return null;
+  // A blank expanse of card body is not a recognizable link. Require its projected ↗ in view.
+  const arrow = it.cardArrow;
+  if (!arrow || !arrow.every(([, x, y]) => x >= 0 && y >= 0 && x <= size.w && y <= size.h && inClips(it, { x, y }))) return null;
+  return JSON.stringify(["card", it.id, it.cardUrl, it.cmds, arrow, it.clip, it.clipShape]);
 }
 
-export function cardSurfaceAt(doc, el, p, view, time) {
+export function cardSurfaceAt(doc, el, p, view, time, size) {
   const items = [];
   paintElement(doc, el, project(view), view, HIT_THEME, items, { time });
   const surface = items.find(it => it.cardUrl);
   if (!surface || !inClips(surface, p) || !inPath(surface.cmds, p.x, p.y, 0)) return null;
-  return cardSurfaceKey(surface);
+  return cardSurfaceKey(surface, size);
 }
 
 // The scene point that an element in animation state `a` has moved to `w`: where to test its resting geometry.
@@ -1281,7 +1284,8 @@ function paintLinkCard(el, card, Q, QNoRot, view, theme, out, { opacity, progres
   }
 
   // Card surface
-  out.push({ t: "path", id: el.id, cmds: cardPolyCmds(el, cardPts, Q), fill: surface, opacity, cardUrl: card.url });
+  const body = { t: "path", id: el.id, cmds: cardPolyCmds(el, cardPts, Q), fill: surface, opacity, cardUrl: card.url };
+  out.push(body);
 
   // Left provider accent stripe (inset strictly within card bounds)
   const barInsetX = Math.min(1, b.w * 0.15);
@@ -1311,8 +1315,12 @@ function paintLinkCard(el, card, Q, QNoRot, view, theme, out, { opacity, progres
     out.push({ t: "path", id: el.id + ":openbg", cmds: cardPolyCmds(el, openPts, Q), fill: openBg, opacity });
     const ox = openRect.x, oy = openRect.y, ow = openRect.w, oh = openRect.h;
     const arrowSw = Math.max(1, 1.5 * s);
-    out.push({ t: "path", id: el.id + ":open", cmds: cardPolyCmds(el, [[ox + ow * 0.32, oy + oh * 0.68], [ox + ow * 0.68, oy + oh * 0.32]], Q), stroke: openFg, width: arrowSw, dash: null, opacity });
-    out.push({ t: "path", id: el.id + ":open", cmds: cardPolyCmds(el, [[ox + ow * 0.42, oy + oh * 0.32], [ox + ow * 0.68, oy + oh * 0.32], [ox + ow * 0.68, oy + oh * 0.58]], Q), stroke: openFg, width: arrowSw, dash: null, opacity });
+    const shaft = cardPolyCmds(el, [[ox + ow * 0.32, oy + oh * 0.68], [ox + ow * 0.68, oy + oh * 0.32]], Q);
+    const head = cardPolyCmds(el, [[ox + ow * 0.42, oy + oh * 0.32], [ox + ow * 0.68, oy + oh * 0.32], [ox + ow * 0.68, oy + oh * 0.58]], Q);
+    body.cardArrow = [...shaft, ...head];
+    for (const cmds of [shaft, head]) {
+      out.push({ t: "path", id: el.id + ":open", cmds, stroke: openFg, width: arrowSw, dash: null, opacity });
+    }
   }
 
   // Provider icon badge (top-left, clamped to available inner box and hidden when too tiny)

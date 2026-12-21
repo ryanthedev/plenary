@@ -831,7 +831,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     }
     paint(ctx, items, { width: w, height: hh, dpr: canvas.width / Math.max(1, w), background: theme.bg, image });
     for (const item of items) {
-      const key = item.indicatorKey ?? cardSurfaceKey(item);
+      const key = item.indicatorKey ?? cardSurfaceKey(item, S.eds.board.size);
       if (key) paintedLinks.add(key);
     }
     const visibleElements = [...S.eds.board.doc.visible(), ...(S.eds.board.time() == null ? S.eds.notes.doc.visible() : [])];

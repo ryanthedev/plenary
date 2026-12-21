@@ -301,11 +301,14 @@ test("invisible or oversized linked notes do not take a viewer's clicks", () => 
   }
 });
 
-for (const state of ["faint", "cleared", "changed", "faded layer"]) {
+for (const state of ["faint", "10% opacity", "multiply", "header off-screen", "cleared", "changed", "faded layer"]) {
   test(`a ${state} card cannot take a viewer's click`, () => {
     const a = linkedTextApp({ fields: { link: null } });
     const card = buildLinkCard("https://github.com/example/demo/issues/7", { id: "card", x: 100, y: 170 });
-    card.opacity = state === "faint" ? 1 : 20;
+    if (state === "faint") card.opacity = 1;
+    if (state === "10% opacity") card.opacity = 10;
+    if (state === "multiply") card.customData = { ...card.customData, effects: { blendMode: "multiply" } };
+    if (state === "header off-screen") Object.assign(card, { y: -4000, height: 5000 });
     a.edit("notes", tx => tx.add(card));
     const doc = a.app.S.eds.notes.doc;
     if (state === "cleared") a.resize();

@@ -1659,7 +1659,7 @@ export class Editor {
     const card = parseLinkCardFromElement(hit);
     if (!card) return null;
     if (badgeOnly && !isPointInLinkCardOpenAction(hit, w, Math.max(4, 4 / this.view.scale))) return null;
-    const cardKey = cardSurfaceAt(this.doc, hit, p, this.view, this.paintTime());
+    const cardKey = cardSurfaceAt(this.doc, hit, p, this.view, this.paintTime(), this.size);
     return cardKey ? { el: hit, card, cardKey } : null;
   }
 

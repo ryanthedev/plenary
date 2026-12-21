@@ -551,8 +551,8 @@ export function createSession({ join, fetchSnapshot = null, uploadBlob = null, f
   /** Board items, then notes on top (hidden while the timeline plays). */
   s.displayList = theme => {
     s.tick();
-    const items = s.paintedEditors().flatMap(ed => ed.displayList(theme));
-    appendLinkIndicators(items);
+    const editors = s.paintedEditors(), items = editors.flatMap(ed => ed.displayList(theme));
+    appendLinkIndicators(items, editors);
     return items;
   };
   /** The Editors being painted, bottom first: notes are hidden while the timeline plays. */

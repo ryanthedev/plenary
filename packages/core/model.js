@@ -19,8 +19,10 @@ export const LINEAR = ["arrow", "line", "freedraw"];
 export const isShape = el => SHAPES.includes(el.type);
 // Wire elements may omit or misstate the width. Keep paint, hit and grid extents consistent.
 export const strokeWidthOf = el => Number.isFinite(el.strokeWidth) ? Math.max(0, el.strokeWidth) : 1;
+// Bound untrusted sketch offsets before either painting or indexing.
+export const roughnessOf = el => Number.isFinite(el.roughness) ? Math.min(100, Math.max(0, el.roughness)) : 1;
 // sketch's largest control offset is three times roughness. Its zoom factor never exceeds zoom.
-export const sketchPad = el => (isShape(el) || el.type === "arrow" || el.type === "line") ? 3 * Math.max(0, el.roughness ?? 1) : 0;
+export const sketchPad = el => (isShape(el) || el.type === "arrow" || el.type === "line") ? 3 * roughnessOf(el) : 0;
 export const isLinear = el => LINEAR.includes(el.type);
 export const isLabel = el => el.type === "text" && !!el.containerId;
 // Images and videos are media boxes like shapes, but take no label, fill or stroke: their bytes are in the board's `files`.

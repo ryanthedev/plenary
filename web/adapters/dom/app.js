@@ -934,7 +934,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   }
   // A press on linked text, opened by its release if it stayed a click or tap: movement, a second pointer, a cancelled
   // pointer, a context menu, a long press and Escape all drop it. The press still reaches the session (a drag pans).
-  /** @type {{ pointerId: number, x: number, y: number, slop: number, id: string, url: string, indicatorKey: string } | null} */
+  /** @type {{ pointerId: number, x: number, y: number, slop: number, id: string, url: string } | null} */
   let linkPress = null;
   const isLinkTap = (e, p) => !!linkPress && (e.pointerId ?? 0) === linkPress.pointerId && Math.hypot(p.x - linkPress.x, p.y - linkPress.y) < linkPress.slop;
   // When a click can open linked text (with Cmd/Ctrl held, for those who may edit).
@@ -950,9 +950,23 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     linkPointer = e ? { ...at(e), clientX: e.clientX, clientY: e.clientY } : null;
     linkHintDirty = true;   // looked up once a frame, however many moves arrive
   }
+  // DOM media paint above both streams even when pointer-events:none makes hit testing skip them.
+  function visibleTextLink(link, p) {
+    if (!link || !paintedLinks.has(link.indicatorKey)) return null;
+    const { left, top } = canvas.getBoundingClientRect();
+    const { underline, radius } = link;
+    for (const node of document.querySelectorAll?.("#canvas .video-el, #canvas .embed-el") ?? []) {
+      const b = node.getBoundingClientRect();
+      if (!b.width || !b.height) continue;
+      const overlaps = (q, r) => left + q.x + r >= b.left && left + q.x - r <= b.right
+        && top + q.y + r >= b.top && top + q.y - r <= b.bottom;
+      if (overlaps(p, 0) || overlaps(underline, radius)) return null;
+    }
+    return link;
+  }
   function syncLinkHint() {
     linkHintDirty = false;
-    const link = linkPointer && canOpenLinks() && (!S.gesture || linkPress) ? S.textLinkAt(linkPointer) : null;
+    const link = linkPointer && canOpenLinks() && (!S.gesture || linkPress) ? visibleTextLink(S.textLinkAt(linkPointer), linkPointer) : null;
     const url = link && browserUrl(link.url);
     linkHint.hidden = !url;
     canvas.style.cursor = url && !S.may() ? "pointer" : S.may() || S.tool === "hand" ? S.ed.cursor() ?? "default" : "grab";
@@ -972,7 +986,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     // No gesture: a press the session refused (someone else's note). Otherwise it must be the only pointer, off the handles, not a palm.
     if (ed && (!ed.g || ed.pointers.size !== 1 || !ed.pointers.has(pointerId) || HANDLE_GESTURES.has(ed.g.kind))) return;
     if (!ed) S.flash = null;   // the "someone else's note" notice is about editing it, not opening its link
-    linkPress = { pointerId, x: p.x, y: p.y, slop: S.eds.board.dragSlop(e.pointerType || "mouse"), id: hit.el.id, url: hit.url, indicatorKey: hit.indicatorKey };
+    linkPress = { pointerId, x: p.x, y: p.y, slop: S.eds.board.dragSlop(e.pointerType || "mouse"), id: hit.el.id, url: hit.url };
   }
   function findEmbedHit(p, { playOnly = true } = {}) {
     for (const ed of S.paintedEditors().reverse()) {
@@ -1013,8 +1027,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
         return;
       }
       // Linked text: a plain click for viewers, Cmd/Ctrl+click for editors (plain click selects, double-click edits).
-      // Match the last painted frame at press. Even a sub-slop pan can translate the view before release.
-      textLink = clicks < 2 && (!S.may() || e.metaKey || e.ctrlKey) && linkHit?.text && paintedLinks.has(linkHit.text.indicatorKey) && browserUrl(linkHit.text.url) ? linkHit.text : null;
+      textLink = clicks < 2 && (!S.may() || e.metaKey || e.ctrlKey) && visibleTextLink(linkHit?.text, p) && browserUrl(linkHit.text.url) ? linkHit.text : null;
       const embedHit = textLink ? null : findEmbedHit(p, { playOnly: clicks < 2 });
       if (embedHit) {
         embedOverlay.activate(embedHit.el.id);
@@ -1045,7 +1058,8 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     }
     const p = at(e);
     longPress.onPointerMove(e, p);
-    S.pointerMove(p, pmods(e));
+    // Preserve the painted view until the press becomes a drag. Pan uses total displacement from down.
+    if (!linkPress || S.ed.g?.kind !== "pan") S.pointerMove(p, pmods(e));
     if (collab && S.ed.pointers.size <= 1) {
       const w = worldAt(p);
       collab.pointer(w);
@@ -1058,9 +1072,8 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     linkPress = null;
     pointLinkHint(e.pointerType === "touch" ? null : e);   // a lifted finger points at nothing
     S.pointerUp(p, pmods(e)); chromeDirty = true;
-    const link = tapped && canOpenLinks() && S.textLinkAt(p);   // the board may have changed under the press: open only what is still there
-    if (link && link.el.id === tapped.id && link.url === tapped.url
-      && (paintedLinks.has(tapped.indicatorKey) || paintedLinks.has(link.indicatorKey))) openSafeTextLink(link.url);
+    const link = tapped && canOpenLinks() && visibleTextLink(S.textLinkAt(p), p);   // the board may have changed under the press: open only what is still there
+    if (link && link.el.id === tapped.id && link.url === tapped.url) openSafeTextLink(link.url);
     collabTick();
   });
   canvas.addEventListener("pointercancel", e => {

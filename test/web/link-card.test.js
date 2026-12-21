@@ -549,3 +549,55 @@ test("resizing clears painted link targets until the canvas is repainted", () =>
   a.tap();
   expect(a.opened.length).toBe(1);
 });
+
+test("viewer link survives a frame between two sub-slop pan moves", () => {
+  const a = linkedTextApp();
+  a.ev("pointerdown");
+  a.ev("pointermove", 1);
+  a.step();
+  a.ev("pointermove", 2);
+  a.ev("pointerup", 2);
+  expect(a.opened).toHaveLength(1);
+});
+
+test("pointer-transparent DOM media block the tap or its indicator, including on release", () => {
+  for (const dy of [0, 12]) {
+    const a = linkedTextApp({ stream: "notes" });
+    const media = new E("div");
+    const y = a.pt.y + dy;
+    media.style.pointerEvents = "none";
+    media.getBoundingClientRect = () => ({ left: a.pt.x - 60, top: y - 2, right: a.pt.x + 340, bottom: y + 2, width: 400, height: 4 });
+    const touch = { pointerType: "touch" };
+    a.ev("pointerdown", 0, touch);
+    document.querySelectorAll = selector => selector.includes(".video-el") ? [media] : [];
+    a.ev("pointerup", 0, touch);
+    a.ev("pointermove"); a.step();
+    expect(a.doc.body.all().find(e => e.classList.contains("link-hint")).hidden).toBe(true);
+    a.ev("pointerdown", 0, touch);
+    a.ev("pointerup", 0, touch);
+    expect(a.opened).toEqual([]);
+  }
+});
+
+test("opaque notes hide foreground indicators while transparent interiors preserve them", () => {
+  for (const backgroundColor of ["#ffffff", "transparent"]) {
+    const a = linkedTextApp();
+    a.edit("notes", tx => tx.add(makeElement("rectangle", { x: 130, y: 140, width: 300, height: 150, backgroundColor })));
+    expect(a.app.S.displayList(THEMES.light).some(i => i.indicatorKey)).toBe(backgroundColor === "transparent");
+  }
+});
+
+test("a covered line cannot lend its indicator to another line of the same link", () => {
+  const a = linkedTextApp({ fields: { text: "Docs\nMore", height: 50 } });
+  a.edit("notes", tx => tx.add(makeElement("rectangle", {
+    x: 140, y: 190, width: 200, height: 37, backgroundColor: "#ffffff", roughness: 0,
+  })));
+  const marks = a.app.S.displayList(THEMES.light).filter(i => i.indicatorKey);
+  expect(marks).toHaveLength(1);
+  a.tap();
+  expect(a.opened).toEqual([]);
+  const second = { clientY: a.pt.y + 25, pointerType: "touch" };
+  a.ev("pointerdown", 0, second);
+  a.ev("pointerup", 0, second);
+  expect(a.opened).toHaveLength(1);
+});

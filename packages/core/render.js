@@ -7,7 +7,7 @@
 //   { t: "image", fileId, mimeType, x, y, w, h, angle, cx, cy, opacity? }   pixels: doc.files[fileId]
 // Colors arrive as #rrggbb or #rrggbbaa; the theme decides what "default ink" is.
 
-import { strokeWidthOf, sketchPad, DEFAULT_STROKE, isShape, isLinear, isLabel, isMedia, textSize, MIN_PRESSURE, MAX_PRESSURE } from "./model.js";
+import { strokeWidthOf, sketchPad, roughnessOf, DEFAULT_STROKE, isShape, isLinear, isLabel, isMedia, textSize, MIN_PRESSURE, MAX_PRESSURE } from "./model.js";
 import { bbox, bounds, center, hits, distToSeg, rotate, resolvedPoints, drawnPoints, inBox, toLocal, toWorld, angleOf, centerOf, outlineDistance, labelBox, labelAnchor, portsOf } from "./geometry.js";
 import { spatialIndex } from "./spatial.js";
 import { animState } from "./anim.js";
@@ -516,32 +516,62 @@ function linkUnderline(it, fontFamily, url) {
 }
 
 // Match the rendered destination and screen geometry, including wipes and shape clips.
-function indicatorKey(line) {
-  return JSON.stringify([line.id, line.linkUrl, line.cmds, line.width, line.clip, line.clipShape]);
+function indicatorKey(line, segment) {
+  return JSON.stringify([line.id, line.linkUrl, segment, line.width, line.clip, line.clipShape]);
 }
 
-// One final pass over the combined streams. Reuse the projected underline segments and clips,
-// but use opaque ink independent of the board's colors, effects and compositing.
-export function appendLinkIndicators(items) {
-  const end = items.length;
-  for (let i = 0; i < end; i++) {
+// Solid shape and card surfaces are convex. Containment of both endpoints covers
+// the entire segment. Use the projected fills, so transparent interiors contribute nothing.
+function coversSegment(item, a, b) {
+  const inside = p => inClips(item, p) && (item.t === "image"
+    ? inBox(rotate(p, { x: item.cx, y: item.cy }, -item.angle), item)
+    : inPath(item.cmds, p.x, p.y, 0));
+  return inside(a) && inside(b);
+}
+
+// Walk the combined streams backwards so only higher surfaces can hide a line.
+// Query the existing grid at its start instead of searching every surface for every link.
+export function appendLinkIndicators(items, editors = []) {
+  if (!items.some(it => it.linkUrl)) return;
+  const surfaces = new Map(), marks = [];
+  function covered(a, b) {
+    if (!surfaces.size) return false;
+    if (!editors.length || editors.some(ed => ed.paintTime() != null)) {
+      for (const item of surfaces.values()) if (coversSegment(item, a, b)) return true;
+      return false;
+    }
+    return editors.some(ed => {
+      const w = ed.toWorld(a);
+      return spatialIndex(ed.doc).queryPoint(w.x, w.y).some(el => {
+        const item = surfaces.get(el.id);
+        return item && coversSegment(item, a, b);
+      });
+    });
+  }
+  for (let i = items.length - 1; i >= 0; i--) {
     const line = items[i];
+    if (line.opacity >= 1 && (line.t === "image" || (line.t === "path" && line.fill && hexToRgba(line.fill)?.a === 1))) {
+      surfaces.set(line.id, line);
+    }
     if (!line.linkUrl || !(Math.min(1, line.opacity) * (hexToRgba(line.stroke)?.a ?? 1) >= LINK_MIN_ALPHA)) continue;
-    const cmds = line.cmds.slice();
     const width = Math.min(2, line.width);
-    for (let j = 1; j < line.cmds.length; j += 2) {
-      const [, ax, ay] = line.cmds[j - 1], [, bx, by] = line.cmds[j];
+    for (let j = 0; j < line.cmds.length; j += 2) {
+      const segment = line.cmds.slice(j, j + 2);
+      const [[, ax, ay], [, bx, by]] = segment;
       const angle = Math.atan2(by - ay, bx - ax), c = { x: bx, y: by };
+      if (covered({ x: ax, y: ay }, c)) continue;
+      const cmds = segment.slice();
       for (const [op, dx, dy] of [["M", 4, -2], ["L", 10, -8], ["M", 5, -8], ["L", 10, -8], ["L", 10, -3]]) {
         const p = rotate({ x: bx + dx, y: by + dy }, c, angle);
         cmds.push([op, p.x, p.y]);
       }
+      const id = line.id.slice(0, -":link".length) + ":indicator";
+      const base = { t: "path", cmds, opacity: 1, clip: line.clip, clipShape: line.clipShape };
+      marks.push({ ...base, id, stroke: "#000000", width, indicatorKey: indicatorKey(line, segment) },
+        { ...base, id: id + "-halo", stroke: "#ffffff", width: width + 2 });
     }
-    const id = line.id.slice(0, -":link".length) + ":indicator";
-    const base = { t: "path", cmds, opacity: 1, clip: line.clip, clipShape: line.clipShape };
-    items.push({ ...base, id: id + "-halo", stroke: "#ffffff", width: width + 2 },
-      { ...base, id, stroke: "#000000", width, indicatorKey: indicatorKey(line) });
   }
+  for (let i = marks.length - 1; i >= 0; i--) items.push(marks[i]);
 }
 
 // Is (x, y) inside a closed path? Curves are flattened; even-odd rule.
@@ -588,8 +618,9 @@ function textInkAt(doc, el, p, w, view, a, opts) {
   const alpha = Math.max(0, Math.min(1, it.opacity)) * (hexToRgba(it.color)?.a ?? 1);   // clamped as paint.js does
   if (!(alpha >= LINK_MIN_ALPHA) || (!radius && !inClips(it, p))) return null;
   const q = rotate(p, { x: it.cx, y: it.cy }, -it.angle);
-  const line = glyphLines(it, el.fontFamily).find(l => q.x >= l.x0 - radius && q.x <= l.x1 + radius && q.y >= l.y - it.size - radius && q.y <= l.y + it.size * 0.3 + radius);
-  return line ? { it, line, q, underline: items.find(i => i.linkUrl) } : null;
+  const lines = glyphLines(it, el.fontFamily);
+  const index = lines.findIndex(l => q.x >= l.x0 - radius && q.x <= l.x1 + radius && q.y >= l.y - it.size - radius && q.y <= l.y + it.size * 0.3 + radius);
+  return index >= 0 ? { it, line: lines[index], q, offset: index * 2, underline: items.find(i => i.linkUrl) } : null;
 }
 
 // The scene point that an element in animation state `a` has moved to `w`: where to test its resting geometry.
@@ -678,7 +709,8 @@ export function textLinkOf(top) {
   const radius = Math.hypot(0.5, underlineWidths(it.size).halo / 2);
   const underline = rotate({ x, y: underlineY(line, it.size) }, { x: it.cx, y: it.cy }, it.angle);
   if (!inClips(it, underline, radius)) return null;
-  return { el: top.el, url, underline, radius, indicatorKey: indicatorKey(top.ink.underline) };
+  const { underline: path, offset } = top.ink;
+  return { el: top.el, url, underline, radius, indicatorKey: indicatorKey(path, path.cmds.slice(offset, offset + 2)) };
 }
 
 // Paint one element into `out`. `P` maps scene → screen.
@@ -758,7 +790,7 @@ export function paintElement(doc, el, P, view, theme, out, opts = {}) {
   if (a?.clip && !(a.clip.x <= 0 && a.clip.y <= 0 && a.clip.w >= 1 && a.clip.h >= 1)) {
     const clipTarget = isLabel(el) ? (doc.get(el.containerId) ?? el) : el;
     const baseBox = isLinear(clipTarget) ? bounds(clipTarget, doc) : bbox(clipTarget);
-    const pad = (isShape(clipTarget) || isLinear(clipTarget)) ? Math.max(2, (clipTarget.strokeWidth ?? 2) * 1.5 + (clipTarget.roughness ?? 1) * 3) : 0;
+    const pad = (isShape(clipTarget) || isLinear(clipTarget)) ? Math.max(2, (clipTarget.strokeWidth ?? 2) * 1.5 + roughnessOf(clipTarget) * 3) : 0;
     const bx = baseBox.x - pad, by = baseBox.y - pad, bw = baseBox.w + pad * 2, bh = baseBox.h + pad * 2;
     const rx0 = bx + a.clip.x * bw, ry0 = by + a.clip.y * bh;
     const rx1 = rx0 + a.clip.w * bw, ry1 = ry0 + a.clip.h * bh;
@@ -775,7 +807,7 @@ export function paintElement(doc, el, P, view, theme, out, opts = {}) {
     };
   }
   // Zoomed far out the hand-drawn wobble is under a pixel: draw clean (a quarter of the commands).
-  const s = view.scale, r = rng(el.seed), rough = s < CLEAN_BELOW ? 0 : (el.roughness ?? 1) * Math.min(1.5, s);
+  const s = view.scale, r = rng(el.seed), rough = s < CLEAN_BELOW ? 0 : roughnessOf(el) * Math.min(1.5, s);
   const stroke = ink(el.strokeColor, theme), fill = ink(el.backgroundColor, theme);
   const width = Math.max(0.5, strokeWidthOf(el) * s), dash = el.strokeStyle === "dashed" ? [8 * s, 6 * s] : el.strokeStyle === "dotted" ? [1.5 * s, 5 * s] : null;
   const startIdx = out.length;
@@ -1510,7 +1542,7 @@ export function outlineBoxCmds(doc, el, view, padWorld) {
 export function hoverPadWorld(el, scale) {
   const s = Number.isFinite(scale) && scale > 0 ? scale : 1;
   const strokeHalf = (isShape(el) || isLinear(el)) && el.type !== "frame" ? Math.max(0, el.strokeWidth ?? 0) / 2 : 0;
-  const roughPx = isShape(el) && el.type !== "frame" && s >= CLEAN_BELOW ? Math.min(4, Math.max(0, el.roughness ?? 1) * 1.5) : 0;
+  const roughPx = isShape(el) && el.type !== "frame" && s >= CLEAN_BELOW ? Math.min(4, roughnessOf(el) * 1.5) : 0;
   return (5 + roughPx) / s + strokeHalf;
 }
 

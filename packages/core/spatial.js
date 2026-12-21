@@ -4,7 +4,7 @@
 // and falls back to full rebuild on structural Doc changes. Preserves exact `doc.visible()` paint order.
 
 import { strokeWidthOf, sketchPad, isLinear, isLabel } from "./model.js";
-import { bbox, bounds } from "./geometry.js";
+import { bbox, bounds, labelBox } from "./geometry.js";
 
 export const DEFAULT_CELL_SIZE = 256;
 const MAX_CELLS_PER_EL = 64;
@@ -61,6 +61,15 @@ function writeCellRange(doc, el, cellSize, out, off) {
     const pad = extent + 12;
     const topPad = host.type === "frame" ? Math.max(28, pad) : pad;
     x0 = b.x - pad; y0 = b.y - topPad; x1 = b.x + b.w + pad; y1 = b.y + b.h + pad;
+  }
+  if (host !== el) {
+    const label = labelBox(doc, el, host);
+    if (label) {
+      // Shape labels rotate around their host's center, which is also the label box center.
+      const b = bounds({ ...label, type: "rectangle", angle: host.angle });
+      x0 = Math.min(x0, b.x); y0 = Math.min(y0, b.y);
+      x1 = Math.max(x1, b.x + b.w); y1 = Math.max(y1, b.y + b.h);
+    }
   }
   if (!Number.isFinite(x0) || !Number.isFinite(y0) || !Number.isFinite(x1) || !Number.isFinite(y1)) {
     out[off] = 1; out[off + 1] = 0; out[off + 2] = 0; out[off + 3] = 0;

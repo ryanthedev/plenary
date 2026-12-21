@@ -498,3 +498,19 @@ describe("Editor — clickable linked text", () => {
     expect(queries).toBe(2);   // the pointer and the underline
   });
 });
+
+test("overflowing shape labels extend into adjacent grid cells", () => {
+  const host = makeElement("rectangle", { id: "host", x: 290, y: 290, width: 20, height: 20 });
+  const label = makeElement("text", { id: "label", containerId: host.id, text: "M", fontSize: 160 });
+  expect(spatialIndex(new Doc({ elements: [host, label] })).queryPoint(300, 230).map(e => e.id)).toContain("label");
+});
+
+test("malformed roughness never erases a path hit or covers the entire board", () => {
+  for (const roughness of ["bad", 1e308]) {
+    const line = makeElement("line", { id: "bad", x: 100, y: 100, points: [[0, 0], [50, 0]], roughness });
+    const ed = new Editor({ scene: { elements: [line] } });
+    ed.view = { x: 0, y: 0, scale: 1 }; ed.setSize(800, 800);
+    expect(ed.paintAt({ x: 120, y: 100 })?.el.id).toBe("bad");
+    expect(ed.paintAt({ x: 120, y: 700 })).toBeNull();
+  }
+});

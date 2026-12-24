@@ -736,7 +736,7 @@ test("K2 app.js: no setTimeout/setInterval/performance.now/Date.now in the sourc
 test("K3 main.js: the token goes only into createSession and the HTTP ports; sign-in leaves for the fixed href; the return board only via takeReturnBoard", async () => {
   const src = await Bun.file(new URL("../../web/main.js", import.meta.url)).text();
   const code = src.replace(/\/\/.*$/gm, "");
-  expect(code.match(/signIn\.token/g).length).toBe(21);                         // the gate check, createSession's token, and the Home, Admin/Org, Spaces, Access (admin unit/team/teams, group/space/board, Space Ask for access, canvas pill), Roles, Offboard, Move (Space, Home, canvas #91), Trash (page, Space, board notice), Share, and Versions (#19) ports' Bearer headers
+  expect(code.match(/signIn\.token/g).length).toBe(22);                         // the gate check, createSession's token, and the Home, Admin/Org, Spaces, Access (admin unit/team/teams, group/space/board, Space Ask for access, canvas pill), Roles, Offboard, Move (Space, Home, canvas #91), Trash (page, Space, board notice), Share, Versions (#19), and Mentions (#13) ports' Bearer headers
   expect(code).toMatch(/httpHome\(\{[^}]*token: signIn\.token,/);
   expect(code).toMatch(/if \(!signIn\.token\)/);
   expect(code).toMatch(/createSession\(\{[^}]*token: signIn\.token,/);

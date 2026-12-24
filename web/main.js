@@ -94,6 +94,8 @@ const spaceId = idParam("space"), groupId = idParam("group"), teamId = idParam("
 const accessArg = /^(unit|group|space|board):([\w-]{1,64})$/.exec(q.get("access") ?? "");
 /** A link to another page of this app, keeping the theme. */
 const hrefTo = params => `?${new URLSearchParams({ ...params, ...(theme0 ? { theme: theme0 } : {}) })}`;
+/** Leave for a link of this page (a relative `?board=` / `?space=` link made by hrefTo). */
+const goTo = href => location.assign(href);
 const signInLink = { href: "/auth/login", text: "Sign in with Google" };
 
 if (!signIn.token) {
@@ -143,7 +145,7 @@ if (!signIn.token) {
     access: (type, id) => hrefTo({ access: `${type}:${id}` }),
     admin: (sec = "people", extra = {}) => hrefTo({ admin: sec, ...extra }),
   };
-  const dialogs = createDialogs({ host: root, api: spacesApi, hrefs, go: href => location.assign(href) });
+  const dialogs = createDialogs({ host: root, api: spacesApi, hrefs, go: goTo });
   const isUnitAccess = Boolean(accessArg && accessArg[1] === "unit");
   const inAdminShell = adminPage || rolesPage || offboardPage || teamsPage || Boolean(teamId) || isUnitAccess;
   if (inAdminShell) {
@@ -268,7 +270,7 @@ if (!signIn.token) {
     // Board version history & named snapshots (#19).
     versions: httpVersions({ fetch: fetchNow, token: signIn.token, timers: clock }),
     // @mentions in comments and the notification bell (#13; PROTOCOL.md § Mentions and notifications). A notification of another board opens that board.
-    mentions: { port: httpMentions({ fetch: fetchNow, token: signIn.token, timers: clock }), open: id => location.assign(hrefTo({ board: id })) },
+    mentions: { port: httpMentions({ fetch: fetchNow, token: signIn.token, timers: clock }), open: id => goTo(hrefTo({ board: id })) },
     // The collaboration UI over this session (presence and records ride the board connection; web/adapters/collab/sync.js).
     collab: (S, o) => syncCollabPort(S, { name: me.name, ...o }),
     notice: signInNotice(/** @type {any} */ ({ ...signIn, dev: null }), me.name),

@@ -264,9 +264,11 @@ Plenary isolates content into three streams so annotations and discussions never
    - **Add a comment:** right-click the canvas or an element → **Add comment** (or tap **Comment** in the mobile selection sheet).
    - **Anchoring:** element-anchored pins track their target's top-right corner (showing *"Detached: its element was deleted"* if removed); point-anchored pins stay pinned to a canvas coordinate.
    - **Clustering:** boards cluster dense pins (up to 300 pins / 200 clusters); click a cluster to zoom in or list threads.
-   - **Threads & Reactions:** reply (`Enter` sends, `Shift+Enter` adds a newline), **✓ Resolve** / **Reopen**, delete your own comment (or any comment as Presenter), react with any of the 8 emoji, and filter **Open** vs **Resolved** threads in the **Comments** drawer tab.
+   - **Threads & Reactions:** reply (`Enter` sends, `Shift+Enter` adds a newline), **✓ Resolve** / **Reopen**, delete your own comment (or any comment as Presenter), react with any of the 8 emoji, and filter **Open**, **Resolved** and **Unread** threads in the **Comments** drawer tab. **Unread** lists threads with a comment by someone else that you have not opened yet; opening a thread reads it (kept per browser).
+   - **@mentions:** type `@` in a comment or reply and pick a person (`↑`/`↓`, `Enter` or `Tab`, or click; `Esc` closes the list). Only people who can see the board are offered, and only to members of the board's workspace who may comment; guests and share-link visitors are offered nobody. A typed `@name` that was not picked from the list notifies nobody.
+   - **Notifications:** a mentioned person sees a count on the 🔔 in the **Comments** drawer header, on any board they have open (within about a minute) or at their next visit. Choosing a notification opens its thread (or its board) and marks it read; **Mark all read** clears the list. You are not notified of your own mentions. Email notifications are not sent.
 
-*(Note: `@mentions` autocomplete/notifications and Polls/Q&A are not wired into the live web UI.)*
+*(Note: Polls/Q&A are not wired into the live web UI. Comments cannot be edited in the web UI yet.)*
 
 ---
 

@@ -848,9 +848,9 @@ record.
 
 | `do` | Fields | Who may | Effect |
 |---|---|---|---|
-| `thread` | `id`, `anchor`, `text` | owner, editor, annotator, commenter | a new thread; its first comment has id `id` |
-| `reply` | `id`, `thread`, `text` | same | a new comment in an open or resolved thread |
-| `edit` | `id`, `text` | the comment's author only | replaces text; sets `edited: at` |
+| `thread` | `id`, `anchor`, `text`, `mentions?` | owner, editor, annotator, commenter | a new thread; its first comment has id `id` |
+| `reply` | `id`, `thread`, `text`, `mentions?` | same | a new comment in an open or resolved thread |
+| `edit` | `id`, `text`, `mentions?` | the comment's author only | replaces text; sets `edited: at` |
 | `delete` | `id` | author, owner, editor | tombstones a comment (text cleared); deleting a thread's first comment hides the thread |
 | `resolve` / `reopen` | `id` (thread) | owner, editor, annotator, commenter | sets `resolved: { by, name, at }` / clears it; repeating is a no-op |
 | `move` | `id` (thread), `anchor` | thread author, owner, editor | re-anchors |
@@ -896,6 +896,40 @@ record.
   comment; emoji ≤ 32 chars; and the 20 MB `records` cap (§ Limits). Over → `limit`.
 - **Shape in snapshots:** `records: { threads: [{ id, anchor, by, name, at, resolved?, comments: [{ id, by, name,
   at, text, edited?, deleted?, reactions: { emoji: [user…] } }] }] }`.
+
+### Mentions and notifications (#13)
+
+A comment may name people. The server decides who may be offered, who is told and who reads what; the client's
+list is only a claim.
+
+- **On the wire.** `thread`, `reply` and `edit` take an optional `mentions`: at most 20 different user ids (each
+  1–200 chars); anything else, or `mentions` on another action, is `bad-op`. It is logged with the op and kept out
+  of the records state: snapshots, checkpoints and other clients' views of a comment carry its text only, and the
+  text is shown as text. A client sends the ids of the people picked in its field whose `@name` is still in the text.
+- **Who is told.** When the entry is durable, the room host hands it to the mention service (`server/core/auth/mentions.js`),
+  only if the comment stands in the room and is the sender's own (a no-op on a dead target tells nobody). Each id
+  is resolved to a role on the board by the same rule a hello uses; an id that cannot see the board, an unknown id
+  and the author's own are dropped. Seeing is enough (a share-link viewer is told). One notification per
+  (user, board, comment), the first stands: an `edit` that names more people tells only the new ones, and a
+  resend or a replay tells nobody twice. A notification that cannot be written is logged; the comment stands.
+- **Who is offered.** `GET /boards/:board/mentionable?q=` → `{ people: [{ user, name }] }`: at most 8, sorted by
+  name, never the caller, only people who can see the board now (the people named on the board and the Unit's
+  directory matches of `q`, ≤ 100 chars, ASCII case folded, on name, email or user id). Only a member of the
+  board's Unit who may comment on it gets names; a guest (share link, invite, a grant from outside the Unit) who
+  may comment gets `{ people: [] }`; anyone who may not comment, and an unknown board, get one `404 not-found`.
+  A query key other than `q` is `400`.
+- **Reading.** `GET /notifications` → `{ notifications: [{ board, boardTitle, thread, comment, by, name, at, read }], unread }`:
+  the caller's newest 50, newest first, only on boards they can still open (a notification outlives neither the
+  board nor the reader's access to it). It carries no comment text. `POST /notifications/read` with
+  `{ items: [{ board, comment }] }` (1–100) or `{ all: true }` → `204`; idempotent, the caller's own only.
+- **Delivery.** In-app only. A client asks `GET /notifications` when it opens a board, on every return to live and
+  once a minute while a board is open: that is how a mention reaches a person's other open boards. Nothing is
+  pushed over the socket, and no email is sent.
+- **Storage.** The Registry port (`addNotifications`, `notifications`, `markNotificationsRead`; § Ports, Registry),
+  in both adapters (SQLite `reg_notifications`, Postgres) and the in-memory one. Each user keeps their newest 200;
+  a purged board takes its notifications with it.
+- **Unread filter.** What a person has read in the comments drawer is a preference of their browser (thread id →
+  time of the newest comment seen), not server state.
 
 ## Tenancy
 
@@ -1726,6 +1760,7 @@ method names are stable. Ids are server-minted over `[a-z0-9-]`.
 | trash | `trashBoard({ board, from, by, idem })` (`from` = the Space the caller saw: compare-and-set, else `moved`) `→ { board, trashed }`, `restoreBoard({ board, idem, into? })` (`with-space`, `space-in-trash` unless `into` names a live Space of the Unit the board then moves to, `purged`; clears the claim), `trashSpace({ space, by, idem })` (personal Space: `personal`) `→ { space, trashed, boards }`, `restoreSpace`, `trashedBoards`, `trashedSpaces`, `trashDue({ before, limit, claimed?, after? })` (`claimed: false` = due and unclaimed own-clock rows, `claimed: true` = claimed rows by id after `after`), `purgeClaim({ type, id, before })` (a with-Space board only together with its Space), `purgeBoard(id)` (claimed and in Trash), `purgeSpace(id)`; `personalSpace(tenant, user)` is the pure read of a personal space (null if none); `boardsIn(…, { withTrashed })`; `addLinkUse` throws `in-trash` for a trashed board. All are one transaction with their idempotency key; lists other than `trashed*` exclude trashed rows. § Trash and restore. |
 | idempotency | the optional `idem: { user, key, fp }` of `createBoard`, `createGroup`, `createSpace`, `createTeam`, `createInvite`, `createLink` (the key row is written in the create's own atomic step; a live one rejects with `code` `idem-replay` + `ref`, or `idem-mismatch`), and `idemGet({ user, key, fp }) → { state: "none" \| "done" \| "mismatch", ref? }` (§ Idempotent creates) |
 | home | `markOpened(user, board)`, `recents(user, { limit })`, `setStarred(user, board, on)`, `starred(user, { limit })`, `starredAmong(user, boards)`, `sharedBoards(user, email, { limit })`, `searchBoards(tenant, { q, after, scan })`, `spaceCandidates(tenant, { user, all, after, limit })`, `groupCandidates(tenant, { user, all, limit })`, `boardRows(boards, { user, email })` (§ Home) |
+| mentions | `addNotifications(rows)`, `notifications(user, { limit })`, `markNotificationsRead(user, { items?, at })` | § Mentions and notifications: one row per (user, board, comment), the first stands; `addNotifications` is one atomic step (≤ 100 rows, returns the users newly written, keeps each user's newest 200); newest first; mark-read sets `readAt` once and skips unknown items |
 | access requests (#51) | `requestAccess({ tenant, scope, user, role, idem?, limits?, supersede? }) → AccessRequest` (one atomic step: key, existing row, cooldown, per-user and per-scope limits, write; rejects code `rate-limited` with `retryAfterMs`), `accessRequest(scope, user) → AccessRequest \| null`, `accessRequests(scope, { limit }) → AccessRequest[]` (pending, newest first, default 50, at most 200), `closeAccessRequest(scope, user, "dismissed" \| "granted") → boolean` (both keep the row with `closedAt`: `dismissed` holds the cooldown, `granted` only the per-person count; a closed pending row is never reopened by a read), `grantHolders(scope, roles, { limit }) → ScopedGrant[]` (scoped grants at the scope whose role is in `roles`, by subject, at most 20); table `reg_access_requests` (tenant, scope, member, role, state `pending`|`dismissed`|`granted`, at, closed_at; unique per scope and member) |
 | move (#53) | `moveBoard({ board, from, to, idem? }) → { board, moved }` (§ Move board): ONE atomic step compare-and-sets the board's Space (`from`: the id of the Space it must be in, required (a non-string rejects `registry: no such space`); `to`: a Space of the board's Unit): in `from` → set, `moved: true`; already in `to` → no change, `moved: false`; anywhere else rejects code `moved`, nothing written; the key row (`idem`) is written in the same step. An unknown board or Space rejects `registry: no such board` / `no such space` |
 | organization | `createGroup`, `group`, `groups`; `createSpace`, `space`, `spaces`, `ensurePersonalSpace(tenant, user)`; `createTeam`, `team`, `teams`, `setTeamMember`, `teamMembers`; `setScopedGrant({ scope, subject, role \| null })` (a role shaped `r-…` must be a custom role of the scope's Unit, checked in the write: code `no-role`), `scopedGrants(scope)`; `createRole({ tenant, name, base, boardRole, permissions, max? })` (`max`: rejects code `limit` when the Unit already has `max` custom roles, atomically), `updateRole`, `role`, `roles`; Roles (§ Roles): `deleteRole(tenant, id)` (ONE atomic step: rejects code `in-use` while any scoped grant holds the role, `member` is never deleted, an unknown id rejects `registry: no such role`), `roleUsage(tenant, ids, { cap })` (per id, **this Unit's grants only**: a scoped grant has no tenant column, so its scope's row says whose it is and another Unit's grant of the same role string never counts, nor does a Team id of another Unit appear; `member` is refused: `{ places, users, teams }` = grant rows holding it counted to `cap + 1`, DISTINCT user subjects counted to `cap + 1`, and up to 50 Team ids, in one statement per id; index on `reg_scope_grants (role)`), `memberCount(tenant, { cap })` (directory rows, counted to `cap + 1`); `accessContext(scope, { users, chain })`; `boardsIn(scope, { after, limit })`, `scopesOf(subject, { after, limit })`; `accessContexts(scopes, { users })` (the batch of `accessContext`, one statement on Postgres), `rename({ type: "board"\|"space"\|"group", id }, name)`, `updateScope({ type: "space"\|"group", id }, { name?, generalRole? })` (atomic; returns the row), `spacesIn(group, { after, limit })` (§ Spaces and Groups); Teams and access (§ Teams and access): `renameTeam`, `deleteTeam` (atomic, `last-owner`), `teamsPage(tenant, { after, limit, q })`, `teamsAmong(tenant, ids)`, `teamMembersPage(team, { after, limit })`, `scopedGrant(scope, subject)`, `scopedGrantsPage(scope, { after, limit })`, and the member directory `touchMember(tenant, { user, name, email })`, `membersAmong(tenant, users)`, `findMembers(tenant, { q, limit })` (table `reg_members`) |

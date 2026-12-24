@@ -8,7 +8,7 @@
 // browser resolves to /packages/core/editor.js.
 //
 // ALLOWLIST, NEVER A DIRECTORY. At start-up the servable set is built once: index.html, style.css, the relative
-// src/href of index.html, and the import graph of main.js (static imports, re-exports, side-effect imports,
+// src/href of index.html, and the import graphs of main.js and embed.js (the embed page's root) (static imports, re-exports, side-effect imports,
 // `import("literal")`, `new URL("literal", import.meta.url)`, which covers `new Worker(new URL(...))`). A request is an
 // exact lookup in that map; request text is never joined onto a folder. A file added later is not served until a
 // restart. Anything the scan can't resolve (a computed import(), a bare specifier, a target outside every mount, a
@@ -191,7 +191,7 @@ export function staticSite({ mounts = DEFAULT_MOUNTS, log = { info() {}, warn() 
   };
 
   if (web) {
-    for (const f of ["index.html", "style.css", "main.js"]) if (isFile(join(web.dir, f))) add(join(web.dir, f), "(entry)", f, "entry");
+    for (const f of ["index.html", "style.css", "main.js", "embed.js"]) if (isFile(join(web.dir, f))) add(join(web.dir, f), "(entry)", f, "entry");   // embed.js: the embed page's root (GET /embed/:board, embed-http.js) and its import graph
     while (queue.length) {
       const { abs, url } = queue.shift();
       const ext = extOf(abs);

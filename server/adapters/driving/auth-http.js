@@ -59,6 +59,9 @@
 //   GET    /boards/:board/links                → { links }
 //   POST   /boards/:board/links                { role, expiresAt? } → 201 { link, url? }
 //   DELETE /boards/:board/links/:link          → 204
+//   GET    /boards/:board/embeds               → { embeds: [{ id, expiresAt, createdAt, url, html }] }   (`members.manage`; PROTOCOL.md § Embeds; only with `embedTokens`)
+//   POST   /boards/:board/embeds               { expiresAt? (default and at most now + 365 days) } → 201 { embed }
+//   DELETE /boards/:board/embeds/:embed        → 204 (open embedded connections are closed)
 //   PUT    /boards/:board/grants/:user         { role | null } → 204   (user ids are URL-encoded, e.g. google%3A123)
 //   GET    /home                               → { guest, user, unit, recent, starred, owned, shared, tree, limits }   (needs `home`; PROTOCOL.md § Home)
 //   GET    /home/search?q=                     → { q, results, more }   (q: 1-100 chars, else 400)
@@ -102,7 +105,7 @@ import { offboardService } from "../../core/auth/offboard.js";
 import { versionService } from "../../core/auth/versions.js";
 import { ComplianceError, exportBoardData, exportTenantData, eraseUserData } from "../../core/auth/compliance.js";
 import { createLinkRateLimiter } from "../../core/auth/share-policy.js";
-import { AdminError, listBoards, createBoard, updateBoard, deleteBoard, createInvite, listInvites, readInvite, revokeInvite, createLink, listLinks, readLink, revokeLink, verifyLinkAccess, setGrant, shareView, listBoardAudit, listTenantAudit } from "../../core/admin/boards.js";
+import { AdminError, listBoards, createBoard, updateBoard, deleteBoard, createInvite, listInvites, readInvite, revokeInvite, createLink, listLinks, readLink, revokeLink, verifyLinkAccess, createEmbed, listEmbeds, readEmbed, revokeEmbed, setGrant, shareView, listBoardAudit, listTenantAudit } from "../../core/admin/boards.js";
 import { createPersonalTenant, listTenants, listTenantMembers, addTenantMember, removeTenantMember, promoteTenantAdmin, demoteTenantAdmin, getTenantMemberSummary, listTenantSpacesOverview, provisionDomainTenant } from "../../core/admin/tenants.js";
 import { newGuestIdentity } from "../../core/auth/guest-token.js";
 
@@ -177,11 +180,13 @@ const refuse = (status, code, extra) => new Refusal(err(status, code, extra));
  *   snapshotTickets?: { verify(t: string): Promise<{ board: string, seq: number, exp: number }|null> } | null,
  *   linkRateLimiter?: import("../../core/auth/share-policy.js").LinkRateLimiter | null,
  *   guestTokens?: Awaited<ReturnType<typeof import("../../core/auth/guest-token.js").createGuestTokens>> | null,
+ *   embedTokens?: ReturnType<typeof import("../../core/auth/embed-token.js").createEmbedTokens> | null,
+ *   embedHtml?: ((o: { src: string, title?: string }) => string) | null,
  *   playground?: { board: string, tenant: string, role: "viewer"|"commenter"|"annotator"|"editor" } | null,
  *   timers?: { set(fn: () => void, ms: number): any, clear(h: any): void },
  * }} deps
  */
-export function httpRoutes({ registry, sessions, oidc = null, providers = null, tenancy, home = null, now = Date.now, explainer = explainService({ registry, now }), spaces = spaceService({ registry, tenancy, home, now, explainer }), moves = moveService({ registry, tenancy, spaces, now }), trash = trashService({ registry, tenancy, spaces, now }), access = accessService({ registry, tenancy, now, explainer, announce: spaces.announceChange, backlog: spaces.backlog, settled: spaces.settled }), roles = rolesService({ registry, tenancy, announce: spaces.announceChange }), offboard = offboardService({ registry, tenancy, announce: spaces.announceChange }), versions = versionService({ registry, tenancy, now }), config = {}, dev = null, log = stdoutLog, testHooks = null, snapshot = null, snapshotTickets = null, linkRateLimiter = defaultLinkRateLimiter, guestTokens = null, playground = null, timers = { set: (f, ms) => setTimeout(f, ms), clear: h => clearTimeout(h) } }) {
+export function httpRoutes({ registry, sessions, oidc = null, providers = null, tenancy, home = null, now = Date.now, explainer = explainService({ registry, now }), spaces = spaceService({ registry, tenancy, home, now, explainer }), moves = moveService({ registry, tenancy, spaces, now }), trash = trashService({ registry, tenancy, spaces, now }), access = accessService({ registry, tenancy, now, explainer, announce: spaces.announceChange, backlog: spaces.backlog, settled: spaces.settled }), roles = rolesService({ registry, tenancy, announce: spaces.announceChange }), offboard = offboardService({ registry, tenancy, announce: spaces.announceChange }), versions = versionService({ registry, tenancy, now }), config = {}, dev = null, log = stdoutLog, testHooks = null, snapshot = null, snapshotTickets = null, linkRateLimiter = defaultLinkRateLimiter, guestTokens = null, embedTokens = null, embedHtml = null, playground = null, timers = { set: (f, ms) => setTimeout(f, ms), clear: h => clearTimeout(h) } }) {
   if (!registry || !sessions || !tenancy) throw new Error("http: registry, sessions and tenancy are required");
   /** `p`, or a rejection with message "timeout" after `ms` on the injected timers. */
   const bounded = (p, ms) => new Promise((res, rej) => { const t = timers.set(() => rej(new Error("timeout")), ms); p.then(v => { timers.clear(t); res(v); }, e => { timers.clear(t); rej(e); }); });
@@ -713,6 +718,14 @@ export function httpRoutes({ registry, sessions, oidc = null, providers = null, 
 
   // ---- routes ----
   const admin = { registry, tenancy, now, announce: spaces.announceChange };
+  /** An embed row as its manager sees it: the embed URL (its token minted for the row's id and end date, never stored) and the iframe snippet. */
+  const embedBody = async link => {
+    const b = await registry.board(link.board);
+    if (!b) throw new AdminError("not-found", "not found");
+    const { token } = await embedTokens.mint({ board: b.id, tenant: b.tenant, ttlMs: Math.max(1, link.expiresAt - now()), jti: link.id });
+    const url = `${publicUrl ?? ""}/embed/${b.id}?token=${encodeURIComponent(token)}`;
+    return { id: link.id, expiresAt: link.expiresAt, createdAt: link.createdAt, url, ...(embedHtml ? { html: embedHtml({ src: url, title: b.title || "Plenary board" }) } : {}) };
+  };
   async function redeemLinkHttp(who, linkId, passcode) {
     const checked = await verifyLinkAccess({ link: linkId, passcode }, { registry, now, rateLimiter: linkRateLimiter });
     if ("code" in checked) {
@@ -1184,6 +1197,24 @@ export function httpRoutes({ registry, sessions, oidc = null, providers = null, 
       await revokeLink({ caller: await caller(req), board: p.board, link: p.id }, admin);
       return json(204);
     } }],
+    // Embeds (#23, PROTOCOL.md § Embeds): the share-link permission path (`members.manage` + the ladder rule, server/core/admin/boards.js).
+    // Without embed tokens configured the routes do not exist (404). The token is minted per answer and never stored or logged.
+    ...(embedTokens ? [
+      ["/boards/:board/embeds", {
+        GET: async (req, p) => json(200, { embeds: await Promise.all((await listEmbeds({ caller: await caller(req), board: p.board }, admin)).map(embedBody)) }),
+        POST: async (req, p) => {
+          const who = await caller(req);
+          const b = await body(req, ["expiresAt"]);
+          return keyed(req, who, "POST /boards/:board/embeds", p, b,
+            async idem => ({ embed: await embedBody(await createEmbed({ caller: who, board: p.board, ...(b.expiresAt != null ? { expiresAt: b.expiresAt } : {}), idem }, admin)) }),
+            async id => ({ embed: await embedBody(await readEmbed({ caller: who, board: p.board, embed: id }, admin)) }));
+        },
+      }],
+      ["/boards/:board/embeds/:id", { DELETE: async (req, p) => {
+        await revokeEmbed({ caller: await caller(req), board: p.board, embed: p.id }, admin);
+        return json(204);
+      } }],
+    ] : []),
     ["/boards/:board/grants/:user", { PUT: async (req, p) => {
       const who = await caller(req);
       const b = await body(req, ["role"]);

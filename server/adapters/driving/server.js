@@ -9,6 +9,8 @@
 //   GET /ws       the WebSocket (the token goes in the first message, never in a header or the URL)
 // Everything else goes to `http` (the platform track's routes: POST /boards, sign-in), then to the web app (static.js:
 // GET/HEAD of the page and its module graph, an allowlist built at start-up), else 404.
+//   GET /embed/:board, GET /oembed   the embed page and oEmbed (embed-http.js; PROTOCOL.md § Embeds), only when `embed` is given.
+//                 The embed page (a 200 from that route) is the ONE response without `X-Frame-Options: DENY`; its own CSP names who may frame it.
 //   GET /metrics  Prometheus text, on every role, only with `metricsEndpoint` (a bearer token) and else a 404 (metrics-http.js; PROTOCOL.md § Metrics)
 //   GET|PUT /blobs/<token>   signed blob URLs (blob-http.js); only when `blobs` is given. Without it the gateway
 //                            answers a socket's `blob` request `unavailable`.
@@ -38,7 +40,7 @@ const json = (status, body, extraHeaders = {}) =>
 /**
  * Apply baseline HTTP security headers to every response without clobbering stricter route-specific headers.
  * @param {Response} res
- * @param {{ https: boolean, isEmbed: boolean }} opts
+ * @param {{ https: boolean, isEmbed: boolean }} opts — `isEmbed`: the embed page itself (framable by its own `frame-ancestors`); every other response is unframeable
  */
 function hardenResponse(res, { https, isEmbed }) {
   const h = res.headers;
@@ -139,6 +141,7 @@ function clientIpOf(req, srv, trustProxy) {
  *   roles?: { gateway: boolean, host: boolean }, node?: string, now?: () => number, timers?: Record<string, any>,
  *   deflate?: ((data: string | Uint8Array) => Promise<Uint8Array | null>) | null,
  *   onWelcomed?: ((user: string, board: string) => void) | null,
+ *   embed?: { handle(req: Request, url: URL): Promise<Response | undefined> } | null,
  *   snapshotTickets?: { issue(board: string, seq: number): Promise<string> } | null,
  *   hideHealthStats?: boolean,
  *   trustProxy?: boolean,
@@ -150,7 +153,7 @@ function clientIpOf(req, srv, trustProxy) {
  */
 export function createServer({ auth, registry, store, bus, blobs = null, log = quietLogger, port = 0, hostname = "127.0.0.1", http, limits, metrics = noopMetrics, metricsEndpoint, host = {}, static: web = {},
   roles = { gateway: true, host: true }, node = "node", now, timers, deflate, blobKey, quotaBytes, blobUsageTtlMs, publicUrl, maxBlobPuts, blobHttp: blobHttpOpts, onWelcomed, idleTimeoutSec = 30, snapshotTickets = null,
-  hideHealthStats = false, trustProxy = false, rateLimit = false }) {
+  hideHealthStats = false, trustProxy = false, rateLimit = false, embed = null }) {
   if (!roles || (!roles.gateway && !roles.host)) throw new TypeError("createServer needs at least one role (gateway, host)");
   const started = Date.now();
   const badRequest = badRequestLimiter();
@@ -172,7 +175,9 @@ export function createServer({ auth, registry, store, bus, blobs = null, log = q
   const gw = roles.gateway ? makeGateway({ auth, registry, store, bus, rooms, log, limits, metrics, snapshotTickets, ...(deflate ? { deflate } : {}), ...(access ? { blobUrl: access.url } : {}), ...(now ? { now } : {}), ...(timers ? { timers } : {}), ...(onWelcomed ? { onWelcomed } : {}) }) : null;
 
   const metricsHttp = metricsRoute({ ...metricsEndpoint, log });
-  const finish = (res, pathname) => hardenResponse(res, { https: isHttps, isEmbed: pathname.startsWith("/embed/") });
+  const finish = (res, _pathname) => hardenResponse(res, { https: isHttps, isEmbed: false });
+  // Only the embed page itself may be framed: a 200 HTML answer of the embed route. Its refusals (401, 403, 404) and /oembed stay unframeable.
+  const finishEmbed = res => hardenResponse(res, { https: isHttps, isEmbed: res.status === 200 && (res.headers.get("content-type") ?? "").includes("text/html") && (res.headers.get("content-security-policy") ?? "").includes("frame-ancestors") });
   const server = Bun.serve({
     port, hostname,
     // Bun's default is 10 s without a byte either way, which would cut a slow upload of a 10 MB picture mid-body (WebSockets have their
@@ -208,7 +213,7 @@ export function createServer({ auth, registry, store, bus, blobs = null, log = q
           if (srv.upgrade(req, /** @type {any} */ ({ data: { z: url.searchParams.get("z") === "deflate" } }))) return undefined;   // § Joining: the client can inflate catch-up
           return finish(json(426, { error: "upgrade", message: "this is a WebSocket endpoint" }), path);
         }
-        if (guestLimiter && (path === "/playground" || (path.startsWith("/links/") && (path.endsWith("/guest") || !req.headers.has("authorization"))))) {
+        if (guestLimiter && (path === "/playground" || path === "/oembed" || path.startsWith("/embed/") || (path.startsWith("/links/") && (path.endsWith("/guest") || !req.headers.has("authorization"))))) {
           const rl = guestLimiter.take(clientIpOf(req, srv, trustProxy));
           if (!rl.ok) return finish(json(429, { error: "rate-limited", retryAfter: rl.retryAfterSec }, { "retry-after": String(rl.retryAfterSec) }), path);
         }
@@ -221,6 +226,7 @@ export function createServer({ auth, registry, store, bus, blobs = null, log = q
           if (!rl.ok) return finish(json(429, { error: "rate-limited", retryAfter: rl.retryAfterSec }, { "retry-after": String(rl.retryAfterSec) }), path);
         }
         if (blobHttp) { const res = await blobHttp.handle(req, url); if (res) return finish(res, path); }
+        if (embed && (path === "/oembed" || path.startsWith("/embed/"))) { const res = await embed.handle(req, url); if (res) return finishEmbed(res); }
         if (http) { const res = await http(req, url); if (res) return finish(res, path); }
         if (site) { const res = await site.handle(req, url); if (res) return finish(res, path); }
         return finish(json(404, { error: "not-found" }), path);

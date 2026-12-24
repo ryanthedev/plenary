@@ -36,6 +36,8 @@ import { noopMetrics, FANOUT_BUCKETS } from "../ports/metrics.js";
 import { BLOB_PENDING_MS } from "../ports/blobs.js";
 import { identityKey } from "./auth/tenancy.js";   // the one spelling of the re-check grouping key (p5-load)
 import { isGuestIdentity } from "./auth/guest-token.js";
+import { isEmbedIdentity } from "./auth/embed-token.js";
+import { embedText } from "./embed-view.js";
 
 export const LIMITS = {
   maxFrameBytes: 4 * 1024 * 1024,   // transport cap: an op is ≤ 1,000,000 chars (≤ 3 bytes each); above this Bun closes with 1009
@@ -74,6 +76,7 @@ export const LIMITS = {
   opRate: 20, opBurst: 100,                 // durable ops per connection: a token bucket; over-rate ops wait in order
   guestOpRate: 5, guestOpBurst: 20,         // tighter durable op pacing for anonymous guest connections
   maxGuestConns: 100,                       // total concurrent anonymous guest connections on this gateway
+  maxEmbedConns: 5_000,                     // total concurrent embed connections on this gateway (PROTOCOL.md § Embeds); each is a read-only viewer with its own user id
   maxOpQueue: 500,                          // ops waiting for a token, per connection…
   maxOpQueueBytes: 8 * 1024 * 1024,         // …or their bytes: past either, `unavailable` and close
   maxLiveQueuedBytes: 8 * 1024 * 1024,      // frames read from a live socket and not yet handled
@@ -180,6 +183,7 @@ export function gateway({ auth, registry, store, bus, rooms, log = quietLogger, 
   /** @type {Map<string, number>} */ const owedByUser = new Map();
   /** @type {Map<string, number>} */ const connsByUser = new Map();
   let guestConns = 0;
+  let embedConns = 0;
   metrics.gauge("plenary_connections", "WebSockets open on this gateway now.", () => conns.size);
   const fanoutLag = metrics.histogram("plenary_fanout_lag_seconds", "Seconds from the room sequencing entries to this gateway handing their frame to its viewers' queues (includes clock skew between nodes).", { buckets: FANOUT_BUCKETS });
   const bump = (map, key, by) => { const v = (map.get(key) ?? 0) + by; if (v > 0) map.set(key, v); else map.delete(key); };
@@ -240,6 +244,7 @@ export function gateway({ auth, registry, store, bus, rooms, log = quietLogger, 
     if (wasLive) {
       owedTotal -= c.owed; bump(owedByUser, c.user, -c.owed); bump(connsByUser, c.user, -1);
       if (c.isGuest) guestConns = Math.max(0, guestConns - 1);
+      if (c.embed) embedConns = Math.max(0, embedConns - 1);
       if (c.tkey) { bump(tabConns, c.tkey, -1); if (!tabConns.has(c.tkey)) bump(writersBy, c.wkey, -1); }   // the tab's last connection
       hereCount(c, -1);
       socketTotal -= c.buffered; bump(socketByUser, c.user, -c.buffered); c.buffered = 0;
@@ -498,8 +503,37 @@ export function gateway({ auth, registry, store, bus, rooms, log = quietLogger, 
       if (c.state !== "live" || c.next === undefined || to < c.next) continue;
       // The feed hands every resolved entry once, in order, and a connection joins it at the feed's seq: no cut needed.
       if (from > c.next) { log.error("feed skipped entries for a connection", { conn: c.id, next: c.next, from }); cut(ws, "missed entries"); continue; }
-      push(ws, data, len); c.next = to + 1;
+      if (c.embed) { const e = embedLive(b, data); push(ws, e.data, e.len); } else push(ws, data, len);
+      c.next = to + 1;
     }
+  }
+
+  // ---- embeds (PROTOCOL.md § Embeds): an embed connection is sent the embed view of every durable frame (embed-view.js), made once per board ----
+  /** The embed view of a live `entries` frame: the feed hands the same text to every connection, so one slot per board is the whole cache. */
+  function embedLive(b, data) {
+    if (b.embedLiveSrc !== data) { const out = embedText(data, codec, b.embedFiles); b.embedLiveSrc = data; b.embedLiveOut = { data: out, len: bytesOf(out) }; }
+    return b.embedLiveOut;
+  }
+  /** The embed view of a catch-up frame `{ data, bytes, shared }`. A shared text keeps being shared (its own key), so joiners of one embed cost one copy. */
+  function embedFrame(b, f) {
+    if (typeof f.data !== "string") throw new TypeError("embed connections take text frames only");   // they never ask for deflate (hello sets z off)
+    if (!f.shared) { const data = embedText(f.data, codec, b.embedFiles); return { data, bytes: bytesOf(data), shared: false }; }
+    let hit = b.embedTexts.get(f.shared);
+    if (!hit) {
+      const data = embedText(f.data, codec, b.embedFiles);
+      hit = { data, bytes: bytesOf(data), shared: `${f.shared}/embed` };
+      if (b.embedTexts.size >= 16) b.embedTexts.delete(b.embedTexts.keys().next().value);
+      b.embedTexts.set(f.shared, hit);
+    }
+    return hit;
+  }
+  /** Does the board's content name this picture? Read from the frames already made for embeds; on a miss, from the whole board once per seq. */
+  function embedHasFile(b, sha1) {
+    if (b.embedFiles.has(sha1)) return true;
+    if (b.embedScanSeq === b.feed.seq) return false;
+    b.embedScanSeq = b.feed.seq;
+    for (const f of b.feed.catchUp(0, false)) embedFrame(b, f);
+    return b.embedFiles.has(sha1);
   }
 
   /** Join a board (subscribe its subjects before anything is forwarded or served: § Bus). Resolves once its feed is ready. */
@@ -507,7 +541,7 @@ export function gateway({ auth, registry, store, bus, rooms, log = quietLogger, 
     const key = `${tenant}/${board}`;
     let b = boards.get(key);
     if (!b) {
-      b = { key, tenant, board, conns: new Set(), writers: new Set(), viewers: new Set(), forwarded: new Set(), refs: 0, coalescer: presenceCoalescer(), viewerCoalescer: presenceCoalescer(), viewerPresenceAt: 0, mine: {}, sums: new Map(), unsubs: [], rc: newRecheck(),
+      b = { key, tenant, board, conns: new Set(), writers: new Set(), viewers: new Set(), forwarded: new Set(), refs: 0, coalescer: presenceCoalescer(), viewerCoalescer: presenceCoalescer(), viewerPresenceAt: 0, mine: {}, sums: new Map(), unsubs: [], rc: newRecheck(), embedTexts: new Map(), embedFiles: new Set(), embedLiveSrc: null, embedLiveOut: null, embedScanSeq: -1,
         // `here` (§ Presence): this gateway's writer users and viewer connections, the latest `.here` per gateway, what was sent.
         hw: new Map(), hv: 0, hvTabs: new Map(), hFrom: new Map(), hChanged: false, hPubAt: 0, hText: null, hCountText: null, hKey: null, hVer: 0, hOut: false, hSentAt: 0, hSending: false };
       b.feed = feedOf({ tenant, board, store, bus, log, codec, deflate, now, timers, onLive: e => onLive(b, e), ...lim.feed });
@@ -772,10 +806,12 @@ export function gateway({ auth, registry, store, bus, rooms, log = quietLogger, 
         const useHttp = offloaded && b.feed.base.seq === offloaded.seq;
         push(ws, attachSnapshot(welcomeData, useHttp ? offloaded : null));
         c.welcomed = true;
-        if (c.role === "viewer") b.viewers.add(ws); else b.writers.add(ws);
-        if (!c.isGuest) try { onWelcomed?.(c.user, c.board); } catch (err) { log.warn("onWelcomed failed", { err }); }
-        for (const f of b.feed.catchUp(useHttp ? offloaded.seq : since, c.z)) pushShared(ws, f);
+        // An embed joins neither set: presence and emote sums go to `viewers` and `writers`, and an embed is sent neither.
+        if (c.embed) { /* durable frames only (onLive) */ } else if (c.role === "viewer") b.viewers.add(ws); else b.writers.add(ws);
+        if (!c.isGuest && !c.embed) try { onWelcomed?.(c.user, c.board); } catch (err) { log.warn("onWelcomed failed", { err }); }
+        for (const f of b.feed.catchUp(useHttp ? offloaded.seq : since, c.z)) pushShared(ws, c.embed ? embedFrame(b, f) : f);
         c.next = b.feed.seq + 1;
+        if (c.embed) return;   // no `here`: who is on the board is not an embed's to know
         // Who's here, right after the catch-up: the full list. A board this gateway hasn't published for yet gets its
         // own entry now (else the first joiner's list is empty until the next tick); otherwise the cached list, at most
         // one tick old, so a join costs no merge.
@@ -870,7 +906,7 @@ export function gateway({ auth, registry, store, bus, rooms, log = quietLogger, 
       for (const ws of b.conns) {
         if (++n % 256 === 0) await breathe();
         const c = ws.data;
-        if (c.state !== "live" || !c.welcomed || c.outBytes > lim.maxConnQueuedBytes / 2) continue;   // a reader this far behind skips it (it may drop)
+        if (c.state !== "live" || !c.welcomed || c.embed || c.outBytes > lim.maxConnQueuedBytes / 2) continue;   // a reader this far behind skips it (it may drop); an embed never gets `here`
         if (c.hVer === ver) push(ws, count, countLen);
         else { push(ws, full, fullLen); c.hVer = ver; }
       }
@@ -1009,11 +1045,15 @@ export function gateway({ auth, registry, store, bus, rooms, log = quietLogger, 
     if (c.state !== "auth") return;
     if (!ROLES.includes(role)) return deny("role");
     const isGuest = isGuestIdentity(identity);
+    // § Embeds: an embed token is a viewer on the gateway's read-only path and nothing else, whatever the Auth port said.
+    const isEmbed = isEmbedIdentity(identity);
+    if (isEmbed && role !== "viewer") return deny("role");
     const writer = role !== "viewer", wkey = `${identity.user}|${board.id}`;
     const tabKey = msg.tab !== undefined ? `t:${msg.tab}` : `c:${c.id}`, tkey = `${wkey}|${tabKey}`;
     // My choice (no spec cap across boards): one account can't hold every socket of the process. Configurable.
     if ((connsByUser.get(identity.user) ?? 0) >= lim.maxConnsPerUser) { log.warn("hello refused: too many connections for one user", { conn: c.id, user: identity.user }); return refuse(ws, "unavailable", "too many connections for this user", 1013, "user connection cap"); }
     if (isGuest && guestConns >= lim.maxGuestConns) { log.warn("hello refused: guest connection cap", { conn: c.id, guestConns }); return refuse(ws, "unavailable", "guest capacity reached: try again shortly", 1013, "guest connection cap"); }
+    if (isEmbed && embedConns >= lim.maxEmbedConns) { log.warn("hello refused: embed connection cap", { conn: c.id, embedConns }); return refuse(ws, "unavailable", "embed capacity reached: try again shortly", 1013, "embed connection cap"); }
     // § Messages, hello.tab: at most 8 distinct writer tabs per (user, board) on this gateway, and 2 writer connections
     // per tab (the tab is client-chosen). Over either: `limit` (no id), closed. A tab already open passes the tab cap.
     const tooMany = () => {
@@ -1044,18 +1084,20 @@ export function gateway({ auth, registry, store, bus, rooms, log = quietLogger, 
     // The caps again, in the same step that counts this connection: hellos that waited together all passed the first check.
     if ((connsByUser.get(identity.user) ?? 0) >= lim.maxConnsPerUser) { log.warn("hello refused: too many connections for one user", { conn: c.id, user: identity.user }); return refuse(ws, "unavailable", "too many connections for this user", 1013, "user connection cap"); }
     if (isGuest && guestConns >= lim.maxGuestConns) { log.warn("hello refused: guest connection cap", { conn: c.id, guestConns }); return refuse(ws, "unavailable", "guest capacity reached: try again shortly", 1013, "guest connection cap"); }
+    if (isEmbed && embedConns >= lim.maxEmbedConns) { log.warn("hello refused: embed connection cap", { conn: c.id, embedConns }); return refuse(ws, "unavailable", "embed capacity reached: try again shortly", 1013, "embed connection cap"); }
     if (tooMany()) return;
 
     const opRate = isGuest ? lim.guestOpRate : lim.opRate;
     const opBurst = isGuest ? lim.guestOpBurst : lim.opBurst;
-    Object.assign(c, { state: "live", tenant: board.tenant, board: board.id, user: identity.user, identity, isGuest, opRate, opBurst, name: typeof identity.name === "string" ? identity.name.slice(0, 200) : null, role, share: share === true, move: move === true, client: msg.client,
-      since: msg.since ?? 0, snapHttp: msg.snap === "http", welcomed: false, next: undefined, wkey: writer ? wkey : null, tkey: writer ? tkey : null, tabKey,
+    Object.assign(c, { state: "live", tenant: board.tenant, board: board.id, user: identity.user, identity, isGuest, embed: isEmbed, ...(isEmbed ? { z: false } : {}), opRate, opBurst, name: typeof identity.name === "string" ? identity.name.slice(0, 200) : null, role, share: share === true, move: move === true, client: msg.client,
+      since: msg.since ?? 0, snapHttp: !isEmbed && msg.snap === "http", welcomed: false, next: undefined, wkey: writer ? wkey : null, tkey: writer ? tkey : null, tabKey,
       out: [], outHead: 0, outBytes: 0, buffered: 0, owed: 0, blocked: false, flushing: false, waitSince: 0, progressAt: now(), winStart: now(), winDrained: 0,
       opq: [], opqBytes: 0, tokens: opBurst, tokenAt: now(), opTimer: null, limiter: presenceLimiter(now) });
     c.b.conns.add(ws);
     hereCount(c, +1);
     bump(connsByUser, c.user, 1);
     if (isGuest) guestConns++;
+    if (isEmbed) embedConns++;
     if (writer) { if (!tabConns.has(tkey)) bump(writersBy, wkey, 1); bump(tabConns, tkey, 1); }   // a tab's first connection opens the tab
     counts.accepted++;
     if (Number.isFinite(identity.exp)) {
@@ -1070,7 +1112,7 @@ export function gateway({ auth, registry, store, bus, rooms, log = quietLogger, 
     log.info("hello accepted", { conn: c.id, tenant: c.tenant, board: c.board, user: c.user, role });
     if (!writer) {
       // Rule 8: a viewer's hello never leaves the gateway. Its welcome carries the feed's seq and latest known epoch.
-      return welcomed(ws, () => codec.encode({ t: "welcome", seq: c.b.feed.seq, role, user: c.user, horizon: 0, rv: RULES_VERSION, room: { board: c.board, epoch: c.b.feed.epoch }, ...(lim.hbIdleMs > 0 ? { hb: lim.hbIdleMs } : {}), ...(canOf(c) ? { can: canOf(c) } : {}) }), 0);
+      return welcomed(ws, () => codec.encode({ t: "welcome", seq: c.b.feed.seq, role: isEmbed ? "embed" : role, user: c.user, horizon: 0, rv: RULES_VERSION, room: { board: c.board, epoch: c.b.feed.epoch }, ...(lim.hbIdleMs > 0 ? { hb: lim.hbIdleMs } : {}), ...(canOf(c) ? { can: canOf(c) } : {}) }), 0);
     }
     // The hello timer keeps running until the room's welcome arrives (the bus may drop a hello).
     c.forwarded = true;
@@ -1158,6 +1200,8 @@ export function gateway({ auth, registry, store, bus, rooms, log = quietLogger, 
     if (!isSha1(msg.sha1) || (msg.put !== undefined && msg.put !== true)) return no("bad-op", "a blob request is { sha1: 40 lowercase hex, put?: true }");
     const put = msg.put === true;
     if (put && c.isGuest) return no("forbidden", "anonymous guests can't upload files");
+    // § Embeds: read-only, and only the pictures this board's own content names (a hash from another board of the tenant is refused).
+    if (c.embed && (put || !embedHasFile(c.b, msg.sha1))) return no("forbidden", put ? "embeds can't upload" : "not a picture of this board");
     if (put ? !(canWrite(c.role, "board") || canWrite(c.role, "notes")) : !c.role) return no("forbidden", put ? `${c.role} can't upload pictures` : "no role on this board");
     if (put && !putAllowed(`${c.tenant}/${c.board}/${c.user}`)) return no("limit", "too many uploads: ask again later");
     if (!blobUrl) return no("unavailable", "this server stores no pictures");
@@ -1175,6 +1219,7 @@ export function gateway({ auth, registry, store, bus, rooms, log = quietLogger, 
   function presence(ws, msg) {
     const c = ws.data;
     if (!c.welcomed) return;                                       // rule 11: dropped before welcome
+    if (c.embed) return;                                           // § Embeds: an embed sends nothing (no cursor, no emote); dropped, no error
     if (presenceProblem(msg, c.role) || !c.limiter.allow(msg.k)) return;   // bad or over the rate: dropped, no error
     if (msg.k === "emote" && c.role === "viewer") {                // viewers' emotes only as summed counts
       const w = Math.floor(now() / lim.emoteWindowMs), counts = c.b.mine[w] ?? (c.b.mine[w] = {});

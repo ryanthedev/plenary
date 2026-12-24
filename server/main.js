@@ -25,6 +25,10 @@
 //   PLENARY_TRASH_SWEEP_MS   how often this node purges boards past their 30 days in Trash (PROTOCOL.md § Trash and restore), integer ms from 1000 to 86400000, default 600000 (10 min). Every node sweeps; a sweep is idempotent and safe beside another node's.
 //   PLENARY_BLOB_QUOTA_BYTES   per-tenant picture storage, default 10 GiB (a positive integer, else the start is refused)
 //   PLENARY_METRICS_TOKEN  ≥ 16 chars of [A-Za-z0-9-._~+/] (+ trailing =); turns on GET /metrics (Bearer token, PROTOCOL.md § Metrics). Unset: 404, nothing recorded. Never logged.
+//   PLENARY_EMBED_FRAME_ANCESTORS   who may frame the embed page (GET /embed/:board; PROTOCOL.md § Embeds): a comma list of
+//                        https origins (`https://wiki.example.com`, `https://*.example.com`), `https:` (any https page) or
+//                        `'self'`. Default: `'self'` only (nobody else can frame an embed until this is set). An entry that is
+//                        not one of those refuses the start. Every other page stays unframeable whatever this says.
 //   LOG_LEVEL            debug | info | warn | error
 //   PLENARY_MAX_CONNS_PER_USER   open sockets one user may hold (default 64). A load test that shares a few dev
 //                        tokens between thousands of clients must raise it.
@@ -101,6 +105,8 @@ import { devAuth } from "./adapters/driven/auth/dev.js";
 import { sqliteRegistry } from "./adapters/driven/registry/sqlite.js";
 import { tenancy as makeTenancy, roleCache } from "./core/auth/tenancy.js";
 import { createGuestTokens, resolveGuestRole } from "./core/auth/guest-token.js";
+import { createEmbedTokens, embedVerifier, resolveEmbedRole, liveEmbedBoard } from "./core/auth/embed-token.js";
+import { embedRoutes, embedIframeHtml, buildFrameAncestorsDirective } from "./adapters/driving/embed-http.js";
 import { LINK_ROLES } from "./core/auth/util.js";
 import { offboardService } from "./core/auth/offboard.js";
 import { sessions as makeSessions } from "./adapters/driven/auth/session.js";
@@ -372,6 +378,18 @@ export function devMenuOff({ users, host, google, gateway, publicHost = null }) 
   return null;
 }
 
+/**
+ * PLENARY_EMBED_FRAME_ANCESTORS as the embed page's allow-list, or null when unset (the default: 'self'). An entry the CSP
+ * builder would drop (not `'self'`, `https:` or an https origin) refuses the start, so a typo never silently means "nobody".
+ */
+export function embedFrameAncestors(raw) {
+  if (raw === undefined || !String(raw).trim()) return null;
+  const list = String(raw).split(",").map(s => s.trim()).filter(Boolean);
+  const kept = buildFrameAncestorsDirective(list).split(" ").slice(1);
+  if (kept.length !== new Set(list.map(s => s.toLowerCase())).size) throw new Error("PLENARY_EMBED_FRAME_ANCESTORS must be a comma list of https origins (https://host, https://*.host), https: or 'self'");
+  return list;
+}
+
 /** The hostname of a PUBLIC_URL value, or null when unset or not a URL. */
 const publicHostOf = v => { try { return v ? new URL(v).hostname : null; } catch { return null; } };
 
@@ -423,6 +441,7 @@ export async function start(env = {}, { fetch: fetchFn = globalThis.fetch, write
 
   // Blob settings are checked before anything opens, so a bad one refuses the start with nothing to close.
   const blobs = openBlobs(env, dataDir, cluster, log);
+  const frameAncestors = embedFrameAncestors(env.PLENARY_EMBED_FRAME_ANCESTORS);
   const quotaRaw = env.PLENARY_BLOB_QUOTA_BYTES;
   if (quotaRaw !== undefined && !/^[1-9]\d{0,15}$/.test(quotaRaw)) throw new Error("PLENARY_BLOB_QUOTA_BYTES must be a positive integer");
   // Signed blob URLs & guest tokens: domain-separated subkeys of the shared cookie key, so every node verifies every
@@ -431,6 +450,9 @@ export async function start(env = {}, { fetch: fetchFn = globalThis.fetch, write
   const blobKey = new Uint8Array(await crypto.subtle.sign("HMAC", rootHmacKey, new TextEncoder().encode("plenary/blob-url/v1")));
   const guestKey = new Uint8Array(await crypto.subtle.sign("HMAC", rootHmacKey, new TextEncoder().encode("plenary/guest-token/v1")));
   const guestTokens = await createGuestTokens({ key: guestKey });
+  // Embed tokens (#23): their own subkey, so an embed token never verifies as anything else and every node verifies every other node's.
+  const embedKey = new Uint8Array(await crypto.subtle.sign("HMAC", rootHmacKey, new TextEncoder().encode("plenary/embed-token/v1")));
+  const embedTokens = createEmbedTokens({ key: embedKey });
   log.info("node", { node, roles, cluster, leaseTtlMs });
   const { store: rawStore, bus, rawRegistry, clusterId } = cluster ? await openCluster(env, node, log, adapters, requestDeadlineMs) : {
     store: sqliteStore({ path: join(dataDir, "plenary.db"), onSkip: skipped => log.error("checkpoint unreadable: parts missing; stepped back", skipped) }),
@@ -450,7 +472,9 @@ export async function start(env = {}, { fetch: fetchFn = globalThis.fetch, write
     verify: token => guestTokens.verify(token),
     role: (id, board) => resolveGuestRole(id, board, { registry: rawRegistry, playgroundBoard: playground?.board ?? null }),
   };
-  const auth = authPort({ sessions, dev, guest: guestAuth, tenancy: roleCached });
+  // An embed's role is read from the Registry row each time (never the role cache): revoked, expired or trashed is refused on the next read.
+  const embedAuth = { verify: embedVerifier(embedTokens).verify, role: (id, board) => resolveEmbedRole(id, board, { registry: rawRegistry }) };
+  const auth = authPort({ sessions, dev, guest: guestAuth, embed: embedAuth, tenancy: roleCached });
   // Sign-in: Google, Microsoft Entra ID, and/or generic OIDC may be configured simultaneously.
   const hasGenericOidc = Boolean(env.OIDC_ISSUER_URL && env.OIDC_CLIENT_ID && env.OIDC_CLIENT_SECRET);
   const hasAnyGenericOidc = Boolean(env.OIDC_ISSUER_URL || env.OIDC_CLIENT_ID || env.OIDC_CLIENT_SECRET);
@@ -705,8 +729,12 @@ export async function start(env = {}, { fetch: fetchFn = globalThis.fetch, write
   };
   let server;
   const snapshot = { get: (board, seq) => server?.gateway?.snapshot(board, seq) ?? null };
-  const http = httpRoutes({ registry, sessions, oidc, providers, tenancy, home, spaces, access, offboard, now: Date.now, config, log: log.child({ component: "auth" }), snapshot, snapshotTickets, guestTokens, playground, ...(dev.enabled ? { dev } : {}) });
-  server = createServer({ auth, registry, store, bus, blobs, blobKey, snapshotTickets, ...(env.PUBLIC_URL || env.OIDC_REDIRECT_URI ? { publicUrl: origin } : {}), ...(quotaRaw ? { quotaBytes: Number(quotaRaw) } : {}), blobUsageTtlMs: Number(reapRaw ?? 600_000), log, limits, http, deflate: zlibDeflate(), onWelcomed: recentRecorder({ registry, log: log.child({ component: "home" }) }), port: Number(env.PORT ?? 8080), hostname: env.HOST || "127.0.0.1",
+  const http = httpRoutes({ registry, sessions, oidc, providers, tenancy, home, spaces, access, offboard, now: Date.now, config, log: log.child({ component: "auth" }), snapshot, snapshotTickets, guestTokens, embedTokens, embedHtml: embedIframeHtml, playground, ...(dev.enabled ? { dev } : {}) });
+  // The embed page and oEmbed: a board's title is read only for a verified token whose embed row is still live.
+  const embed = roles.gateway ? embedRoutes({ tokens: embedTokens, publicUrl: origin, frameAncestors,
+    resolveBoard: async (id, _tenant, claims) => { const b = await liveEmbedBoard({ board: claims.board, tenant: claims.tenant, link: claims.jti }, id, { registry: rawRegistry }); return b ? { id: b.id, tenant: b.tenant, title: b.title } : null; },
+    log: log.child({ component: "embed" }) }) : null;
+  server = createServer({ auth, registry, store, bus, blobs, blobKey, snapshotTickets, embed, ...(env.PUBLIC_URL || env.OIDC_REDIRECT_URI ? { publicUrl: origin } : {}), ...(quotaRaw ? { quotaBytes: Number(quotaRaw) } : {}), blobUsageTtlMs: Number(reapRaw ?? 600_000), log, limits, http, deflate: zlibDeflate(), onWelcomed: recentRecorder({ registry, log: log.child({ component: "home" }) }), port: Number(env.PORT ?? 8080), hostname: env.HOST || "127.0.0.1",
     roles, node, host: { hostname: node, leaseTtlMs }, metrics, ...(prom ? { metricsEndpoint: { token: metricsToken, render: prom.render } } : {}),
     static: { cache: isProd || isPublicOrigin }, hideHealthStats, trustProxy, rateLimit });
   // The purge of Trash: every node sweeps on a timer (the claim is a conditional write and every delete a no-op the second time, so two nodes are safe). The timer is the only wall-clock wait; tests drive `sweep()` on an injected clock.

@@ -1,10 +1,16 @@
 // @ts-check
-// Driving HTTP adapter for embedding Plenary boards elsewhere (Issue #23):
-//   - GET /embed/:board  — minimal chrome-free read-only iframe shell that connects live via WS `hello`
-//                          using a verified read-only embed token (never leaked in logs or WS URLs),
-//                          with tenant-aware `Content-Security-Policy: frame-ancestors ...`.
-//   - GET /oembed        — standard oEmbed 1.0 JSON response (`type: "rich"`, `html: "<iframe ...>"`).
-//   - renderUnfurlMetaTags() — OpenGraph, Twitter Card, and Slack oEmbed discovery `<meta>` / `<link>` tags.
+// Driving HTTP adapter for embedding Plenary boards elsewhere (Issue #23; PROTOCOL.md § Embeds). Mounted by server.js.
+//   - GET /embed/:board?token=<embed token>   the embed page: a chrome-free read-only shell that loads /embed.js (web/embed.js),
+//                          which connects live over /ws with the token in `hello`. The ONLY page that may be framed:
+//                          `Content-Security-Policy: frame-ancestors ...` from the operator's allow-list (default 'self').
+//   - GET /oembed?url=<an embed URL of this server, token included>   oEmbed 1.0 JSON (`type: "rich"`, `html: "<iframe ...>"`).
+//                          Answers only for this server's own URLs, and only for a URL whose embed token is good: a missing
+//                          token, a bad one, an unknown board and a revoked embed are all the one 404 `not-found`.
+//   - renderUnfurlMetaTags() — OpenGraph, Twitter Card, and oEmbed discovery `<meta>` / `<link>` tags (chat and wiki unfurls).
+// The token: read from the query only, never from a credential header (CLAUDE.md); never logged; the page is `no-store` and
+// `Referrer-Policy: no-referrer`, the script drops `?token=` from the address bar, and the iframe snippet sets
+// `referrerpolicy="no-referrer"`, so it does not leave through Referer. Everything that comes from a board (its title) is
+// escaped for HTML text and attributes, and for the JSON block.
 
 import { isId } from "../../core/ids.js";
 import { quietLogger } from "../../core/log.js";
@@ -96,10 +102,11 @@ export function buildEmbedCsp(allowAncestors) {
   const frameAncestors = buildFrameAncestorsDirective(allowAncestors);
   return [
     "default-src 'self'",
-    "script-src 'self' 'unsafe-inline'",
+    "script-src 'self'",
     "style-src 'self' 'unsafe-inline'",
-    "img-src 'self' data: blob: https:",
-    "connect-src 'self' ws: wss:",
+    "img-src 'self' data: blob:",
+    "media-src 'self' blob:",
+    "connect-src 'self'",
     "object-src 'none'",
     "base-uri 'none'",
     "form-action 'none'",
@@ -154,6 +161,15 @@ export function renderUnfurlMetaTags({
   return lines.join("\n  ");
 }
 
+/**
+ * The `<iframe>` snippet for an embed URL (oEmbed's `html`, and what the mint route hands the sharer). `referrerpolicy` keeps the
+ * token out of Referer; the sandbox gives scripts and the page's own origin (its socket and module graph), nothing else.
+ * @param {{ src: string, width?: number, height?: number, title?: string }} o
+ */
+export function embedIframeHtml({ src, width = DEFAULT_OEMBED_WIDTH, height = DEFAULT_OEMBED_HEIGHT, title = "Plenary board" }) {
+  return `<iframe src="${escapeHtml(src)}" width="${Math.floor(width)}" height="${Math.floor(height)}" frameborder="0" allowfullscreen loading="lazy" referrerpolicy="no-referrer" sandbox="allow-scripts allow-same-origin" title="${escapeHtml(title)}"></iframe>`;
+}
+
 function clampDim(raw, fallback, min, max) {
   if (raw == null || raw === "") return fallback;
   const n = Number(raw);
@@ -169,8 +185,8 @@ function extractBoardFromUrl(targetUrl) {
   return isId(id) ? id : null;
 }
 
-/** Render the minimal, chrome-free read-only iframe HTML shell. */
-function renderEmbedShellHtml({ board, title, description, canonicalUrl, oembedUrl, imageUrl, token, wsPath = "/ws" }) {
+/** Render the minimal, chrome-free read-only iframe HTML shell: no inline script (CSP `script-src 'self'`), the config in a JSON block web/embed.js reads. */
+function renderEmbedShellHtml({ board, title, description, canonicalUrl, oembedUrl, imageUrl, token }) {
   const safeTitle = escapeHtml(title);
   const metaTags = renderUnfurlMetaTags({
     title,
@@ -179,44 +195,30 @@ function renderEmbedShellHtml({ board, title, description, canonicalUrl, oembedU
     oembedUrl,
     imageUrl,
   });
-  const bootPayload = safeJsonForScript({ board, token, wsPath });
+  const bootPayload = safeJsonForScript({ board, token });
   return `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex">
   <title>${safeTitle} — Plenary</title>
   ${metaTags}
   <style>
-    html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #121216; color: #f4f4f5; font-family: system-ui, -apple-system, sans-serif; }
+    html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #F8F7F4; color: #18181B; font-family: system-ui, -apple-system, sans-serif; }
     #plenary-embed-root { position: relative; width: 100%; height: 100%; }
     #plenary-embed-canvas { display: block; width: 100%; height: 100%; }
-    #plenary-embed-badge { position: absolute; right: 10px; bottom: 10px; padding: 4px 10px; border-radius: 9999px; background: rgba(18, 18, 22, 0.82); border: 1px solid rgba(255, 255, 255, 0.14); font-size: 11px; color: #d4d4d8; pointer-events: none; }
+    #plenary-embed-badge { position: absolute; right: 10px; bottom: 10px; padding: 4px 10px; border-radius: 9999px; background: rgba(18, 18, 22, 0.82); border: 1px solid rgba(255, 255, 255, 0.14); font-size: 11px; color: #f4f4f5; pointer-events: none; }
   </style>
 </head>
 <body>
   <div id="plenary-embed-root" data-plenary-embed="readonly" data-board="${escapeHtml(board)}">
-    <canvas id="plenary-embed-canvas" aria-label="${safeTitle}"></canvas>
-    <div id="plenary-embed-badge" role="status">Plenary · Live Read-only</div>
+    <canvas id="plenary-embed-canvas" role="img" aria-label="${safeTitle}"></canvas>
+    <div id="plenary-embed-badge" role="status">Connecting…</div>
   </div>
-  <script>
-    (function () {
-      var cfg = ${bootPayload};
-      try {
-        if (window.history && typeof window.history.replaceState === "function") {
-          var clean = new URL(window.location.href);
-          clean.searchParams.delete("token");
-          window.history.replaceState(null, "", clean.pathname + clean.search + clean.hash);
-        }
-      } catch (e) {}
-      var proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-      var ws = new WebSocket(proto + "//" + window.location.host + cfg.wsPath);
-      ws.addEventListener("open", function () {
-        ws.send(JSON.stringify({ t: "hello", board: cfg.board, token: cfg.token, scope: "embed", role: "viewer" }));
-      });
-      window.__plenaryEmbed = { board: cfg.board, readonly: true, socket: ws };
-    })();
-  </script>
+  <script type="application/json" id="plenary-embed-config">${bootPayload}</script>
+  <script type="module" src="/embed.js"></script>
 </body>
 </html>`;
 }
@@ -225,7 +227,7 @@ function renderEmbedShellHtml({ board, title, description, canonicalUrl, oembedU
  * Create the driving HTTP route handler for `/embed/:board` and `/oembed`.
  * @param {{
  *   tokens: ReturnType<typeof import("../../core/auth/embed-token.js").createEmbedTokens>,
- *   resolveBoard: (boardId: string, tenant?: string | null) => Promise<{
+ *   resolveBoard: (boardId: string, tenant: string, claims: import("../../core/auth/embed-token.js").EmbedTokenClaims) => Promise<{
  *     id: string,
  *     tenant?: string,
  *     title?: string,
@@ -233,8 +235,10 @@ function renderEmbedShellHtml({ board, title, description, canonicalUrl, oembedU
  *     imageUrl?: string | null,
  *     embedPolicy?: { frameAncestors?: readonly string[] } | null,
  *   } | null>,
- *   publicUrl?: string,
- *   frameAncestors?: readonly string[] | null,
+ *   publicUrl?: string,   this server's origin; "" = the origin the request came to
+ *   frameAncestors?: readonly string[] | null,   who may frame the embed page (default: 'self' only)
+ * `resolveBoard` is asked only with the claims of a verified token and answers null for anything the token no longer opens
+ * (an unknown or trashed board, a revoked or expired embed): the caller then gets the one `not-found`.
  *   log?: { debug?(msg: string, f?: object): void, info(msg: string, f?: object): void, warn(msg: string, f?: object): void, error(msg: string, f?: object): void },
  * }} opts
  */
@@ -283,39 +287,29 @@ export function embedRoutes({
         if (targetUrl.protocol !== "https:" && targetUrl.protocol !== "http:") {
           return json(400, { error: "invalid-url" });
         }
-        if (baseOrigin && targetUrl.origin !== baseOrigin) {
-          return json(400, { error: "untrusted-origin" });
+        const origin = baseOrigin || url.origin;
+        if (targetUrl.origin !== origin) {
+          return json(400, { error: "untrusted-origin" });   // not a URL of this server: nothing about any board is read
         }
+        // One answer for everything else that is not a good embed URL: a path that is no board URL, no token, a bad, expired or
+        // wrong-board token, an unknown board, a revoked embed. Nothing is said about a board the caller cannot show a token for.
+        const notFound = () => json(404, { error: "not-found" });
         const boardId = extractBoardFromUrl(targetUrl);
-        if (!boardId) {
-          return json(400, { error: "invalid-board-url" });
-        }
-
-        // If target URL carries an embed token, verify it before disclosing board metadata.
         const targetToken = targetUrl.searchParams.get("token");
-        let tenant = null;
-        if (targetToken) {
-          const v = await tokens.verify(targetToken, { board: boardId });
-          if (v.ok === false) {
-            log.warn("oembed token rejected", { board: boardId, code: v.code });
-            return json(v.code === "wrong-board" ? 403 : 401, { error: v.code });
-          }
-          tenant = v.claims.tenant;
+        if (!boardId || !targetToken) return notFound();
+        const v = await tokens.verify(targetToken, { board: boardId });
+        if (v.ok === false) {
+          log.info("oembed token rejected", { board: boardId, code: v.code });   // never the token
+          return notFound();
         }
-
-        const board = await resolveBoard(boardId, tenant);
-        if (!board) {
-          return json(404, { error: "not-found" });
-        }
+        const board = await resolveBoard(boardId, v.claims.tenant, v.claims);
+        if (!board) return notFound();
 
         const width = clampDim(url.searchParams.get("maxwidth"), DEFAULT_OEMBED_WIDTH, MIN_OEMBED_WIDTH, MAX_OEMBED_WIDTH);
         const height = clampDim(url.searchParams.get("maxheight"), DEFAULT_OEMBED_HEIGHT, MIN_OEMBED_HEIGHT, MAX_OEMBED_HEIGHT);
-        const origin = baseOrigin || url.origin;
-        const iframeSrc = targetToken
-          ? `${origin}/embed/${boardId}?token=${encodeURIComponent(targetToken)}`
-          : `${origin}/embed/${boardId}`;
+        const iframeSrc = `${origin}/embed/${boardId}?token=${encodeURIComponent(targetToken)}`;
         const title = board.title || `Board ${boardId}`;
-        const html = `<iframe src="${escapeHtml(iframeSrc)}" width="${width}" height="${height}" frameborder="0" allowfullscreen loading="lazy" referrerpolicy="no-referrer" sandbox="allow-scripts allow-same-origin" title="${escapeHtml(title)}"></iframe>`;
+        const html = embedIframeHtml({ src: iframeSrc, width, height, title });
 
         const payload = {
           version: "1.0",
@@ -350,9 +344,8 @@ export function embedRoutes({
         return json(400, { error: "bad-board" });
       }
 
-      const authHeader = req.headers.get("authorization") ?? "";
-      const bearer = authHeader.toLowerCase().startsWith("bearer ") ? authHeader.slice(7).trim() : "";
-      const token = url.searchParams.get("token") || bearer;
+      // The token comes in the query only: a credential header is never read (CLAUDE.md).
+      const token = url.searchParams.get("token");
       if (!token) {
         return json(401, { error: "missing-token" });
       }
@@ -365,7 +358,7 @@ export function embedRoutes({
         return json(status, { error: verified.code });
       }
 
-      const board = await resolveBoard(boardId, verified.claims.tenant);
+      const board = await resolveBoard(boardId, verified.claims.tenant, verified.claims);
       if (!board) {
         return json(404, { error: "not-found" });
       }
@@ -374,7 +367,8 @@ export function embedRoutes({
       const csp = buildEmbedCsp(allowedAncestors);
       const origin = baseOrigin || url.origin;
       const canonicalUrl = `${origin}/embed/${boardId}`;
-      const oembedUrl = `${origin}/oembed?url=${encodeURIComponent(canonicalUrl)}&format=json`;
+      // The discovery link names the URL with its token (oEmbed answers for nothing less); the page is no-store and only a token holder is served it.
+      const oembedUrl = `${origin}/oembed?url=${encodeURIComponent(`${canonicalUrl}?token=${encodeURIComponent(token)}`)}&format=json`;
       const html = renderEmbedShellHtml({
         board: boardId,
         title: board.title || `Board ${boardId}`,

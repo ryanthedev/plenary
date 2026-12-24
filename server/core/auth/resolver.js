@@ -145,7 +145,7 @@ export function resolveAccess({ ctx, grant = null, invites = [], links = [], tea
       add("invite", bs, capTo(i.role, INVITE_ROLES));
       if (i.expiresAt != null && i.expiresAt < until) until = i.expiresAt;
     }
-    for (const l of links) if (l && l.board === board.id && live(l, t)) {
+    for (const l of links) if (l && !l.embed && l.board === board.id && live(l, t)) {
       add("link", bs, capTo(l.role, LINK_ROLES));
       if (l.expiresAt != null && l.expiresAt < until) until = l.expiresAt;
     }

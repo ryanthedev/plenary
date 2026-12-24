@@ -195,3 +195,67 @@ export function createEmbedTokens({
     },
   };
 }
+
+// ---- The live connection (PROTOCOL.md § Embeds): an embed token in `hello`, as the Auth port's `embed` verifier ----
+
+export const EMBED_USER_PREFIX = "embed:";
+
+/**
+ * @typedef {{ board: string, tenant: string, link: string }} EmbedScope   `link`: the Registry row (a link flagged `embed`) the token was minted for; its id is the token's `jti`
+ * @typedef {import("../../ports/idp.js").Session & { embed?: EmbedScope }} EmbedSession
+ */
+
+/** True when an identity came from an embed token (the `embed` scope is set only by `embedVerifier`, never by a session or a dev token). */
+export function isEmbedIdentity(identity) {
+  const e = identity?.embed;
+  return Boolean(e && typeof e === "object" && typeof identity.user === "string" && identity.user.startsWith(EMBED_USER_PREFIX));
+}
+
+/**
+ * The Auth port's verifier for embed tokens: `verify(token)` → an EmbedSession or null (never throws for a bad token).
+ * Every connection gets its own user id (`embed:<link>:<random>`), so one embed's many readers never share a per-user
+ * budget; it names the Registry row, never a person, and carries no name, email or domain.
+ * @param {ReturnType<typeof createEmbedTokens>} tokens
+ */
+export function embedVerifier(tokens) {
+  return {
+    /** @param {unknown} token @returns {Promise<EmbedSession | null>} */
+    async verify(token) {
+      const v = await tokens.verify(token, { isRevoked: null });   // revocation is the role's business (resolveEmbedRole reads the row)
+      if (v.ok === false) return null;
+      const c = v.claims;
+      return { user: `${EMBED_USER_PREFIX}${c.jti}:${randomId(8)}`, name: null, email: null, domain: null, exp: Math.floor(c.exp / 1000), embed: { board: c.board, tenant: c.tenant, link: c.jti } };
+    },
+  };
+}
+
+/**
+ * Is the Registry row behind an embed still good for `boardId`? The row must be a live link flagged `embed` on that very board,
+ * and the board must exist, in the token's tenant, and not be in Trash.
+ * @param {{ board: string, tenant: string, link: string } | null | undefined} scope
+ * @param {string} boardId
+ * @param {{ registry: Pick<import("../../ports/registry.js").Registry, "board" | "link">, now?: () => number }} deps
+ * @returns {Promise<import("../../ports/registry.js").Board | null>} the board record, or null (refused)
+ */
+export async function liveEmbedBoard(scope, boardId, { registry, now = Date.now }) {
+  if (!scope || typeof boardId !== "string" || scope.board !== boardId || typeof scope.link !== "string") return null;
+  const board = await registry.board(boardId);
+  if (!board || board.trashedAt != null || board.tenant !== scope.tenant) return null;
+  const link = await registry.link(scope.link);
+  if (!link || link.embed !== true || link.revoked || link.board !== boardId) return null;
+  if (link.expiresAt == null || now() >= link.expiresAt) return null;
+  return board;
+}
+
+/**
+ * An embed identity's role on `boardId`, read fresh from the Registry: `"viewer"` (the gateway's read-only path; the wire
+ * names it `embed`) or null. Never anything else, whatever the row's role column says.
+ * @param {EmbedSession | null | undefined} identity
+ * @param {string} boardId
+ * @param {{ registry: Pick<import("../../ports/registry.js").Registry, "board" | "link">, now?: () => number }} deps
+ * @returns {Promise<"viewer" | null>}
+ */
+export async function resolveEmbedRole(identity, boardId, deps) {
+  if (!isEmbedIdentity(identity)) return null;
+  return (await liveEmbedBoard(identity?.embed, boardId, deps)) ? EMBED_ROLE : null;
+}

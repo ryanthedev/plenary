@@ -352,7 +352,7 @@ export function tenancy({ registry, now = Date.now, recordUntil = () => Infinity
     async redeemLink(identity, linkId, { passcode = undefined, rateLimiter = null, verified = false } = {}) {
       if (!identity || typeof identity.user !== "string" || typeof linkId !== "string") return null;
       const l = await registry.link(linkId);
-      if (!live(l, now())) return null;
+      if (!live(l, now()) || l.embed) return null;   // an embed row (#23) is never redeemable
       if (l.hasPasscode && !verified) {
         const passcodeHash = typeof registry.linkPasscodeHash === "function" ? await registry.linkPasscodeHash(l.id) : null;
         const checked = checkLinkPolicy(l, { passcode, passcodeHash, now: now(), rateLimiter });

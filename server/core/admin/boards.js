@@ -380,12 +380,54 @@ export async function readLink({ caller, board, link }, deps) {
   const { registry, now = Date.now } = deps;
   const s = await sharer(deps, caller, board), b = s.b;
   const l = await registry.link(link);
-  if (!l || l.board !== b.id || l.revoked || (l.expiresAt != null && l.expiresAt <= now())) throw new AdminError("not-found", "not found");   // a revoked or expired one is gone: 404, not a 201
+  if (!l || l.embed || l.board !== b.id || l.revoked || (l.expiresAt != null && l.expiresAt <= now())) throw new AdminError("not-found", "not found");   // a revoked or expired one is gone: 404, not a 201 (an embed row is not a share link)
   return l;
 }
 export async function listLinks({ caller, board }, deps) {
   const s = await sharer(deps, caller, board), b = s.b;
-  return deps.registry.links(b.id);
+  return (await deps.registry.links(b.id)).filter(l => !l.embed);
+}
+
+// ---- Embeds (#23, PROTOCOL.md § Embeds) ----
+// An embed is a link row flagged `embed`: the same table, the same `members.manage` check (`sharer`), the same ladder rule (`mayGive`), the same
+// revocation announcement (the announcing Registry's revokeLink) as a share link. It differs in what it opens: nobody can redeem it (verifyLinkAccess
+// answers `expired`, so it never becomes a link use or a guest), and only an embed token signed for its id opens the board, with the read-only `embed` role.
+/** The longest an embed lives, and its life when the request names none: 365 days (the embed token's own ceiling, embed-token.js MAX_EMBED_TTL_MS). An embed always has an end date. */
+export const EMBED_TTL_MS = 365 * 86_400_000;
+const isLiveEmbed = (l, b, t) => Boolean(l && l.embed === true && l.board === b.id && !l.revoked && l.expiresAt != null && l.expiresAt > t);
+/** Make an embed of a board: `members.manage` there and the right to give `viewer` (the share-link rules). `expiresAt` omitted = now + 365 days; never later than that. */
+export async function createEmbed({ caller, board, expiresAt = undefined, idem }, deps) {
+  const { registry, now = Date.now } = deps;
+  const s = await sharer(deps, caller, board), b = s.b;
+  mayGive(s, "viewer");
+  const t = now();
+  if (expiresAt != null && (!Number.isSafeInteger(expiresAt) || expiresAt <= t || expiresAt > t + EMBED_TTL_MS)) throw bad("expiresAt must be a whole number of ms in the future, at most 365 days ahead");
+  const link = await registry.createLink({ board: b.id, role: "viewer", expiresAt: expiresAt ?? t + EMBED_TTL_MS, embed: true, by: caller.user, idem });
+  await recordAudit(registry, { tenant: b.tenant, board: b.id, actor: caller.user, action: "embed.create", target: link.id, detail: { expiresAt: link.expiresAt }, at: t });
+  return link;
+}
+/** One live embed of a board the caller manages (the replay of a keyed create); `not-found` for anything else. */
+export async function readEmbed({ caller, board, embed }, deps) {
+  const { registry, now = Date.now } = deps;
+  const s = await sharer(deps, caller, board);
+  const l = await registry.link(embed);
+  if (!isLiveEmbed(l, s.b, now())) throw new AdminError("not-found", "not found");
+  return l;
+}
+/** The live embeds of a board, newest first, at most SHARE_LIST_MAX. Only a `members.manage` holder gets them. */
+export async function listEmbeds({ caller, board }, deps) {
+  const { registry, now = Date.now } = deps;
+  const s = await sharer(deps, caller, board), t = now();
+  return (await registry.links(s.b.id)).filter(l => isLiveEmbed(l, s.b, t)).sort((x, y) => y.createdAt - x.createdAt).slice(0, SHARE_LIST_MAX);
+}
+/** Revoke an embed: idempotent. Open embedded connections are closed by the gateway's re-check, which the Registry's revokeLink announces. */
+export async function revokeEmbed({ caller, board, embed }, deps) {
+  const { registry, now = Date.now } = deps;
+  const s = await sharer(deps, caller, board), b = s.b;
+  const l = await registry.link(embed);
+  if (!l || l.embed !== true || l.board !== b.id) throw forbidden();
+  await registry.revokeLink(l.id);
+  await recordAudit(registry, { tenant: b.tenant, board: b.id, actor: caller.user, action: "embed.revoke", target: l.id, detail: {}, at: now() });
 }
 /**
  * Evaluate a share link's policy (expiry, passcode, brute-force rate limit, noDownload) against persisted registry state.
@@ -397,7 +439,7 @@ export async function listLinks({ caller, board }, deps) {
 export async function verifyLinkAccess({ link, passcode = undefined }, { registry, now = Date.now, rateLimiter = null }) {
   if (typeof link !== "string" || !link) return { ok: false, code: /** @type {const} */ ("expired") };
   const row = await registry.link(link);
-  if (!row) return { ok: false, code: /** @type {const} */ ("expired") };
+  if (!row || row.embed) return { ok: false, code: /** @type {const} */ ("expired") };   // an embed row is not redeemable: the same answer as a link that does not exist
   const passcodeHash = row.hasPasscode ? await registry.linkPasscodeHash(row.id) : null;
   const res = checkLinkPolicy(row, { passcode, passcodeHash, now: now(), rateLimiter });
   if (!res.ok) return /** @type {{ ok: false, code: "expired"|"passcode-required"|"bad-passcode"|"rate-limited", retryAfterMs?: number }} */ (res);
@@ -410,7 +452,7 @@ export async function revokeLink({ caller, board, link }, deps) {
   const { registry, now = Date.now } = deps;
   const s = await sharer(deps, caller, board), b = s.b;
   const l = await registry.link(link);
-  if (!l || l.board !== b.id) throw forbidden();
+  if (!l || l.embed || l.board !== b.id) throw forbidden();
   await registry.revokeLink(l.id);
   await recordAudit(registry, {
     tenant: b.tenant,
@@ -446,7 +488,8 @@ export const SHARE_LIST_MAX = 200;
 export async function shareView({ caller, board }, deps) {
   const { registry, now = Date.now } = deps;
   const s = await sharer(deps, caller, board), b = s.b;
-  const [invites, links] = await Promise.all([registry.invites(b.id), registry.links(b.id)]);
+  const [invites, allLinks] = await Promise.all([registry.invites(b.id), registry.links(b.id)]);
+  const links = allLinks.filter(l => !l.embed);   // embeds have their own list (listEmbeds)
   const unit = s.unit, inside = (await deps.tenancy.tenantOf(caller))?.id === b.tenant;
   const may = role => givable(s.access, role);
   const t = now();

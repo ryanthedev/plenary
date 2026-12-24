@@ -14,7 +14,7 @@ import {
   bbox, unionBox, inBox, boxInBox, center, normalize, hits, hitTest, shapeAt, bindTargetAt, bindingAt as resolveBindingAt, resolvedPoints, drawnPoints, curveThrough, settle, fileScene, portAt, mapIntoBox, segmentsIntersect,
   bounds, corners, rotate, rotateAbout, angleOf, centerOf, toLocal, toWorld as elToWorld, normAngle,
 } from "./geometry.js";
-import { paintScene, cardSurfaceAt, topPaintAt, textLinkOf, project, rectCmds, withAlpha, paintSnapIndicator, paintHoverHighlight, outlineBoxCmds } from "./render.js";
+import { paintScene, cardSurfaceAt, topPaintAt, textLinkOf, shapeLinkOf, project, rectCmds, withAlpha, paintSnapIndicator, paintHoverHighlight, outlineBoxCmds } from "./render.js";
 import {
   getPreset, getEasing, timelineEnd, stepTimeline, effectiveAnimTime,
   MAX_CUES, MAX_CUE_LABEL, MIN_CLIP_DURATION,
@@ -459,10 +459,10 @@ export class Editor {
       const linkHit = this.linkCardAt(p, { badgeOnly: !(m.cmd || m.ctrl) });
       if (linkHit) { this.onOpenLink(linkHit.card.url, linkHit.el, linkHit.card); return; }
     }
-    // Linked text opens on release (pointerUp): a plain click for viewers, Cmd/Ctrl+click for editors (a plain click
-    // selects, double-click edits). The press still starts its usual gesture, so a drag pans or moves as ever.
+    // Linked text and linked shapes open on release (pointerUp): a plain click for viewers, Cmd/Ctrl+click for editors (a
+    // plain click selects, double-click edits). The press still starts its usual gesture, so a drag pans or moves as ever.
     const pressLink = (m.button ?? "left") === "left" && !m.space && !(m.clickCount >= 2)
-      && (this.readOnly || (this.tool === "select" && (m.cmd || m.ctrl))) ? this.textLinkAt(p) : null;
+      && (this.readOnly || (this.tool === "select" && (m.cmd || m.ctrl))) ? this.elementLinkAt(p) : null;
     if (this.readOnly || m.button === "middle" || this.tool === "hand" || m.space) {
       this.g = { kind: "pan", start: p, view: { ...this.view }, pointerId: pid, pointerType: type, maxMove: 0, link: pressLink };
       return;
@@ -698,7 +698,7 @@ export class Editor {
     this.g = null; this.guides = []; this.clearSnapPreview();
     this.finishSingleGesture(g, p, m);
     if (g.link && typeof this.onOpenLink === "function" && Math.max(g.maxMove ?? 0, Math.hypot(p.x - this.downAt.p.x, p.y - this.downAt.p.y)) < this.dragSlop(type)) {
-      const now = this.textLinkAt(p);   // the board may have changed under the press: open only what is still there
+      const now = this.elementLinkAt(p);   // the board may have changed under the press: open only what is still there
       if (now && now.el.id === g.link.el.id && now.url === g.link.url) this.onOpenLink(now.url, now.el, null);
     }
   }
@@ -930,7 +930,7 @@ export class Editor {
     if (g?.kind === "move" || g?.kind === "point") return g.kind === "point" ? "pointer" : "move";
     if (g?.kind === "resize") return RESIZE_CURSOR[g.h.dir] ?? "default";
     if (g?.kind === "create" || g?.kind === "poly") return this.snapPreview || this.hint || this.endHint() ? "pointer" : "crosshair";
-    if (this.readOnly && this.pointer && this.textLinkAt(this.pointer)) return "pointer";   // viewers: linked text opens on click
+    if (this.readOnly && this.pointer && this.elementLinkAt(this.pointer)) return "pointer";   // viewers: a linked element opens on click
     if (this.readOnly || this.tool === "hand") return "grab";
     if (this.tool === "text") return "text";
     if (this.tool === "arrow" || this.tool === "line") return this.snapPreview || this.hint ? "pointer" : "crosshair";
@@ -1666,15 +1666,29 @@ export class Editor {
   // What paints topmost at screen point `p` of the viewport, `{ el, ink }`, or null: blank parts of a text's box and
   // invisible elements don't paint.
   paintAt(p, radius = 0, linkActions = false) {
-    if (!(p.x >= radius && p.y >= radius && p.x + radius <= this.size.w && p.y + radius <= this.size.h)) return null;
+    if (!this.inPane(p, radius)) return null;
     return topPaintAt(this.doc, p, this.view, { radius, linkActions, time: this.paintTime() ?? undefined });
   }
+  inPane(p, radius = 0) { return p.x >= radius && p.y >= radius && p.x + radius <= this.size.w && p.y + radius <= this.size.h; }
 
-  // `{ el, url, underline }` if `p` is on the painted glyphs of a standalone text element with a strict https `link`, and
+  // `{ el, url, underline }` if `p` is on the painted glyphs of a standalone text element with a strict http(s) `link`, and
   // its underline there is in the viewport with nothing over it. `top` is `paintAt(p)` when the caller has it already.
   textLinkAt(p, top = p ? this.paintAt(p) : null) {
     const link = textLinkOf(top);
     return link && this.paintAt(link.underline, link.radius)?.el === link.el ? link : null;
+  }
+
+  // `{ el, url, underline, radius }` if `p` is on a shape, line or picture with a strict http(s) `link` (or on its label,
+  // or on its ↗ chip), and that chip (`underline`: its centre) is whole in the viewport with nothing painted over it.
+  shapeLinkAt(p, top = p ? this.paintAt(p) : null) {
+    const time = this.paintTime() ?? undefined, link = shapeLinkOf(this.doc, top, p, this.view, time);
+    if (!link || !this.inPane(link.underline, link.radius)) return null;
+    return topPaintAt(this.doc, link.underline, this.view, { radius: link.radius, time, until: link.el.id }) ? null : link;
+  }
+
+  // The plain link (not a rich card) of the text or shape painted topmost at `p`, as textLinkAt and shapeLinkAt give it.
+  elementLinkAt(p, top = p ? this.paintAt(p) : null) {
+    return this.textLinkAt(p, top) ?? this.shapeLinkAt(p, top);
   }
 
   // Create and select a Jira, Linear, or GitHub rich link card centered at `at`. Returns its id, or null if invalid.
@@ -2478,7 +2492,7 @@ export class Editor {
 
   displayList(theme) {
     const time = this.paintTime();
-    const items = paintScene(this.doc, this.view, theme, { time: time ?? undefined, clip: this.size ? { w: this.size.w, h: this.size.h } : null });
+    const items = paintScene(this.doc, this.view, theme, { time: time ?? undefined, clip: this.size ? { w: this.size.w, h: this.size.h } : null, linkChips: true });
     if (this.text) { const hide = this.text.id; for (let i = items.length - 1; i >= 0; i--) if ((items[i].id === hide && items[i].t === "text") || items[i].id === hide + ":link" || items[i].id === hide + ":link-halo") items.splice(i, 1); }
     if (this.erasing.size) for (const it of items) if (this.erasing.has(it.id)) it.opacity = (it.opacity ?? 1) * 0.25;
     if (time != null) return items;   // playback: the board only

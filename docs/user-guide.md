@@ -208,6 +208,11 @@ Double-click any shape or arrow to add or edit an attached text label (or press 
   - Paste HTTPS URLs for YouTube videos, direct video (`.mp4`, `.webm`, `.mov`), direct images (`.png`, `.jpg`, `.webp`, `.gif`), Figma files/prototypes, Google Docs/Sheets/Slides, public Notion pages, or `.pdf` files (`#page=N`).
 - **Rich Link Cards:**
   - Paste an HTTPS URL from **GitHub** (Issues, PRs, Discussions), **Linear**, **Jira** (`*.atlassian.net`), or **Azure DevOps** directly onto the canvas to create a clickable link card (`Ctrl`/`⌘`+click, click the `↗` badge, or use the HUD pill to open).
+- **Links on any element:**
+  - A text, shape, line, drawing or picture whose `link` is an `http://` or `https://` URL opens it in a new tab. Set `link` through the MCP `add_elements` / `update_elements` tools, or import an Excalidraw file that has links.
+  - Linked text is underlined with a `↗` after it; every other linked element carries a small `↗` chip on its top right corner. The chip is only a cue: it is not part of the element, and picture exports (PNG, SVG) leave it out. Excalidraw files keep the `link`.
+  - Viewers, and anyone in **Present** mode or with the Hand tool, open it with a plain click or tap. In Draw, `Ctrl`/`⌘`+click opens it; a plain click selects, a drag moves and a double-click edits as usual. A selected linked element also shows an **Open ↗** button in the HUD, which a keyboard can reach.
+  - Any other kind of link (`javascript:`, `data:`, `file:`, …) never opens and gets no cue. A link opens only while its underline or chip is on screen with nothing over it.
 
 ### Libraries & Icon Packs
 

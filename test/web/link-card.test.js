@@ -713,3 +713,144 @@ test("Ctrl-click in Select rechecks the destination on release", () => {
   a.ev("pointerup", 0, ctrl);
   expect(a.opened).toHaveLength(1);
 });
+
+// ── a plain `link` on a shape (#126) ──
+
+/** As linkedTextApp, with a linked rectangle `lr` under the pointer instead of linked text. */
+function linkedShapeApp({ link = "https://github.com/acme/plenary", shape = {}, stream = "board", ...o } = {}) {
+  const a = linkedTextApp({ ...o, fields: { link: null, x: 900, y: 900 } });
+  a.edit(stream, tx => tx.add(makeElement("rectangle", { id: "lr", x: 150, y: 180, width: 120, height: 60, backgroundColor: "#ffec99", link, ...shape })));
+  const chip = () => a.app.S.displayList(THEMES.light).find(i => i.indicatorKey && i.linkChip)?.linkChip ?? null;
+  return { ...a, chip };
+}
+
+test("a viewer's click or tap on a linked shape opens it on release, in a new tab that cannot reach this one", () => {
+  for (const link of ["https://github.com/acme/plenary", "http://example.com/plain"]) {
+    for (const more of [{}, { pointerType: "touch" }]) {
+      const a = linkedShapeApp({ link });
+      a.ev("pointerdown", 0, more);
+      expect(a.opened).toEqual([]);
+      a.ev("pointerup", 0, more);
+      expect(a.opened).toEqual([{ url: link, target: "_blank", features: "noopener,noreferrer" }]);
+    }
+  }
+});
+
+test("linked text opens an http link too", () => {
+  const a = linkedTextApp({ fields: { link: "http://example.com/docs" } });
+  a.tap();
+  expect(a.opened).toEqual([{ url: "http://example.com/docs", target: "_blank", features: "noopener,noreferrer" }]);
+});
+
+test("javascript:, data: and other non-http links on a shape or on text never open, show no chip and offer no Open action", () => {
+  for (const link of ["javascript:alert(1)", "JAVASCRIPT:alert(1)", "data:text/html,<script>alert(1)</script>", "file:///etc/passwd", "//example.com/x", "javascript://example.com/%0aalert(1)"]) {
+    const viewer = linkedShapeApp({ link });
+    viewer.tap();
+    expect(viewer.chip()).toBeNull();
+    const editor = linkedShapeApp({ link, token: "t-ada" });
+    editor.app.S.setTool("select");
+    editor.ev("pointerdown", 0, { metaKey: true }); editor.ev("pointerup", 0, { metaKey: true });
+    editor.tap(); editor.step();
+    expect(editor.app.S.eds.board.sel.has("lr")).toBe(true);
+    expect(editor.byId.hudBL.all().find(n => n.attrs["data-action"] === "open-link")).toBeUndefined();
+    const text = linkedTextApp({ fields: { link } });
+    text.tap();
+    expect({ link, opened: [...viewer.opened, ...editor.opened, ...text.opened] }).toEqual({ link, opened: [] });
+  }
+});
+
+test("an editor's plain click selects a linked shape and a drag moves it; Cmd or Ctrl click opens it on release", () => {
+  const a = linkedShapeApp({ token: "t-ada" });
+  a.app.S.setTool("select");
+  a.tap();
+  expect(a.app.S.eds.board.sel.has("lr")).toBe(true);
+  expect(a.opened).toEqual([]);
+  const d = linkedShapeApp({ token: "t-ada" }), plain = linkedShapeApp({ token: "t-ada", link: null });
+  for (const x of [d, plain]) {   // a drag moves a linked shape as it moves any other
+    x.app.S.setTool("select");
+    x.ev("pointerdown"); x.ev("pointermove", 40, { buttons: 1 }); x.ev("pointerup", 40);
+  }
+  expect(d.app.S.eds.board.doc.get("lr").x).toBe(190);
+  expect(plain.app.S.eds.board.doc.get("lr").x).toBe(190);
+  const m = linkedShapeApp({ token: "t-ada" });   // with Cmd held as well: a drag is never a click
+  m.app.S.setTool("select");
+  m.ev("pointerdown", 0, { metaKey: true }); m.ev("pointermove", 60, { metaKey: true, buttons: 1 }); m.ev("pointerup", 60, { metaKey: true });
+  expect([...d.opened, ...m.opened]).toEqual([]);
+  for (const mod of [{ metaKey: true }, { ctrlKey: true }]) {
+    const b = linkedShapeApp({ token: "t-ada" });
+    b.app.S.setTool("select");
+    b.ev("pointerdown", 0, mod);
+    expect(b.opened).toEqual([]);
+    b.ev("pointerup", 0, mod);
+    expect(b.opened).toEqual([{ url: "https://github.com/acme/plenary", target: "_blank", features: "noopener,noreferrer" }]);
+  }
+});
+
+test("a linked shape opens on a plain click in Present mode", () => {
+  const a = linkedShapeApp({ token: "t-ada" });
+  a.byId.topbar.all().find(n => n.attrs["data-mode"] === "present").click();
+  a.step();
+  a.tap();
+  expect(a.opened.map(o => o.url)).toEqual(["https://github.com/acme/plenary"]);
+});
+
+test("a selected linked shape has an Open action a keyboard can reach, which rejects a stale destination", () => {
+  const a = linkedShapeApp({ token: "t-ada" });
+  a.app.S.setTool("select");
+  a.tap(); a.step();
+  const button = a.byId.hudBL.all().find(n => n.attrs["data-action"] === "open-link");
+  expect(button.tagName).toBe("BUTTON");
+  expect(button.textContent).toContain("↗");
+  expect(button.attrs["aria-label"]).toBe("Open https://github.com/acme/plenary");
+  button.click();
+  a.edit("board", tx => { tx.get("lr").link = "javascript:alert(1)"; });
+  button.click();
+  expect(a.opened.map(o => o.url)).toEqual(["https://github.com/acme/plenary"]);
+});
+
+test("hovering a linked shape names its destination, lights its chip and shows a pointer", () => {
+  const a = linkedShapeApp();
+  a.ev("pointermove"); a.step();
+  const hint = a.doc.body.all().find(e => e.classList.contains("link-hint"));
+  expect(hint.hidden).toBe(false);
+  expect(hint.textContent).toBe("Open github.com/acme/plenary ↗");
+  expect(a.board.style.cursor).toBe("pointer");
+  a.ev("pointermove", 400); a.step();
+  expect(hint.hidden).toBe(true);
+  expect(a.board.style.cursor).not.toBe("pointer");
+});
+
+test("a linked shape whose chip is covered, off the pane or not yet painted does not open", () => {
+  for (const [stream, backgroundColor, opens] of [["board", "#ffffff", 0], ["notes", "#ffffff", 0], ["notes", "transparent", 1]]) {
+    const a = linkedShapeApp();
+    const c = a.app.S.eds.board.toWorld(a.chip());
+    a.edit(stream, tx => tx.add(makeElement("rectangle", { id: "over", x: c.x - 15, y: c.y - 15, width: 30, height: 30, backgroundColor, strokeColor: "transparent" })));
+    a.tap();
+    expect({ stream, backgroundColor, opened: a.opened.length }).toEqual({ stream, backgroundColor, opened: opens });
+  }
+  const off = linkedShapeApp({ shape: { x: 150, y: -4000, height: 4240 } });   // its top right corner is far above the pane
+  off.tap();
+  expect(off.opened).toEqual([]);
+  const stale = linkedShapeApp();
+  stale.app.S.eds.board.doc.get("lr").link = "https://changed.example/";   // changed since the last paint
+  stale.tap();
+  expect(stale.opened).toEqual([]);
+  const cleared = linkedShapeApp();
+  cleared.resize();
+  cleared.tap();
+  expect(cleared.opened).toEqual([]);
+});
+
+test("a press on a linked shape is dropped by a pan, a cancel, Escape or a changed link", () => {
+  for (const spoil of [
+    a => { a.ev("pointermove", 60); a.ev("pointermove", 0); },
+    a => a.ev("pointercancel"),
+    a => a.fireDoc("keydown", { key: "Escape", code: "Escape" }),
+    a => a.edit("board", tx => { tx.get("lr").link = "https://evil.example"; }),
+    a => a.edit("board", tx => { tx.get("lr").link = "javascript:alert(1)"; }),
+  ]) {
+    const a = linkedShapeApp();
+    a.ev("pointerdown"); spoil(a); a.ev("pointerup");
+    expect(a.opened).toEqual([]);
+  }
+});

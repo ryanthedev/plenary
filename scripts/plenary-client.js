@@ -132,8 +132,8 @@ function assertString(val, name, { allowNull = false } = {}) {
 }
 
 /**
- * Validate an element `link`; `null` clears it. On standalone text (the only clickable compact link) it must be a
- * strict `https://` URL and is returned normalized. Other elements only store theirs, so any string is kept as is.
+ * Validate an element `link`; `null` clears it. On standalone text it must be a strict `https://` URL and is returned
+ * normalized. Other elements keep any string as is: core opens theirs only when it is a strict http(s) URL (shapeLinkUrl).
  * @param {{ type: string, containerId?: string | null }} el
  * @param {unknown} val
  * @param {string} [name]

@@ -70,7 +70,7 @@ export const LINK_CARD_PROVIDERS = Object.freeze({
 const CONTROL_CHAR_RE = /[\u0000-\u001F\u007F]/;
 const WHITESPACE_RE = /\s/;
 const UNSAFE_URL_CHAR_RE = /["<>]/;
-const HTTPS_URL_RE = /^https:\/\/([^/?#]+)(\/[^?#]*)?(\?[^#]*)?(#.*)?$/i;
+const HTTP_URL_RE = /^(https?):\/\/([^/?#]+)(\/[^?#]*)?(\?[^#]*)?(#.*)?$/i;
 const HOSTNAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
 const MAX_HOST_LENGTH = 253;
 const NUMERIC_LABEL_RE = /^(?:[0-9]+|0x[0-9a-f]*)$/;
@@ -193,28 +193,31 @@ function slugToTitle(rawSlug) {
  */
 
 /**
- * Strictly validate an `https://` URL without host-runtime dependencies.
- * Rejects non-https schemes, userinfo credentials, non-default ports, backslashes,
- * control characters, embedded whitespace, HTML-breaking characters, and overly long URLs.
- * Reusable for ordinary (compact) text links; rich link cards add provider restrictions on top.
+ * Strictly parse an `https://` (or, with `http`, an `http://`) URL without host-runtime dependencies: the whole string
+ * must be scheme, host, path, query and hash, and the scheme is read from that parse, never from how the string starts.
+ * Rejects every other scheme, userinfo credentials, non-default ports, backslashes, control characters, embedded
+ * whitespace, HTML-breaking characters, and overly long URLs.
  * @param {unknown} raw
+ * @param {boolean} http whether `http://` is allowed too
  * @returns {StrictHttpsUrl | null}
  */
-export function parseStrictHttpsUrl(raw) {
+function parseStrictUrl(raw, http) {
   if (typeof raw !== "string") return null;
   const trimmed = raw.trim();
   if (!trimmed || trimmed.length > MAX_LINK_CARD_URL_LENGTH) return null;
   if (CONTROL_CHAR_RE.test(trimmed) || WHITESPACE_RE.test(trimmed) || UNSAFE_URL_CHAR_RE.test(trimmed) || trimmed.includes("\\")) return null;
-  const m = HTTPS_URL_RE.exec(trimmed);
+  const m = HTTP_URL_RE.exec(trimmed);
   if (!m) return null;
-  const authority = m[1];
+  const scheme = m[1].toLowerCase();
+  if (scheme !== "https" && !(http && scheme === "http")) return null;
+  const authority = m[2];
   // Reject userinfo (`user:pass@host`) and explicit ports (`host:8080`).
   if (authority.includes("@") || authority.includes(":")) return null;
   const host = authority.toLowerCase();
   if (!isValidHost(host)) return null;
-  const path = m[2] ?? "/";
-  const query = m[3] ?? "";
-  const hash = m[4] ?? "";
+  const path = m[3] ?? "/";
+  const query = m[4] ?? "";
+  const hash = m[5] ?? "";
   // Reject percent-encoded control chars in path/query/hash.
   if (/%0[0-9a-f]|%1[0-9a-f]|%7f/i.test(path + query + hash)) return null;
   const segments = path.split("/").filter(Boolean);
@@ -224,8 +227,18 @@ export function parseStrictHttpsUrl(raw) {
     query,
     hash,
     segments,
-    url: `https://${host}${path}${query}${hash}`,
+    url: `${scheme}://${host}${path}${query}${hash}`,
   };
+}
+
+/**
+ * Strictly validate an `https://` URL (see `parseStrictUrl`).
+ * Reusable for ordinary (compact) links; rich link cards add provider restrictions on top.
+ * @param {unknown} raw
+ * @returns {StrictHttpsUrl | null}
+ */
+export function parseStrictHttpsUrl(raw) {
+  return parseStrictUrl(raw, false);
 }
 
 /**
@@ -236,6 +249,16 @@ export function parseStrictHttpsUrl(raw) {
  */
 export function safeHttpsUrl(raw) {
   return parseStrictHttpsUrl(raw)?.url ?? null;
+}
+
+/**
+ * Return the normalized strict `http://` or `https://` URL that an element's own `link` may open, or `null`: any other
+ * scheme (`javascript:`, `data:`, `file:`, …) and anything that does not parse as a whole URL is refused.
+ * @param {unknown} raw
+ * @returns {string | null}
+ */
+export function safeHttpUrl(raw) {
+  return parseStrictUrl(raw, true)?.url ?? null;
 }
 
 /**
@@ -315,14 +338,28 @@ function parseGithubFileUrl(u, owner, repo) {
 }
 
 /**
- * Strict `https://` URL of a standalone text element's compact link (`text.link`), or `null`.
- * Ordinary text links accept any strict https host; rich cards keep their provider restrictions.
+ * Strict `http(s)://` URL of a standalone text element's compact link (`text.link`), or `null`.
+ * Ordinary text links accept any strict host; rich cards keep their provider restrictions.
  * @param {any} el
  * @returns {string | null}
  */
 export function textLinkUrl(el) {
   if (!el || el.type !== "text" || el.isDeleted || el.containerId || typeof el.link !== "string") return null;
-  return safeHttpsUrl(el.link);
+  return safeHttpUrl(el.link);
+}
+
+/**
+ * Strict `http(s)://` URL of the plain `link` on a shape, line, drawing or picture, or `null`. Text has `textLinkUrl`
+ * (a label opens its shape's link, not one of its own); frames and videos have none. A rectangle that says it is a rich
+ * card or an embed is never an ordinary link, even when its URL no longer passes as that card or embed.
+ * @param {any} el
+ * @returns {string | null}
+ */
+export function shapeLinkUrl(el) {
+  if (!el || el.isDeleted || typeof el.link !== "string") return null;
+  if (el.type === "text" || el.type === "frame" || el.type === "video") return null;
+  if (el.customData?.linkCard != null || el.customData?.embed != null) return null;
+  return safeHttpUrl(el.link);
 }
 
 /**
@@ -623,7 +660,7 @@ export function parseLinkCardFromElement(el) {
  */
 export function elementLinkUrl(el) {
   if (!el || el.isDeleted) return null;
-  return el.type === "text" ? textLinkUrl(el) : parseLinkCardFromElement(el)?.url ?? null;
+  return el.type === "text" ? textLinkUrl(el) : parseLinkCardFromElement(el)?.url ?? shapeLinkUrl(el);
 }
 
 export const isLinkCard = el => parseLinkCardFromElement(el) !== null;

@@ -15,7 +15,7 @@ import { parsePanel, serializePanel, applyPanel, panelLayout, dragWidth, panelSe
 import { isLabel, layerOf } from "../../../packages/core/model.js";
 import { listNamedFrames, viewsOf, addView, deleteView, resolveLocalLayers, captureCurrentView, stepViewIndex } from "../../../packages/core/views.js";
 import { cardSurfaceKey } from "../../../packages/core/render.js";
-import { parseLinkCardUrl, parseLinkCardFromElement, elementLinkUrl, safeHttpsUrl } from "../../../packages/core/link-card.js";
+import { parseLinkCardUrl, parseLinkCardFromElement, elementLinkUrl, safeHttpUrl } from "../../../packages/core/link-card.js";
 import { parseEmbedFromElement, embedPlayButtonRect } from "../../../packages/core/embed.js";
 import { buildTemplateScene, getTemplate } from "../../../packages/core/templates.js";
 import { buildTableElements } from "../../../packages/core/metadata.js";
@@ -935,10 +935,11 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     if (typeof opener === "function") opener.call(globalThis.window ?? globalThis, parsed.url, "_blank", "noopener,noreferrer");
     return true;
   }
-  // Ordinary linked text (`text.link`): any strict https:// URL, re-validated right before opening.
+  // The plain `link` of a text or a shape: any strict http(s):// URL, parsed again right before opening, by core and by
+  // the browser, which must both read its scheme as http or https.
   function openSafeTextLink(rawUrl) {
-    const url = safeHttpsUrl(rawUrl);
-    if (!url || !browserUrl(url)) return false;
+    const url = safeHttpUrl(rawUrl), parsed = url ? browserUrl(url) : null;
+    if (!url || !parsed || (parsed.protocol !== "https:" && parsed.protocol !== "http:")) return false;
     const opener = globalThis.window?.open ?? globalThis.open;
     if (typeof opener === "function") opener.call(globalThis.window ?? globalThis, url, "_blank", "noopener,noreferrer");
     return true;
@@ -950,7 +951,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   const isLinkTap = (e, p) => !!linkPress && (e.pointerId ?? 0) === linkPress.pointerId && Math.hypot(p.x - linkPress.x, p.y - linkPress.y) < linkPress.slop;
   const navigation = () => !S.may() || S.tool === "hand" || (ui.workspaceMode === "present" && S.tool !== "laser");
   const canOpenLinks = () => !space && (navigation() || S.tool === "select");
-  // The destination of the linked text under the pointer, shown above everything on the page: whatever the board paints
+  // The destination of the linked text or shape under the pointer, shown above everything on the page: whatever the board paints
   // (white ink on white, something over the rest of the underline), a link never opens without having said so.
   const linkHint = h("div.link-hint", { role: "tooltip", hidden: true });
   document.body.append(linkHint);
@@ -2290,7 +2291,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     const selColor = sel[0]?.strokeColor ?? "#3B48E8";
     const selectedUrl = sel.length === 1 && elementLinkUrl(sel[0]);
     const openLinkPill = selectedUrl && browserUrl(selectedUrl)
-      ? h("div.grp.link-card-pill", { "aria-label": selCard ? "Link card action" : "Text link action" },
+      ? h("div.grp.link-card-pill", { "aria-label": selCard ? "Link card action" : sel[0].type === "text" ? "Text link action" : "Link action" },
           h("button.btn.ghost", {
             "data-action": "open-link",
             title: `Open ${selectedUrl}`,

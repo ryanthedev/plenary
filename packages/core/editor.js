@@ -14,7 +14,7 @@ import {
   bbox, unionBox, inBox, boxInBox, center, normalize, hits, hitTest, shapeAt, bindTargetAt, bindingAt as resolveBindingAt, resolvedPoints, drawnPoints, curveThrough, settle, fileScene, portAt, mapIntoBox, segmentsIntersect,
   bounds, corners, rotate, rotateAbout, angleOf, centerOf, toLocal, toWorld as elToWorld, normAngle,
 } from "./geometry.js";
-import { paintScene, cardSurfaceAt, topPaintAt, textLinkOf, shapeLinkOf, linkChipAt, project, rectCmds, withAlpha, paintSnapIndicator, paintHoverHighlight, outlineBoxCmds } from "./render.js";
+import { paintScene, cardSurfaceAt, topPaintAt, textLinkOf, shapeLinkOf, linkChipAt, paintedHitTest, project, rectCmds, withAlpha, paintSnapIndicator, paintHoverHighlight, outlineBoxCmds } from "./render.js";
 import {
   getPreset, getEasing, timelineEnd, stepTimeline, effectiveAnimTime,
   MAX_CUES, MAX_CUE_LABEL, MIN_CLIP_DURATION,
@@ -476,7 +476,8 @@ export class Editor {
       const hit = hitTest(this.doc, w, this.tol(type)) ?? shapeAt(this.doc, w);
       const card = hit ? parseLinkCardFromElement(hit) : null;
       if (card) {
-        if (typeof this.onOpenLink === "function") this.onOpenLink(card.url, hit, card);
+        // Only the card that is seen there: not under a linked shape's chip, nor away from where it is painted now.
+        if (typeof this.onOpenLink === "function" && !this.linkChipAt(p) && this.seenAt(p) === hit) this.onOpenLink(card.url, hit, card);
         return;
       }
       if (hit && parseEmbedFromElement(hit)) return;
@@ -1650,11 +1651,12 @@ export class Editor {
     return ids;
   }
 
-  // Return `{ el, card }` if screen point `p` hits a rich link card (optionally restricted to its `↗` open badge).
+  // Return `{ el, card }` if screen point `p` hits a rich link card (optionally restricted to its `↗` open badge) that
+  // is what a person sees there: not where the ↗ chip of a linked shape is painted over the card (that chip opens).
   linkCardAt(p, { badgeOnly = false, top = null } = {}) {
-    if (!p) return null;
+    if (!p || this.linkChipAt(p)) return null;
     const w = this.toWorld(p);
-    const hit = top?.el ?? hitTest(this.doc, w, this.tol());
+    const hit = top?.el ?? this.seenAt(p);
     if (!hit) return null;
     const card = parseLinkCardFromElement(hit);
     if (!card) return null;
@@ -1662,6 +1664,11 @@ export class Editor {
     const cardKey = cardSurfaceAt(this.doc, hit, p, this.view, this.paintTime(), this.size);
     return cardKey ? { el: hit, card, cardKey } : null;
   }
+
+  // The element whose link a click at screen point `p` is about: the one a person sees there now. The rule of selection
+  // (hitTest, with its fallback to the smallest unfilled shape) on what is painted: at the timeline's time while it
+  // plays or is paused at a cue, and without the elements that are not painted at all.
+  seenAt(p) { return paintedHitTest(this.doc, this.toWorld(p), this.tol(), this.paintTime() ?? undefined); }
 
   // What paints topmost at screen point `p` of the viewport, `{ el, ink }`, or null: blank parts of a text's box and
   // invisible elements don't paint.
@@ -1679,11 +1686,11 @@ export class Editor {
   }
 
   // `{ el, url, indicatorKey }` if `p` is on the ↗ chip of a shape, line or picture with a strict http(s) `link` and nothing
-  // hides the chip there, or else on such an element where a click selects it (hitTest: an unfilled shape from anywhere
+  // hides the chip there, or else on such an element where a person sees it (seenAt: an unfilled shape from anywhere
   // inside, and what lies on top and can be hit first). The body does not ask where its chip is, or what is over it.
   shapeLinkAt(p, chip = this.linkChipAt(p)) {
     if (!p || !this.inPane(p)) return null;
-    return chip ?? shapeLinkOf(this.doc, hitTest(this.doc, this.toWorld(p), this.tol()), p, this.view, this.paintTime() ?? undefined);
+    return chip ?? shapeLinkOf(this.doc, this.seenAt(p), p, this.view, this.paintTime() ?? undefined);
   }
   linkChipAt(p) { return p && this.inPane(p) ? linkChipAt(this.doc, p, this.view, this.paintTime() ?? undefined) : null; }
 

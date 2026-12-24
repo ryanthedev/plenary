@@ -8,7 +8,7 @@
 // Colors arrive as #rrggbb or #rrggbbaa; the theme decides what "default ink" is.
 
 import { strokeWidthOf, sketchPad, roughnessOf, DEFAULT_STROKE, isShape, isLinear, isLabel, isMedia, textSize, MIN_PRESSURE, MAX_PRESSURE } from "./model.js";
-import { bbox, bounds, center, hits, distToSeg, rotate, resolvedPoints, drawnPoints, inBox, toLocal, toWorld, angleOf, centerOf, outlineDistance, labelBox, labelAnchor, portsOf } from "./geometry.js";
+import { bbox, bounds, center, hits, hitTest, distToSeg, rotate, resolvedPoints, drawnPoints, inBox, toLocal, toWorld, angleOf, centerOf, outlineDistance, labelBox, labelAnchor, portsOf } from "./geometry.js";
 import { spatialIndex } from "./spatial.js";
 import { animState } from "./anim.js";
 import { labelLines, textWidth } from "./text.js";
@@ -817,7 +817,7 @@ const shapeLink = (el, chip) => ({ el, url: chip.linkChip.url, action: false, in
 export function linkChipAt(doc, p, view, time) {
   const w = { x: p.x / view.scale - view.x, y: p.y / view.scale - view.y };
   const els = time == null ? spatialIndex(doc).queryPoint(w.x, w.y, LINK_CHIP_R / view.scale) : doc.visible();
-  let labelOf = null;   // the line whose own label patch is at `p`: it hides every chip there but that line's
+  let labelOf = null;   // the line whose own label patch is at `p`: it hides every chip there but that line's, below the line too
   for (let i = els.length - 1; i >= 0; i--) {
     const el = els[i], a = time == null ? null : animState(el, time);
     if (elementOpacity(doc, el) <= 0 || (a && a.opacity <= 0)) continue;
@@ -829,7 +829,6 @@ export function linkChipAt(doc, p, view, time) {
       const chip = linkChipItem(doc, el, view, time), c = chip?.linkChip;
       if (c && Math.hypot(p.x - c.x, p.y - c.y) <= c.r && inClips(chip, p)) return labelOf && labelOf !== el.id ? null : shapeLink(el, chip);
     }
-    if (labelOf === el.id) labelOf = null;
     if (labelOf) return null;
     const r = restPoint(el, w, a);
     if (!r) continue;
@@ -842,9 +841,32 @@ export function linkChipAt(doc, p, view, time) {
 }
 
 /**
- * The plain link of `el`, the shape, line or picture that a click at screen point `p` selects (geometry's hitTest: the
- * one rule for where an element is, with its fallback to the smallest unfilled shape), or null. Its strict http(s) URL,
- * and the name of its painted chip (`indicatorKey`): a shape that paints nothing, or too faintly, has no chip and no link.
+ * The element that a person sees and can grab at scene point `w`: geometry's hitTest (the one rule for where an element
+ * is, with its fallback to the smallest unfilled shape) applied to what is painted at `time`. An element that is not
+ * painted (opacity 0, its own, its layer's or its animation's) is not there and blocks nothing; one that its animation
+ * has moved, scaled or turned is where it is painted, not where it rests. With no `time` that is the resting board.
+ * @param {import("./doc.js").Doc} doc
+ * @param {{ x: number, y: number }} w
+ * @param {number} tol
+ * @param {number} [time]
+ * @returns {any | null}
+ */
+export function paintedHitTest(doc, w, tol, time) {
+  return hitTest(doc, w, tol, {
+    anywhere: time != null,
+    at: el => {
+      const a = time == null ? null : animState(el, time);
+      if (elementOpacity(doc, el) <= 0 || (a && a.opacity <= 0)) return null;
+      const r = restPoint(el, w, a);
+      return r && isMoved(a) ? { ...r, area: Math.abs((a.scale ?? 1) ** 2 * (a.scaleX ?? 1) * (a.scaleY ?? 1)) } : r;
+    },
+  });
+}
+
+/**
+ * The plain link of `el`, the shape, line or picture that a person sees at screen point `p` (paintedHitTest), or null.
+ * Its strict http(s) URL, and the name of its painted chip (`indicatorKey`): a shape that paints nothing, or too
+ * faintly, has no chip and no link.
  * @param {import("./doc.js").Doc} doc
  * @param {any} el
  * @param {{ x: number, y: number }} p
@@ -856,11 +878,6 @@ export function shapeLinkOf(doc, el, p, view, time) {
   if (!el || !shapeLinkUrl(el)) return null;
   const chip = linkChipItem(doc, el, view, time);
   if (!chip || !inClips(chip, p)) return null;   // a wipe or a clip shape cuts the element at `p`
-  const a = time == null ? null : animState(el, time);
-  if (isMoved(a)) {   // hitTest knows where it rests; while its animation moves it, it must be at `p` there as well
-    const r = restPoint(el, { x: p.x / view.scale - view.x, y: p.y / view.scale - view.y }, a);
-    if (!r || !(coversAt(doc, el, r, 0) || (isShape(el) && outlineDistance(el, r) <= 0))) return null;
-  }
   return shapeLink(el, chip);
 }
 

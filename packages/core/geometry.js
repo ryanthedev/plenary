@@ -161,14 +161,23 @@ export function hits(doc, el, p, tol) {
 // smallest unfilled shape the point is inside: empty boxes are selectable from
 // anywhere inside, but a big one drawn on top doesn't block the shapes under it.
 // Frames stay click-through inside so a marquee can start within them.
+// `opts.at(el)` applies the same rule to a painted state instead of the resting one: it gives the point at which to test
+// the resting geometry of `el` (`area` is how much larger it is painted), or null for an element that is not painted;
+// `opts.anywhere` says that elements may be painted far from where they rest, so the index cannot narrow them down.
 export function hitTest(doc, p, tol = 6, opts) {
-  const els = spatialIndex(doc).queryPoint(p.x, p.y, tol + 24);
+  const els = opts?.anywhere ? doc.visible() : spatialIndex(doc).queryPoint(p.x, p.y, tol + 24);
   if (opts?.stats) opts.stats.checked = (opts.stats.checked ?? 0) + els.length;
-  for (let i = els.length - 1; i >= 0; i--) if (hits(doc, els[i], p, tol)) return els[i];
+  const at = opts?.at;
+  const spots = at ? els.map(el => at(el)) : null;
+  for (let i = els.length - 1; i >= 0; i--) {
+    const q = spots ? spots[i] : p;
+    if (q && hits(doc, els[i], q, tol)) return els[i];
+  }
   let best = null, area = Infinity;
-  for (const el of els) {
-    if (!isShape(el) || el.type === "frame" || outlineDistance(el, p) > 0) continue;
-    const b = bbox(el), a = b.w * b.h;
+  for (const [i, el] of els.entries()) {
+    const q = spots ? spots[i] : p;
+    if (!q || !isShape(el) || el.type === "frame" || outlineDistance(el, q) > 0) continue;
+    const b = bbox(el), a = b.w * b.h * (q.area ?? 1);
     if (a < area) { best = el; area = a; }
   }
   return best;

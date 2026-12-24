@@ -6,7 +6,7 @@ import { bbox, hitTest } from "../../packages/core/geometry.js";
 import { paintScene, topPaintAt } from "../../packages/core/render.js";
 import { exportScene } from "../../packages/core/export.js";
 import { exportToExcalidraw, parseExcalidraw } from "../../packages/core/excalidraw.js";
-import { buildLinkCard, elementLinkUrl, safeHttpUrl, shapeLinkUrl, textLinkUrl } from "../../packages/core/link-card.js";
+import { buildLinkCard, linkCardOpenBadgeRect, elementLinkUrl, safeHttpUrl, shapeLinkUrl, textLinkUrl } from "../../packages/core/link-card.js";
 
 const LIGHT = { fg: "#1e1e1e", bg: "#ffffff", accent: "#3b48e8", dim: "#868e96" };
 const DARK = { fg: "#f4f4f5", bg: "#121212", accent: "#8b93ff", dim: "#71717a" };
@@ -365,5 +365,159 @@ describe("a text's visible address and its link", () => {
     const ed = new Editor({ scene: { elements: [makeElement("text", { id: "t", x: 0, y: 0, text: "Docs", link: "http://example.com/docs" })] } });
     ed.beginText(ed.doc.get("t"), { x: 0, y: 0 }); ed.setText("http://other.example/"); ed.commitText();
     expect(ed.doc.get("t").link).toBe("http://example.com/docs");
+  });
+});
+
+// A click opens the link of the element that the person sees at that point at that moment: while a timeline plays, or is
+// paused at a cue, that is where the elements are painted, not where they rest.
+describe("a linked shape with an animation opens where it is painted", () => {
+  const HOLD = { t: 0 }, FILLS = ["#ffec99", "transparent"];
+  const anim = (from, back = {}) => ({ customData: { anim: { keys: [{ ...HOLD, ...from }, { t: 1000, ...from }, { t: 2000, ...back }] } } });
+  const box = (id, x, fields = {}) => makeElement("rectangle", { id, x, y: 100, width: 200, height: 120, link: `https://example.com/${id}`, ...fields });
+  // The three moments: playing (500 ms in), paused at the cue (1000 ms), at rest (the timeline stopped).
+  function moments(elements, check) {
+    for (const moment of ["playing", "paused at a cue", "at rest"]) {
+      let now = 0;
+      const opened = [];
+      const ed = new Editor({ scene: { elements: elements() }, onOpenLink: (url, el) => opened.push(el.id), clock: () => now });
+      ed.setSize(900, 600);
+      expect(ed.addCueAt(1000, "hold")).not.toBeNull();
+      ed.readOnly = true;
+      ed.playToNextCue();
+      now = moment === "playing" ? 500 : 1500;
+      if (moment === "at rest") ed.stopPlay();
+      expect({ moment, time: ed.paintTime() }).toEqual({ moment, time: moment === "playing" ? 500 : moment === "at rest" ? null : 1000 });
+      const tap = (x, y = 160) => { click(ed, ed.toScreen({ x, y })); return opened.splice(0); };
+      const pointer = (x, y = 160) => { ed.pointer = ed.toScreen({ x, y }); return ed.cursor(); };
+      check({ ed, tap, pointer, moved: moment !== "at rest", moment });
+    }
+  }
+
+  test("a moved shape opens at its painted place and not at its resting place", () => {
+    for (const backgroundColor of FILLS) {
+      moments(() => [box("m", 100, { backgroundColor, ...anim({ dx: 400 }) })], ({ tap, pointer, moved, moment }) => {
+        expect({ moment, backgroundColor, rest: tap(200), painted: tap(600) }).toEqual({ moment, backgroundColor, rest: moved ? [] : ["m"], painted: moved ? ["m"] : [] });
+        expect({ moment, rest: pointer(200), painted: pointer(600) }).toEqual({ moment, rest: moved ? "grab" : "pointer", painted: moved ? "pointer" : "grab" });
+      });
+    }
+  });
+
+  test("its chip is painted, and opens, where the shape is painted", () => {
+    moments(() => [box("m", 100, anim({ dx: 400 }))], ({ ed, tap, moved }) => {
+      const chip = chipOf(ed).linkChip, corner = ed.toScreen({ x: moved ? 700 : 300, y: 100 });
+      expect({ x: chip.x, y: chip.y }).toEqual(corner);
+      const w = ed.toWorld({ x: chip.x + 4, y: chip.y - 4 });   // on the chip, outside the shape
+      expect(tap(w.x, w.y)).toEqual(["m"]);
+      expect(tap(w.x + (moved ? -400 : 400), w.y)).toEqual([]);
+    });
+  });
+
+  test("a hidden shape never opens and does not block the one under it", () => {
+    for (const backgroundColor of FILLS) {
+      moments(() => [box("under", 100, { backgroundColor }), box("hidden", 120, { width: 160, backgroundColor, ...anim({ opacity: 0 }) })], ({ tap, moved, moment }) => {
+        expect({ moment, backgroundColor, opened: tap(200) }).toEqual({ moment, backgroundColor, opened: [moved ? "under" : "hidden"] });
+      });
+    }
+    // Hidden for good (its own opacity, or its layer's): the same, with no timeline at all.
+    const { ed, opened, center } = setup({ readOnly: true, elements: [box("under", 100), box("hidden", 100, { opacity: 0 })] });
+    click(ed, center);
+    expect(opened.map(o => o.id)).toEqual(["under"]);
+  });
+
+  test("two shapes that swap places open the one that is painted there", () => {
+    for (const backgroundColor of FILLS) {
+      moments(() => [box("a", 100, { backgroundColor, ...anim({ dx: 400 }) }), box("b", 500, { backgroundColor, ...anim({ dx: -400 }) })], ({ tap, moved, moment }) => {
+        expect({ moment, backgroundColor, left: tap(200), right: tap(600) }).toEqual({ moment, backgroundColor, left: [moved ? "b" : "a"], right: [moved ? "a" : "b"] });
+      });
+    }
+  });
+
+  test("the smallest unfilled shape painted round the point opens, as at rest", () => {
+    const open = { backgroundColor: "transparent" };
+    const small = (id, x, fields = {}) => box(id, x, { ...open, y: 130, width: 80, height: 60, ...fields });
+    // At rest the big frame-like box is round the small one on the left; while it plays it is round the one on the right.
+    moments(() => [small("left", 160), small("right", 560), box("big", 100, { ...open, ...anim({ dx: 400 }) })], ({ tap, moved, moment }) => {
+      expect({ moment, left: tap(200), right: tap(600), bigOnly: tap(moved ? 520 : 120) }).toEqual({ moment, left: ["left"], right: ["right"], bigOnly: ["big"] });
+      expect({ moment, away: tap(moved ? 120 : 520) }).toEqual({ moment, away: [] });
+    });
+  });
+
+  test("a shape that is scaled or turned opens inside what is painted of it and nowhere else", () => {
+    moments(() => [box("s", 100, anim({ scale: 0.5 }))], ({ tap, moved, moment }) => {   // painted 100 × 60 about (200, 160)
+      expect({ moment, middle: tap(200), edge: tap(120, 110) }).toEqual({ moment, middle: ["s"], edge: moved ? [] : ["s"] });
+    });
+    moments(() => [box("t", 100, anim({ rotate: Math.PI / 2 }))], ({ tap, moved, moment }) => {   // painted 120 × 200 about (200, 160)
+      expect({ moment, side: tap(110, 160), above: tap(200, 80) }).toEqual({ moment, side: moved ? [] : ["t"], above: moved ? ["t"] : [] });
+    });
+  });
+
+  test("a shape that has faded too far to be seen does not open; a shape above that has moved away uncovers the one below", () => {
+    moments(() => [box("faint", 100, anim({ opacity: 0.05 }))], ({ tap, moved, moment }) => {
+      expect({ moment, opened: tap(200) }).toEqual({ moment, opened: moved ? [] : ["faint"] });
+    });
+    moments(() => [box("below", 100, { backgroundColor: "#ffec99" }), box("cover", 100, { link: null, backgroundColor: "#ffffff", ...anim({ dx: 400 }) })], ({ tap, moved, moment }) => {
+      expect({ moment, opened: tap(200) }).toEqual({ moment, opened: moved ? ["below"] : [] });
+    });
+  });
+
+  test("an editor's Cmd or Ctrl click follows the same rule", () => {
+    moments(() => [box("a", 100, anim({ dx: 400 })), box("b", 500, anim({ dx: -400 }))], ({ ed, tap, moved, moment }) => {
+      ed.readOnly = false; ed.setTool("select");
+      const at = ed.toScreen({ x: 200, y: 160 }), opened = [];
+      ed.onOpenLink = (url, el) => opened.push(el.id);
+      click(ed, at, { cmd: true });
+      expect({ moment, opened }).toEqual({ moment, opened: [moved ? "b" : "a"] });
+    });
+  });
+});
+
+describe("a chip and what is painted round it", () => {
+  test("a visible chip painted over a rich link card opens the chip's link, not the card", () => {
+    const card = buildLinkCard("https://github.com/acme/plenary/issues/30", { x: 100, y: 100 });
+    // The linked shape lies above the card, its top right corner (and so its chip) in the middle of the card's own ↗ badge.
+    const badge = linkCardOpenBadgeRect(card), corner = { x: badge.x + badge.w / 2, y: badge.y + badge.h / 2 };
+    const mk = () => [card, makeElement("rectangle", { id: "s", x: corner.x - 100, y: corner.y, width: 100, height: 80, link: URL_ })];
+    for (const readOnly of [true, false]) {
+      const { ed, opened } = setup({ readOnly, elements: mk() });
+      const chip = chipOf(ed).linkChip, on = { x: chip.x + 5, y: chip.y - 5 };   // on the chip, clear of the shape's outline
+      expect(ed.linkCardAt(on)).toBeNull();
+      expect(ed.elementLinkAt(on)?.el.id).toBe("s");
+      click(ed, on, readOnly ? {} : { cmd: true });
+      expect({ readOnly, opened }).toEqual({ readOnly, opened: [{ url: URL_, id: "s" }] });
+      // Beside the chip the card is still the card.
+      const beside = ed.toScreen({ x: card.x + card.width / 2, y: card.y + 10 });
+      expect(ed.linkCardAt(beside)?.el.id).toBe(card.id);
+      opened.length = 0;
+      if (readOnly) { click(ed, on, { cmd: true }); expect(opened.splice(0)).toEqual([{ url: URL_, id: "s" }]); }
+      // A double click on the chip opens neither: the card is not what is seen there, and a double click opens no plain link.
+      opened.length = 0;
+      if (!readOnly) { ed.pointerDown(on, { button: "left", clickCount: 2 }); ed.pointerUp(on, { button: "left", clickCount: 2 }); expect(opened).toEqual([]); }
+    }
+    // A card above the shape hides the chip: there the card opens.
+    const [c, s] = mk();
+    const { ed, opened } = setup({ readOnly: true, elements: [s, c] });
+    const at = ed.toScreen({ x: s.x + s.width, y: s.y });
+    expect(ed.elementLinkAt({ x: at.x + 5, y: at.y - 5 })).toBeNull();
+    ed.pointerDown({ x: at.x + 5, y: at.y - 5 }, { button: "left" });
+    expect(opened).toEqual([{ url: "https://github.com/acme/plenary/issues/30", id: c.id }]);
+  });
+
+  test("the label background of a line hides the chips of everything below it, also below the line itself", () => {
+    // A linked box whose chip is at (300, 100); a labelled line whose label patch lies over that chip.
+    const line = makeElement("line", { id: "ln", x: 200, y: 100, width: 200, height: 0, points: [[0, 0], [200, 0]] });
+    const label = makeElement("text", { id: "lb", containerId: "ln", text: "label", fontSize: 20, x: 275, y: 88, width: 50, height: 25 });
+    line.boundElements = [{ id: "lb", type: "text" }];
+    for (const order of [[rect({ backgroundColor: "transparent" }), line, label], [rect({ backgroundColor: "transparent" }), label, line]]) {
+      const { ed, opened } = setup({ readOnly: true, elements: order });
+      const chip = ed.toScreen({ x: 300, y: 100 });
+      expect(chipOf(ed).linkChip).toMatchObject(chip);
+      expect(ed.linkChipAt({ x: chip.x + 3, y: chip.y - 6 })).toBeNull();
+      click(ed, { x: chip.x + 3, y: chip.y - 6 });   // on the chip's disc, outside the box, under the label's patch
+      expect(opened).toEqual([]);
+    }
+    // The line's own chip is not hidden by its own label.
+    const own = setup({ readOnly: true, elements: [makeElement("line", { ...line, link: URL_, points: [[0, 0], [100, 0]], width: 100 }), { ...label, x: 225 }] });
+    const at = chipOf(own.ed).linkChip;
+    expect(own.ed.linkChipAt({ x: at.x, y: at.y })?.el.id).toBe("ln");
   });
 });

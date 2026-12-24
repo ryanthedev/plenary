@@ -901,3 +901,59 @@ test("a press on a linked shape is dropped by a pan, a cancel, Escape or a chang
     expect(a.opened).toEqual([]);
   }
 });
+
+// ── a click opens the link of what is seen there, and the hint names the same link (#126) ──
+
+test("a visible chip painted over a rich link card opens the chip's link and is what the hint names, for a viewer and an editor", () => {
+  for (const token of ["t-vi", "t-ada"]) {
+    const a = linkedShapeApp({ token, link: null, shape: { x: 2000, y: 2000 } });
+    const card = buildLinkCard("https://github.com/acme/plenary/issues/30", { x: 150, y: 180 }), badge = linkCardOpenBadgeRect(card);
+    // An unfilled linked shape above the card, its top right corner (and so its chip) in the middle of the card's ↗ badge.
+    const corner = { x: badge.x + badge.w / 2, y: badge.y + badge.h / 2 };
+    a.edit("board", tx => { tx.add(card); tx.add(makeElement("rectangle", { id: "s", x: corner.x - 100, y: corner.y, width: 100, height: 40, link: "https://example.com/shape" })); });
+    if (token === "t-ada") a.app.S.setTool("select");
+    const { left = 0, top = 0 } = a.board.getBoundingClientRect?.() ?? {};
+    const chip = a.app.S.displayList(THEMES.light).find(i => i.linkChip?.el === "s").linkChip;
+    expect({ x: chip.x, y: chip.y }).toEqual(a.app.S.eds.board.toScreen(corner));
+    // On the chip, clear of the shape's outline: the card is what lies under the pointer there.
+    const fire = (type, more = {}) => a.board.fire(type, { clientX: left + chip.x + 5, clientY: top + chip.y - 5, pointerId: 1, pointerType: "mouse", ...more });
+    fire("pointermove"); a.step();
+    const hint = a.doc.body.all().find(e => e.classList.contains("link-hint"));
+    expect({ token, hidden: hint.hidden, text: hint.textContent }).toEqual({ token, hidden: false, text: `${token === "t-vi" ? "Open" : "Cmd/Ctrl+click to open"} example.com/shape ↗` });
+    const mod = token === "t-vi" ? {} : { metaKey: true };
+    fire("pointerdown", mod); fire("pointerup", mod);
+    expect({ token, opened: a.opened.splice(0).map(o => o.url) }).toEqual({ token, opened: ["https://example.com/shape"] });
+    if (token === "t-ada") {   // an editor's plain click there is no click on the card's badge: the chip is what is seen
+      a.step(40);
+      fire("pointerdown"); fire("pointerup");
+      expect(a.opened).toEqual([]);
+    }
+  }
+});
+
+test("in Present mode a linked shape opens where it is painted while the timeline plays and while it is paused at a cue", () => {
+  const hold = { dx: 300 }, anim = { keys: [{ t: 0, ...hold }, { t: 1000, ...hold }, { t: 2000 }] };
+  for (const moment of ["playing", "paused at a cue"]) {
+    const a = linkedShapeApp({ token: "t-ada", shape: { backgroundColor: "transparent", customData: { anim } } });
+    const B = a.app.S.eds.board;
+    expect(B.addCueAt(1000, "hold")).not.toBeNull();
+    a.byId.topbar.all().find(n => n.attrs["data-mode"] === "present").click();
+    a.step();
+    B.playToNextCue({ explicit: true });   // what Next Cue does
+    a.step(moment === "playing" ? 10 : 90);
+    const time = B.paintTime();
+    expect({ moment, ok: moment === "playing" ? time > 0 && time < 1000 : time === 1000 && !B.play }).toEqual({ moment, ok: true });
+    const hint = a.doc.body.all().find(e => e.classList.contains("link-hint"));
+    // Where it rests: nothing is seen there now.
+    a.ev("pointermove"); a.step();
+    expect({ moment, hidden: hint.hidden }).toEqual({ moment, hidden: true });
+    a.tap();
+    expect(a.opened).toEqual([]);
+    // Where it is painted, 300 to the right.
+    const dx = 300 * B.view.scale;
+    a.ev("pointermove", dx); a.step();
+    expect({ moment, hidden: hint.hidden, text: hint.textContent }).toEqual({ moment, hidden: false, text: "Click or tap to open github.com/acme/plenary ↗" });
+    a.ev("pointerdown", dx); a.ev("pointerup", dx);
+    expect({ moment, opened: a.opened.map(o => o.url) }).toEqual({ moment, opened: ["https://github.com/acme/plenary"] });
+  }
+});

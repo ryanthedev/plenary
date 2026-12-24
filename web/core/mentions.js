@@ -541,3 +541,53 @@ export function markAllThreadsRead(readAtByThread, threads, at) {
   }
   return next;
 }
+
+/**
+ * The `@handle` a person is written as in a comment: their name with spaces as dots, cut to what a mention token
+ * may hold (letters, digits, `.`, `_`, `-`); a name with none of those falls back to the user id's own part.
+ * @param {{ user?: string, name?: string }} p
+ * @returns {string}
+ */
+export function mentionHandle(p) {
+  const clean = (/** @type {unknown} */ v) => (typeof v === "string" ? v : "").trim().replace(/\s+/g, ".").replace(/[^A-Za-z0-9._-]/g, "").replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9_-]+$/g, "").slice(0, 64);
+  return clean(p?.name) || clean(typeof p?.user === "string" ? p.user.replace(/^[a-z]+:/, "") : "");
+}
+
+/**
+ * The people a server offered, as picker participants: each with a handle no other in the list has.
+ * @param {{ user: string, name?: string }[]} people
+ * @returns {Participant[]}
+ */
+export function mentionParticipants(people) {
+  /** @type {Set<string>} */
+  const taken = new Set();
+  /** @type {Participant[]} */
+  const out = [];
+  for (const p of Array.isArray(people) ? people : []) {
+    if (!p || typeof p.user !== "string" || !p.user) continue;
+    const base = mentionHandle(p);
+    if (!base) continue;
+    let handle = base;
+    for (let n = 2; taken.has(handle.toLowerCase()); n++) handle = `${base}-${n}`;
+    taken.add(handle.toLowerCase());
+    out.push({ id: p.user, user: p.user, handle, name: typeof p.name === "string" ? p.name : "" });
+  }
+  return out;
+}
+
+/**
+ * The user ids a comment's text still names, of the people picked while it was written (`picked`: lowercase
+ * handle → user id). A pick whose `@handle` was deleted from the text again is not named.
+ * @param {string} text
+ * @param {Map<string, string>} picked
+ * @returns {string[]}
+ */
+export function mentionedUsers(text, picked) {
+  /** @type {string[]} */
+  const out = [];
+  for (const token of parseMentions(text)) {
+    const user = picked.get(token);
+    if (user && !out.includes(user)) out.push(user);
+  }
+  return out;
+}

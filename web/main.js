@@ -32,6 +32,7 @@ import { createDialogs, randomKey } from "./adapters/dom/dialogs.js";
 import { httpAccess } from "./adapters/access/http.js";
 import { httpShare } from "./adapters/share/http.js";
 import { httpVersions } from "./adapters/versions/http.js";
+import { httpMentions } from "./adapters/mentions/http.js";
 import { httpAdmin } from "./adapters/admin/http.js";
 import { httpMove } from "./adapters/move/http.js";
 import { httpTrash } from "./adapters/trash/http.js";
@@ -266,6 +267,8 @@ if (!signIn.token) {
     move: { port: httpMove({ fetch: fetchNow, token: signIn.token, timers: clock }), clock, newKey: () => randomKey() },
     // Board version history & named snapshots (#19).
     versions: httpVersions({ fetch: fetchNow, token: signIn.token, timers: clock }),
+    // @mentions in comments and the notification bell (#13; PROTOCOL.md § Mentions and notifications). A notification of another board opens that board.
+    mentions: { port: httpMentions({ fetch: fetchNow, token: signIn.token, timers: clock }), open: id => location.assign(hrefTo({ board: id })) },
     // The collaboration UI over this session (presence and records ride the board connection; web/adapters/collab/sync.js).
     collab: (S, o) => syncCollabPort(S, { name: me.name, ...o }),
     notice: signInNotice(/** @type {any} */ ({ ...signIn, dev: null }), me.name),

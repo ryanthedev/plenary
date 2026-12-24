@@ -173,6 +173,7 @@ const refuse = (status, code, extra) => new Refusal(err(status, code, extra));
  *   roles?: ReturnType<typeof rolesService>,
  *   offboard?: ReturnType<typeof offboardService>,
  *   versions?: ReturnType<typeof versionService>,
+ *   mentions?: ReturnType<typeof mentionService>,
  *   config?: Record<string, any>,
  *   dev?: { enabled?: boolean, verify(t: string): Promise<import("../../ports/idp.js").Session|null> } | null,
  *   log?: { warn(msg: string, fields?: object): void, info?(msg: string, fields?: object): void, error?(msg: string, fields?: object): void },

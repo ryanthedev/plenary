@@ -119,7 +119,7 @@ export function formatDocumentTitle(displayTitle) {
  *           clock: import("../../ports/clock.js").Clock, expAt?: number | null,
  *           relogin?: { href: string, go(): void } | null, onLogout?: (() => void) | null, admin?: any, homeHref?: string | null,
  *           access?: any, newKey?: (() => string) | null, share?: any, move?: any,
- *           versions?: import("../../ports/versions.js").VersionsPort | null, trashShown?: () => boolean,
+ *           versions?: import("../../ports/versions.js").VersionsPort | null, mentions?: { port: import("../../ports/mentions.js").MentionsPort, open?: (board: string) => void } | null, trashShown?: () => boolean,
  *           boardTitle?: string | null, getBoardTitle?: (() => Promise<any>) | null,
  *           renameBoard?: ((title: string) => Promise<any>) | null }} o
  *   collab: the root's collab port factory (web/ports/collab.js; production and dev: web/adapters/collab/sync.js over
@@ -134,7 +134,7 @@ export function formatDocumentTitle(displayTitle) {
  *   homeHref: where the top bar's Home link goes (the Home screen); null = no link (dev rooms).
  * @returns {{ S: any, ui: any, net: any, collab: any, port: any, setTheme(t: string): void, openDialog(d: string): void, openShare(): any, setPanel(op: any): void, startComment(p: { x: number, y: number }): void }}
  */
-export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = null, notice = null, collab: collabPort = null, clock, expAt = null, relogin = null, onLogout = null, admin = null, homeHref = null, access = null, newKey = null, share = null, move = null, versions = null, trashShown = () => false, boardTitle = null, getBoardTitle = null, renameBoard = null }) {
+export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = null, notice = null, collab: collabPort = null, clock, expAt = null, relogin = null, onLogout = null, admin = null, homeHref = null, access = null, newKey = null, share = null, move = null, versions = null, mentions = null, trashShown = () => false, boardTitle = null, getBoardTitle = null, renameBoard = null }) {
   if (!clock || typeof clock.now !== "function" || typeof clock.mono !== "function") throw new Error("mountApp: the clock port is required");
   const get = k => { try { return prefs.get(k); } catch { return null; } };
   const put = (k, v) => { try { prefs.set(k, v); } catch {} };
@@ -276,7 +276,11 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   const collab = port ? mountCollab({ root: $("#canvas"), canvasOverlay: overlay, port, theme: ui.theme, clock, frame: fn => requestAnimationFrame(fn),
     view: { toScreen: p => S.eds.board.toScreen(p), toWorld: p => S.eds.board.toWorld(p), get scale() { return S.eds.board.view.scale; }, maxScale: ZOOM_MAX },
     // A cluster that can't zoom apart lists its threads in the comments drawer (the phone's sheet): show it.
-    onList: which => { if (isPhone()) setSheet(which); else { ui.drawer = which; chromeDirty = true; } } }) : null;
+    onList: which => { if (isPhone()) setSheet(which); else { ui.drawer = which; chromeDirty = true; } },
+    // @mentions and the bell (PROTOCOL.md § Mentions and notifications): the server's answers for this board; what was read is a preference of this browser.
+    mentions: mentions ? { people: q => mentions.port.people(board, q), list: () => mentions.port.list(), markRead: o => mentions.port.markRead(o) } : null,
+    board, readStore: { get: () => get(`comments.read.${board}`), set: v => put(`comments.read.${board}`, v) },
+    onOpenBoard: id => mentions?.open?.(id) }) : null;
   if (collab) collab.showDrawer("comments");
   const worldAt = p => S.eds.board.toWorld(p);
   // Selection presence and pin layout, once per frame (./collab/frame.js).

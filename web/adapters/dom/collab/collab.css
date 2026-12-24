@@ -86,3 +86,28 @@
 /* A cluster's own list in the comments drawer, with the way back to every thread. */
 .collab-only { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 8px; font-size: 12px; color: var(--muted); }
 .collab-only button { font: inherit; color: var(--accent, inherit); background: none; border: 0; cursor: pointer; text-decoration: underline; }
+
+/* @mentions: the picker above a comment field, and the notification bell in the drawer's header (#13). */
+.collab-pop .reply { position: relative; }
+.mention-picker { position: absolute; left: 0; right: 0; bottom: 100%; margin-bottom: 4px; z-index: 5; display: flex; flex-direction: column; max-height: 220px; overflow: auto;
+  background: var(--raised); border: 1px solid var(--border); border-radius: 8px; box-shadow: var(--shadow-md); padding: 4px; }
+.mention-picker[hidden] { display: none; }
+.mention-option { display: flex; gap: 8px; align-items: baseline; min-height: 32px; padding: 4px 8px; border: 0; border-radius: 6px; background: none; color: var(--fg); font: inherit; text-align: left; cursor: pointer; }
+.mention-option.is-active, .mention-option:hover { background: var(--accent-soft); }
+.mention-option-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mention-option-handle, .mention-option-email { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.collab-drawer .notification-center { position: relative; margin-left: 8px; }
+.notification-bell { position: relative; min-width: 32px; min-height: 32px; border: 0; border-radius: 6px; background: none; color: var(--fg); cursor: pointer; }
+.notification-bell:hover { background: var(--hover); }
+.notification-badge { position: absolute; top: 0; right: 0; min-width: 16px; padding: 0 4px; border-radius: 8px; background: var(--accent); color: var(--accent-fg); font-size: 10px; line-height: 16px; }
+.notification-badge[hidden] { display: none; }
+.notification-dropdown { position: absolute; right: 0; top: 100%; z-index: 6; width: min(300px, 80vw); max-height: 320px; overflow: auto; background: var(--raised); border: 1px solid var(--border); border-radius: 8px; box-shadow: var(--shadow-md); }
+.notification-dropdown[hidden] { display: none; }
+.notification-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px; border-bottom: 1px solid var(--border); font-weight: 600; }
+.notification-mark-all { border: 0; background: none; color: var(--accent); font: inherit; font-size: 12px; cursor: pointer; }
+.notification-mark-all:disabled { color: var(--muted); cursor: default; }
+.notification-item { display: block; width: 100%; padding: 8px; border: 0; border-bottom: 1px solid var(--border); background: none; color: var(--fg); font: inherit; text-align: left; cursor: pointer; }
+.notification-item:hover { background: var(--hover); }
+.notification-item-author { font-weight: 600; }
+.notification-item-text, .notification-empty { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.notification-empty { padding: 12px 8px; }

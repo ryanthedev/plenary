@@ -27,6 +27,11 @@
 //                  same zoom; otherwise only the pins in the viewport plus a margin are re-placed (p7-perf C-1)
 //   collab.setTheme(theme) · collab.destroy()
 //   collab.setBottomInset(px)  reserve the visible bottom-sheet / dock area when positioning comment popovers
+//   mentions       optional, the mentions port bound to this board ({ people(q), list(), markRead(o) }, web/ports/mentions.js):
+//                  with it the comment and reply fields offer an @ picker and the drawer's header shows the bell
+//   board          this board's id (a notification of this board opens its thread; another board's goes to onOpenBoard)
+//   readStore      optional { get() → string | null, set(string) }: where the Unread filter keeps what was read
+//   onOpenBoard    optional fn(board, thread): a notification of another board was chosen
 
 import { captureFocus, restoreFocus } from "../focus.js";
 import { h, replace } from "./dom.js";
@@ -40,6 +45,8 @@ import { drawPresence, scaleOf } from "./draw.js";
 import { domClock, domFrame } from "./frame.js";
 import { cappedDpr } from "../paint.js";
 import { missingFromPort } from "../../../ports/collab.js";
+import { createMentionPicker, createNotificationCenter } from "../mentions.js";
+import { extractMentionQuery, mentionParticipants, mentionedUsers, filterCommentThreads, markThreadRead } from "../../../core/mentions.js";
 
 const BAR = EMOTES.slice(0, 6);
 /** Avatars a phone shows (collab.css hides the rest). */
@@ -57,7 +64,7 @@ function clockPort(clock) {
   return { now: clock.now, mono: clock.mono ?? clock.now, set: clock.set ?? clock.setTimer, clear: clock.clear ?? clock.clearTimer, random: clock.random ?? dom.random };
 }
 
-export function mountCollab({ root, canvasOverlay = null, port, view, theme = "light", clock = null, frame = null, flags = FLAGS, idGen = null, maxAvatars = 5, pinCap = PIN_CAP, onList = null }) {
+export function mountCollab({ root, canvasOverlay = null, port, view, theme = "light", clock = null, frame = null, flags = FLAGS, idGen = null, maxAvatars = 5, pinCap = PIN_CAP, onList = null, mentions = null, board = null, readStore = null, onOpenBoard = null }) {
   const missing = missingFromPort(port);
   if (missing.length) throw new Error(`collab port lacks ${missing.join(", ")}`);
   const C = clockPort(clock);
@@ -66,7 +73,7 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
   // Deadlines and ages run on mono (a wall jump neither expires peers nor keeps them): presence, floats, pacing.
   const presence = createPresence({ now: C.mono, me: port.me, role: port.role, flags });
   const outbox = createOutbox(port, { now: C.mono, setTimer: C.set, clearTimer: C.clear });
-  const S = { drawer: "comments", list: "open", only: null, open: null, compose: null, picker: false, reactFor: null, drafts: new Map(), toast: null, toastTimer: null, theme };
+  const S = { drawer: "comments", list: "open", only: null, open: null, compose: null, picker: false, reactFor: null, drafts: new Map(), picks: new Map(), toast: null, toastTimer: null, theme };
   const live = () => port.status === "live";
   // recordsView once per records change (port.records() identity, an onRecords call, role or me), not per frame.
   // A board change only re-resolves element anchors (reanchor). `rvRev` bumps whenever what it shows changed.
@@ -98,6 +105,80 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
   const sigs = {};
   /** Run `build` only when `sig` differs from last time under `key`. */
   const changed = (key, sig) => (sigs[key] === sig ? false : ((sigs[key] = sig), true));
+
+  // ── @mentions (PROTOCOL.md § Mentions and notifications) ──
+  // The picker of ../mentions.js on a comment field. The people come from the server for the typed text (the mentions
+  // port): the page never holds a list of its own. What is sent is the user ids of the picks whose @handle is still
+  // in the text (`picked`: lowercase handle → user id); the server drops any id that cannot see the board.
+  const PICK_KEYS = new Set(["Enter", "Tab", "Escape", "ArrowUp", "ArrowDown"]);
+  function mentionField(field, host, picked, onPick = null) {
+    if (!mentions) return { open: () => false, users: () => [], destroy() {} };
+    let people = [], asked = null;
+    const picker = createMentionPicker({ textarea: field, container: host, getParticipants: () => people,
+      onSelect: c => { if (c.id) picked.set(c.handle.toLowerCase(), c.id); onPick?.(); } });
+    const look = () => {
+      const active = extractMentionQuery(field.value, typeof field.selectionStart === "number" ? field.selectionStart : field.value.length);
+      if (!active || active.query === asked) return;
+      const q = asked = active.query;
+      Promise.resolve(mentions.people(q.replace(/\./g, " "))).then(r => {
+        if (destroyed || asked !== q || !r || r.error || !Array.isArray(r.people)) return;
+        people = mentionParticipants(r.people); picker.refresh();
+      }, () => {});
+    };
+    field.addEventListener("input", look); field.addEventListener("keyup", look);
+    return { open: () => picker.isOpen(), users: () => mentionedUsers(field.value, picked), destroy: () => picker.destroy() };
+  }
+
+  // ── read state (the Unread filter): thread id → the time of the newest comment seen (web/core/mentions.js) ──
+  const READ_KEEP = 5000;
+  let readAt = {}, readRev = 0, unreadCache = null;
+  try {
+    const v = JSON.parse(readStore?.get() || "null");
+    if (v && typeof v === "object" && !Array.isArray(v)) for (const [k, n] of Object.entries(v)) if (typeof n === "number" && Number.isFinite(n)) readAt[k] = n;
+  } catch { /* unreadable: everything not mine counts as unread again */ }
+  function markRead(t) {
+    const latest = t.comments.reduce((m, c) => (Number.isFinite(c.at) ? Math.max(m, c.at) : m), -Infinity);
+    if (!Number.isFinite(latest) || readAt[t.id] >= latest) return;
+    readAt = markThreadRead(readAt, t.id, latest); readRev++;
+    const keys = Object.keys(readAt);
+    if (keys.length > READ_KEEP) for (const k of keys.sort((a, b) => readAt[a] - readAt[b]).slice(0, keys.length - READ_KEEP)) delete readAt[k];
+    try { readStore?.set(JSON.stringify(readAt)); } catch { /* kept in memory for this visit */ }
+  }
+  /** The threads with a comment by someone else that this person has not opened since. */
+  function unreadOf(rv) {
+    if (!unreadCache || unreadCache.rv !== rv || unreadCache.rev !== readRev) unreadCache = { rv, rev: readRev, list: filterCommentThreads(rv.threads, { filter: "unread", me: port.me.user, readAtByThread: readAt }) };
+    return unreadCache.list;
+  }
+
+  // ── notifications: the bell (../mentions.js) over the server's list, asked at mount, on every return to live, and every NOTES_EVERY ticks ──
+  const NOTES_EVERY = 60;
+  let notes = { items: [], unreadCount: 0 }, noteTicks = 0;
+  const noteById = new Map();
+  function loadNotes() {
+    if (!mentions || destroyed) return;
+    Promise.resolve(mentions.list()).then(r => {
+      if (destroyed || !r || r.error || !Array.isArray(r.notifications)) return;
+      noteById.clear();
+      const items = r.notifications.filter(n => !n.read).map(n => {
+        const id = `${n.board}:${n.comment}`; noteById.set(id, n);
+        return { id, threadId: n.thread, commentId: n.comment, kind: /** @type {"mention"} */ ("mention"), by: n.by, authorName: n.name, text: n.board === board ? "on this board" : `on ${n.boardTitle || "another board"}`, at: n.at, unread: true, resolved: false };
+      });
+      notes = { items, unreadCount: items.length }; center.refresh();
+    }, () => {});
+  }
+  /** A notification was chosen: it is read from now on; its thread opens here, or its board is opened by the host. */
+  function openNote(item) {
+    const n = noteById.get(item.id);
+    if (!n) return;
+    notes = { items: notes.items.filter(i => i.id !== item.id), unreadCount: Math.max(0, notes.unreadCount - 1) }; center.refresh();
+    Promise.resolve(mentions.markRead({ items: [{ board: n.board, comment: n.comment }] })).catch(() => {});
+    if (n.board !== board) { onOpenBoard?.(n.board, n.thread); return; }
+    S.drawer = "comments"; openThread(n.thread);
+    const t = records().threads.find(x => x.id === n.thread);
+    if (t) port.jumpTo?.({ x: t.x, y: t.y });
+  }
+  const center = mentions ? createNotificationCenter({ getNotifications: () => notes, onOpenThread: (_, item) => openNote(item),
+    onMarkAllRead: () => { notes = { items: [], unreadCount: 0 }; noteById.clear(); Promise.resolve(mentions.markRead({ all: true })).catch(() => {}); } }) : null;
 
   // ── avatar row (here) ──
   function renderAvatars() {
@@ -267,17 +348,21 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
     if (S.compose) return renderCompose();
     const t = S.open && rv.threads.find(x => x.id === S.open);
     if (!t) { S.open = null; pop = null; if (popHost.childNodes.length) replace(popHost); return; }
+    markRead(t);     // an open thread is read, and stays read as replies arrive while it shows
     if (!pop || pop.id !== t.id) {
+      pop?.mf.destroy();
       const field = h("textarea.field", { rows: 2, placeholder: "Reply…", "aria-label": "Reply",
         oninput: e => S.drafts.set(t.id, e.currentTarget.value),
-        onkeydown: e => { e.stopPropagation?.(); if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } } });
+        onkeydown: e => { e.stopPropagation?.(); if (mf.open() && PICK_KEYS.has(e.key)) return; if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } } });
       field.value = S.drafts.get(t.id) ?? "";
+      const picked = S.picks.get(t.id) ?? new Map(); S.picks.set(t.id, picked);
       const send = () => {
-        const text = field.value.trim(), id = newId();
-        if (recordOp("reply", { do: "reply", id, thread: t.id, text })) { field.value = ""; S.drafts.delete(t.id); }
+        const text = field.value.trim(), id = newId(), users = mf.users();
+        if (recordOp("reply", { do: "reply", id, thread: t.id, text, ...(users.length ? { mentions: users } : {}) })) { field.value = ""; S.drafts.delete(t.id); picked.clear(); }
       };
       const foot = h("div.reply", {}, field, h("button.btn.primary", { onclick: send }, "Send"));
-      pop = { id: t.id, head: h("header", { "data-fk": "heading", tabindex: "-1" }), body: h("div.body"), foot, field, readFoot: h("div.reply.hint"), el: null };
+      const mf = mentionField(field, foot, picked, () => S.drafts.set(t.id, field.value));
+      pop = { id: t.id, mf, head: h("header", { "data-fk": "heading", tabindex: "-1" }), body: h("div.body"), foot, field, readFoot: h("div.reply.hint"), el: null };
       pop.el = h("div.pop.collab-pop", { role: "dialog", "aria-label": "Comment thread" }, pop.head, pop.body, pop.foot, pop.readFoot);
       delete sigs.pop;
     }
@@ -302,15 +387,18 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
   // The compose box lives from startComment until it is sent or cancelled; renders only place it.
   function openCompose(c) {
     const field = h("textarea.field", { rows: 3, placeholder: "Add a comment…", "aria-label": "Comment",
-      onkeydown: e => { e.stopPropagation?.(); if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); go(); } if (e.key === "Escape") { S.compose = null; renderAll(); } } });
+      onkeydown: e => { e.stopPropagation?.(); if (mf.open() && PICK_KEYS.has(e.key)) return; if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); go(); } if (e.key === "Escape") { S.compose = null; renderAll(); } } });
+    const picked = new Map();
     const go = () => {
-      const id = newId(), anchor = c.on ? { stream: c.on.stream, element: c.on.element, x: c.x, y: c.y } : { point: { x: c.x, y: c.y } };
-      if (recordOp("thread", { do: "thread", id, anchor, text: field.value.trim() })) { S.compose = null; S.open = id; renderAll(); }
+      const users = mf.users(), id = newId(), anchor = c.on ? { stream: c.on.stream, element: c.on.element, x: c.x, y: c.y } : { point: { x: c.x, y: c.y } };
+      if (recordOp("thread", { do: "thread", id, anchor, text: field.value.trim(), ...(users.length ? { mentions: users } : {}) })) { S.compose = null; S.open = id; renderAll(); }
     };
     c.field = field;
+    const foot = h("div.reply", {}, field, h("button.btn.primary", { onclick: go }, "Comment"));
+    const mf = mentionField(field, foot, picked);
     c.el = h("div.pop.collab-pop.compose", { role: "dialog", "aria-label": "New comment" },
       h("header", {}, h("span.anchor", {}, c.on ? "New comment on this element" : "New comment here"), h("span.spacer"), h("button.tb", { title: "Cancel", onclick: () => { S.compose = null; renderAll(); } }, "✕")),
-      h("div.reply", {}, field, h("button.btn.primary", { onclick: go }, "Comment")));
+      foot);
     S.compose = c; S.open = null; pop = null;
   }
   function renderCompose() {
@@ -336,13 +424,14 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
   // ── drawer: header, tabs and the scroller are kept; only the rows are rebuilt, and only when they changed ──
   const tabNotes = h("button", { onclick: () => showDrawer("notes") }), tabComments = h("button", { onclick: () => showDrawer("comments") });
   const tabOpen = h("button", { onclick: () => { S.list = "open"; S.only = null; renderDrawer(); } }), tabResolved = h("button", { onclick: () => { S.list = "resolved"; S.only = null; renderDrawer(); } });
-  const listTabs = h("div.collab-listtabs", {}, h("span.seg", {}, tabOpen, tabResolved));
+  const tabUnread = h("button", { onclick: () => { S.list = "unread"; S.only = null; renderDrawer(); } });
+  const listTabs = h("div.collab-listtabs", {}, h("span.seg", {}, tabOpen, tabResolved, tabUnread));
   // A cluster's own list (listThreads): only its threads, until "Show all" or a list tab.
   const onlyText = h("span"), onlyBar = h("div.collab-only", { hidden: true }, onlyText, " ", h("button", { onclick: () => { S.only = null; renderDrawer(); } }, "Show all"));
   const scroller = h("div.notes-list");
   /** Rebuild the drawer rows, keeping focus on the control that had it (a row, a jump / edit / delete button). */
   const swapRows = (...kids) => { const held = captureFocus([scroller]); replace(scroller, ...kids); restoreFocus(held); };
-  parts.drawer.append(h("header", {}, h("h3", {}, "Annotations"), h("span.seg", {}, tabNotes, tabComments)), listTabs, onlyBar, scroller);
+  parts.drawer.append(h("header", {}, h("h3", {}, "Annotations"), h("span.seg", {}, tabNotes, tabComments), center?.el), listTabs, onlyBar, scroller);
   const label = (el, text, on) => { if (el.textContent !== text) replace(el, text); el.classList.toggle("on", on); };
   // The notes rows are built only while the notes tab shows (C-7); the comments tab's "Notes N" label is a count
   // refreshed on the 1 s tick (the port has no notes-changed signal to key it on).
@@ -353,6 +442,8 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
     if (nv) notesTotal = nv.total; else if (notesTotal === null) countNotes();
     label(tabNotes, `Notes ${fmt(notesTotal)}`, S.drawer === "notes"); label(tabComments, `Comments ${fmt(rv.open.length)}`, S.drawer === "comments");
     label(tabOpen, `Open ${rv.open.length}`, S.list === "open"); label(tabResolved, `Resolved ${rv.resolved.length}`, S.list === "resolved");
+    const unread = unreadOf(rv);
+    label(tabUnread, `Unread ${unread.length}`, S.list === "unread");
     listTabs.hidden = S.drawer !== "comments";
     const only = S.drawer === "comments" && S.only ? rv.threads.filter(t => S.only.has(t.id)) : null;
     onlyBar.hidden = !only;
@@ -372,13 +463,13 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
             n.locked ? h("span.lock", {}, `🔒 ${n.author}'s`) : null)))) : h("div.hint", {}, "No notes yet."),
         nv.more ? h("div.hint", {}, `${fmt(nv.more)} more`) : null);
     } else {
-      const list = only ?? (S.list === "open" ? rv.open : rv.resolved);
+      const list = only ?? (S.list === "open" ? rv.open : S.list === "unread" ? unread : rv.resolved);
       const which = only ? `only:${[...S.only].join(",")}` : S.list;
       // Keyed on what the rows show, so a reaction or a here doesn't rebuild every row; built only when the
       // records view changed (rvRev), else the last key stands.
       scroller.setAttribute("role", "group"); scroller.setAttribute("aria-label", "Comments");
-      if (sigs.drawerRev === `${which}|${S.open}|${rvRev}`) return;
-      sigs.drawerRev = `${which}|${S.open}|${rvRev}`;
+      if (sigs.drawerRev === `${which}|${S.open}|${rvRev}|${readRev}`) return;
+      sigs.drawerRev = `${which}|${S.open}|${rvRev}|${readRev}`;
       if (!changed("drawer", JSON.stringify(["comments", which, S.open, list.map(t => [t.id, t.name, t.count, t.pending, t.detached, t.point, t.comments.find(c => !c.deleted)?.text])]))) return;
       swapRows(list.length ? list.map(t => {
         const first = t.comments.find(c => !c.deleted);
@@ -388,7 +479,7 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
           av(t.by, t.name), h("div.txt", {}, h("div", {}, first?.text ?? ""),
             h("div.meta", {}, h("span", {}, t.name ?? "Someone"), h("span", {}, anchorText(t))),
             h("div.acts", {}, h("span", {}, `${t.count} ${t.count === 1 ? "message" : "messages"}`), t.resolved ? h("span", {}, "✓ resolved") : null, t.pending ? h("span.sending", {}, "sending…") : null)));
-      }) : h("div.hint", {}, S.list === "open" ? (rv.canWrite ? "No open comments. Pick the comment tool, or right-click the board." : "No open comments.") : "Nothing resolved yet."));
+      }) : h("div.hint", {}, S.list === "open" ? (rv.canWrite ? "No open comments. Pick the comment tool, or right-click the board." : "No open comments.") : S.list === "unread" ? "Nothing unread." : "Nothing resolved yet."));
     }
   }
 
@@ -449,7 +540,7 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
     port.onStatus((status, role) => {
       statusRev++;
       presence.setRole(role ?? port.role);
-      if (status !== "live") { presence.clear(); outbox.reset(); S.picker = false; } else outbox.resume();
+      if (status !== "live") { presence.clear(); outbox.reset(); S.picker = false; } else { outbox.resume(); loadNotes(); }
       renderAll();
     }),
   ];
@@ -461,10 +552,12 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
     const previewsChanged = syncPreviews();
     renderEmotes(); renderFloats();
     if (pruned || previewsChanged || presence.needsFrame) paint();
+    if (center && ++noteTicks >= NOTES_EVERY) { noteTicks = 0; loadNotes(); }
     if (S.drawer !== "notes") { const before = notesTotal; countNotes(); if (before !== notesTotal) label(tabNotes, `Notes ${fmt(notesTotal)}`, false); }
   };
   tick();
   renderAll();
+  loadNotes();
 
   return {
     parts, layer, presence, outbox,
@@ -494,6 +587,6 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
     get statusRev() { return statusRev; },
     get state() { return { open: S.open, compose: S.compose && { x: S.compose.x, y: S.compose.y, on: S.compose.on }, drawer: S.drawer, list: S.list, picker: S.picker, toast: S.toast }; },
     /** Unmount: unsubscribe, stop timers, remove the layer, and release the port (port.destroy, when it has one). */
-    destroy() { destroyed = true; for (const off of offs) off?.(); outbox.close(); if (tickTimer) C.clear(tickTimer); if (S.toastTimer) C.clear(S.toastTimer); if (coolTimer != null) C.clear(coolTimer); layer.remove(); port.destroy?.(); },
+    destroy() { destroyed = true; for (const off of offs) off?.(); outbox.close(); if (tickTimer) C.clear(tickTimer); if (S.toastTimer) C.clear(S.toastTimer); if (coolTimer != null) C.clear(coolTimer); pop?.mf.destroy(); center?.destroy(); layer.remove(); port.destroy?.(); },
   };
 }

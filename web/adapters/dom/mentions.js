@@ -2,7 +2,7 @@
 // DOM adapters for @mention autocomplete, comment thread filter pills, and notification center (Issue #13).
 // Never uses innerHTML / outerHTML / insertAdjacentHTML — all untrusted strings go through textContent via h().
 
-import { h, replace } from "./dom.js";
+import { h, replace } from "./collab/dom.js";   // the collab builder: text nodes only, and no `Node` global needed
 import {
   extractMentionQuery,
   insertMention,

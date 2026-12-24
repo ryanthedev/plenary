@@ -50,7 +50,8 @@ export function startEmbed(win) {
   const theme = THEMES[new URLSearchParams(win.location.search).get("theme") === "dark" ? "dark" : "light"];
   doc.body.style.background = theme.bg;
   const clock = browserClock();
-  const net = wsNet({ url: sameOriginWsUrl(win.location), WebSocket: win.WebSocket, fetch: (input, init) => win.fetch(input, init), clock, inflate: browserInflate() });
+  const fetchNow = /** @type {typeof globalThis.fetch} */ ((input, init) => win.fetch(input, init));
+  const net = wsNet({ url: sameOriginWsUrl(win.location), WebSocket: win.WebSocket, fetch: fetchNow, clock, inflate: browserInflate() });
   const editor = new Editor({ readOnly: true, clock: clock.now });
   let dirty = true, fitted = -1;
   const image = imageCache(() => editor.doc.files, () => { dirty = true; });

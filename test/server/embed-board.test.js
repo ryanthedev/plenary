@@ -164,10 +164,14 @@ describe("Issue #23 — /embed/:board, /oembed, CSP frame-ancestors, and OG unfu
 
     const html = await res.text();
     expect(html).toContain('data-plenary-embed="readonly"');
-    expect(html).toContain('t: "hello"');
-    expect(html).toContain('scope: "embed"');
-    expect(html).toContain('role: "viewer"');
-    expect(html).toContain('clean.searchParams.delete("token")');
+    // No inline script (CSP `script-src 'self'`): the page hands `{ board, token }` to /embed.js in a JSON block, and
+    // web/embed.js sends the token in `hello` and drops it from the address bar (test/web/embed-page.test.js,
+    // test/server/embed-live.test.js through the started server).
+    expect(res.headers.get("content-security-policy")).toContain("script-src 'self';");
+    expect(res.headers.get("content-security-policy")).not.toContain("unsafe-inline'; style");
+    expect([...html.matchAll(/<script\b([^>]*)>/g)].map(m => m[1].trim())).toEqual(['type="application/json" id="plenary-embed-config"', 'type="module" src="/embed.js"']);
+    expect(JSON.parse(/id="plenary-embed-config">([^<]*)</.exec(html)[1])).toEqual({ board: "roadmap-q4", token });
+    expect(html).toContain('<meta name="referrer" content="no-referrer">');
     // Escaped title in HTML and OG tags
     expect(html).toContain("&lt;2026&gt;");
     expect(html).not.toContain("<2026>");
@@ -193,6 +197,10 @@ describe("Issue #23 — /embed/:board, /oembed, CSP frame-ancestors, and OG unfu
     const noTokUrl = new URL("https://boards.plenary.app/embed/roadmap-q4");
     const noTokRes = await routes.handle(new Request(noTokUrl), noTokUrl);
     expect(noTokRes.status).toBe(401);
+
+    // A credential header is never read (CLAUDE.md: tokens never travel in one): a good token there is still a missing token.
+    const hdrRes = await routes.handle(new Request(noTokUrl, { headers: { authorization: `Bearer ${token}` } }), noTokUrl);
+    expect(hdrRes.status).toBe(401);
   });
 
   test("GET /oembed returns standard oEmbed 1.0 JSON response and validates format/origin/board", async () => {
@@ -227,6 +235,16 @@ describe("Issue #23 — /embed/:board, /oembed, CSP frame-ancestors, and OG unfu
     // Untrusted origin -> 400
     const evilUrl = new URL(`https://boards.plenary.app/oembed?url=${encodeURIComponent("https://evil.example/embed/roadmap-q4")}`);
     expect((await routes.handle(new Request(evilUrl), evilUrl)).status).toBe(400);
+
+    // Missing and forbidden are one answer: no token, a token for another board, a bad token, an unknown board.
+    const ask = async t => { const u = new URL(`https://boards.plenary.app/oembed?url=${encodeURIComponent(t)}`); const r = await routes.handle(new Request(u), u); return [r.status, await r.text()]; };
+    const { token: other } = await tokens.mint({ board: "private-board", tenant: "acme", ttlMs: 60_000 });
+    const gone = await ask("https://boards.plenary.app/embed/no-such-board?token=" + encodeURIComponent((await tokens.mint({ board: "no-such-board", tenant: "acme", ttlMs: 60_000 })).token));
+    expect(gone).toEqual([404, JSON.stringify({ error: "not-found" })]);
+    expect(await ask("https://boards.plenary.app/embed/roadmap-q4")).toEqual(gone);                                               // exists, no token
+    expect(await ask(`https://boards.plenary.app/embed/roadmap-q4?token=${encodeURIComponent(other)}`)).toEqual(gone);           // exists, another board's token
+    expect(await ask(`https://boards.plenary.app/embed/roadmap-q4?token=${encodeURIComponent(token)}x`)).toEqual(gone);          // exists, bad signature
+    expect(await ask("https://boards.plenary.app/embed/no-such-board")).toEqual(gone);                                            // missing, no token
 
     // Unknown board -> 404
     const missingUrl = new URL(`https://boards.plenary.app/oembed?url=${encodeURIComponent("https://boards.plenary.app/b/does-not-exist")}`);

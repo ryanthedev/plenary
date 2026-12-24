@@ -27,7 +27,7 @@
 //   PLENARY_METRICS_TOKEN  ≥ 16 chars of [A-Za-z0-9-._~+/] (+ trailing =); turns on GET /metrics (Bearer token, PROTOCOL.md § Metrics). Unset: 404, nothing recorded. Never logged.
 //   PLENARY_EMBED_FRAME_ANCESTORS   who may frame the embed page (GET /embed/:board; PROTOCOL.md § Embeds): a comma list of
 //                        https origins (`https://wiki.example.com`, `https://*.example.com`), `https:` (any https page) or
-//                        `'self'`. Default: `'self'` only (nobody else can frame an embed until this is set). An entry that is
+//                        `'self'` (`'none'`: nobody at all). Default: `'self'` only (nobody else can frame an embed until this is set). An entry that is
 //                        not one of those refuses the start. Every other page stays unframeable whatever this says.
 //   LOG_LEVEL            debug | info | warn | error
 //   PLENARY_MAX_CONNS_PER_USER   open sockets one user may hold (default 64). A load test that shares a few dev
@@ -385,8 +385,9 @@ export function devMenuOff({ users, host, google, gateway, publicHost = null }) 
 export function embedFrameAncestors(raw) {
   if (raw === undefined || !String(raw).trim()) return null;
   const list = String(raw).split(",").map(s => s.trim()).filter(Boolean);
-  const kept = buildFrameAncestorsDirective(list).split(" ").slice(1);
-  if (kept.length !== new Set(list.map(s => s.toLowerCase())).size) throw new Error("PLENARY_EMBED_FRAME_ANCESTORS must be a comma list of https origins (https://host, https://*.host), https: or 'self'");
+  // Each entry on its own must come out of the CSP builder as itself: one bad entry never hides behind a good one, or behind the default.
+  for (const item of list) if (buildFrameAncestorsDirective([item]) !== `frame-ancestors ${item === "'self'" || item === "'none'" ? item : item.toLowerCase()}` || /^http:/i.test(item))
+    throw new Error("PLENARY_EMBED_FRAME_ANCESTORS must be a comma list of https origins (https://host, https://*.host), https:, 'self' or 'none'");
   return list;
 }
 

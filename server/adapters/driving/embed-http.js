@@ -225,6 +225,9 @@ function renderEmbedShellHtml({ board, title, description, canonicalUrl, oembedU
 
 /**
  * Create the driving HTTP route handler for `/embed/:board` and `/oembed`.
+ * `publicUrl`: this server's origin ("" = the origin the request came to). `frameAncestors`: who may frame the embed page
+ * (default: 'self' only). `resolveBoard` is asked only with the claims of a verified token and answers null for anything the
+ * token no longer opens (an unknown or trashed board, a revoked or expired embed): the caller then gets the one `not-found`.
  * @param {{
  *   tokens: ReturnType<typeof import("../../core/auth/embed-token.js").createEmbedTokens>,
  *   resolveBoard: (boardId: string, tenant: string, claims: import("../../core/auth/embed-token.js").EmbedTokenClaims) => Promise<{
@@ -235,10 +238,8 @@ function renderEmbedShellHtml({ board, title, description, canonicalUrl, oembedU
  *     imageUrl?: string | null,
  *     embedPolicy?: { frameAncestors?: readonly string[] } | null,
  *   } | null>,
- *   publicUrl?: string,   this server's origin; "" = the origin the request came to
- *   frameAncestors?: readonly string[] | null,   who may frame the embed page (default: 'self' only)
- * `resolveBoard` is asked only with the claims of a verified token and answers null for anything the token no longer opens
- * (an unknown or trashed board, a revoked or expired embed): the caller then gets the one `not-found`.
+ *   publicUrl?: string,
+ *   frameAncestors?: readonly string[] | null,
  *   log?: { debug?(msg: string, f?: object): void, info(msg: string, f?: object): void, warn(msg: string, f?: object): void, error(msg: string, f?: object): void },
  * }} opts
  */

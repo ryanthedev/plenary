@@ -8,6 +8,7 @@
 //                                transport/shared-worker = client + host + worker entry, ...), except dom/** = one group
 //                                (the page's UI: chrome, paint, panel, export, collab renderers)
 //   roots     web/main.js (index.html), web/dev.js (dev.html), web/collab/dev.js (collab/dev.html),
+//             web/embed.js (the embed page, GET /embed/:board; PROTOCOL.md § Embeds),
 //             web/adapters/transport/shared-worker/worker.js (the SharedWorker's own global scope)
 // Rules (beyond checkBoundaries' core->adapter, adapter->adapter, wiring, unclassified):
 //   - core imports only packages/*, web/ports/** and web/core/**;
@@ -41,7 +42,7 @@ const edgesOf = (f, src) => importsOf(f, src, ROOT, { urls: true });
 /** Loads something at run time: a runtime import, or a module started by URL (a Worker). */
 const loads = kind => kind === "runtime" || kind === "url";
 
-const ROOTS = ["web/main.js", "web/dev-main.js", "web/dev.js", "web/collab/dev.js", "web/adapters/transport/shared-worker/worker.js"];
+const ROOTS = ["web/main.js", "web/embed.js", "web/dev-main.js", "web/dev.js", "web/collab/dev.js", "web/adapters/transport/shared-worker/worker.js"];
 const isCore = p => p.startsWith("web/core/");
 const isPort = p => p.startsWith("web/ports/");
 const isAdapter = p => p.startsWith("web/adapters/") && !ROOTS.includes(p);

@@ -336,7 +336,7 @@ async function bundlerGraph() {
       .filter(s => typeof s === "string")
       .map(s => (s.startsWith("/") ? s : "/" + s))
     : [];
-  const served = new Set(["/index.html", ...[...sheets, ...pwaLinks, ...manifestIcons].filter(u => !denied(u))]), seen = new Set(), q = [join(repo, "web/main.js")];
+  const served = new Set(["/index.html", ...[...sheets, ...pwaLinks, ...manifestIcons].filter(u => !denied(u))]), seen = new Set(), q = [join(repo, "web/main.js"), join(repo, "web/embed.js")];   // the two production roots: the app, and the embed page (#23)
   while (q.length) {
     const f = q.shift();
     if (seen.has(f)) continue;
@@ -349,7 +349,7 @@ async function bundlerGraph() {
   return [...served].sort();
 }
 
-test("the real tree: the allowlist equals an independent crawl of web/main.js (Bun's bundler), minus the deny list", async () => {
+test("the real tree: the allowlist equals an independent crawl of web/main.js and web/embed.js (Bun's bundler), minus the deny list", async () => {
   const site = staticSite();
   expect([...site.files.keys()].sort()).toEqual(await bundlerGraph());
   expect(site.files.has("/ports/storage.js")).toBe(true);   // p-servev H1, while main.js imports a storage adapter

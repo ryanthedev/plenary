@@ -1526,6 +1526,8 @@ A board shown read-only and live inside another page (a wiki, a doc, a chat unfu
 
 Each connection has its own user id (`embed:<row>:<random>`), which names the row and no person. Embed connections are capped per gateway (`maxEmbedConns`, 5,000; over it `unavailable`, 1013).
 
+**Known limit (open).** An embed catches up like any viewer: the base snapshot, then the unfolded tail of entries. An element drawn and then deleted inside that tail is still sent in its earlier, live version before its tombstone (the page never shows it, but the frames hold it), until the next fold. Sending embeds one folded snapshot at the feed's seq would close this.
+
 **Ending.** The role is read from the Registry row at the hello and at every re-check, never from the role cache. `DELETE …/embeds/:embed` goes through the announcing Registry's `revokeLink`, so the gateways' `grants` re-check closes every open connection of that embed (`auth`, 1008) within one pass; a lost announcement leaves the timed re-check (≤ 60 s, § Auth). The same happens when the board goes to Trash, and when the end date passes (the gateway also closes a connection at its token's `exp`). The token, and any URL with it, is **never logged**.
 
 ## Trash and restore (#54)

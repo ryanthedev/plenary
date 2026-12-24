@@ -386,6 +386,12 @@ describe("Issue #23 — the embed role on the live connection (embedVerifier, re
     expect(files.has(D)).toBe(true);                                                             // p2 still shows it
     embedView({ t: "entries", entries: [{ seq: 10, id: "u/web:6", by: "u", stream: "board", op: { elements: [el("p2", { type: "image", fileId: D, version: 2, isDeleted: true })] } }] }, files);
     expect(files.has(D)).toBe(false);
+    // Equal versions: the lower versionNonce stands, as on the board, in either order of arrival.
+    for (const order of [[0, 1], [1, 0]]) {
+      const idx = embedFileIndex(), pair = [el("q", { type: "image", fileId: C, version: 4, versionNonce: 9 }), el("q", { type: "image", fileId: C, version: 4, versionNonce: 2, isDeleted: true })];
+      for (const i of order) idx.note(pair[i]);
+      expect([order, idx.has(C)]).toEqual([order, false]);
+    }
     const snapGone = embedView({ t: "snapshot", seq: 10, streams: { board: { elements: [el("txt", { type: "text", text: "deleted words", version: 3, isDeleted: true })] } } });
     expect(JSON.stringify(snapGone)).not.toContain("deleted words");
 

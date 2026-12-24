@@ -14,6 +14,7 @@
 
 import { Records } from "../../packages/protocol/records.js";
 import { ELEMENT_STREAMS } from "../../packages/protocol/envelope.js";
+import { wins } from "../../packages/core/doc.js";   // the board's own rule for which version of an element stands
 
 /** The one stream an embed reads. */
 export const EMBED_STREAM = "board";
@@ -33,24 +34,24 @@ function withoutPeople(v, depth = 0) {
 }
 
 /**
- * Which pictures the board shows NOW: a hash counts only while a live (not deleted) element names it. Per element the highest
- * version seen decides, so frames may be noted again or out of order (a catch-up read after live frames) without a deleted
+ * Which pictures the board shows NOW: a hash counts only while a live (not deleted) element names it. Per element the version
+ * that stands on the board decides (`wins`: higher version, then lower versionNonce), so frames may be noted again or out of order (a catch-up read after live frames) without a deleted
  * picture coming back.
  */
 export function embedFileIndex() {
-  /** @type {Map<string, { version: number, file: string | null }>} */ const byEl = new Map();
+  /** @type {Map<string, { version: number, versionNonce: number, file: string | null }>} */ const byEl = new Map();
   /** @type {Map<string, number>} */ const uses = new Map();
   const bump = (f, by) => { const n = (uses.get(f) ?? 0) + by; if (n > 0) uses.set(f, n); else uses.delete(f); };
   return {
     /** @param {any} el */
     note(el) {
       if (!isObj(el) || typeof el.id !== "string") return;
-      const version = Number.isFinite(el.version) ? el.version : 0, prev = byEl.get(el.id);
-      if (prev && version < prev.version) return;
+      const prev = byEl.get(el.id);
+      if (prev && !wins(el, prev)) return;
       const file = el.isDeleted !== true && isSha1(el.fileId) ? el.fileId : null;
       if (!prev && file === null && el.isDeleted !== true) return;   // a live element with no picture: nothing to remember (a deleted one is remembered, so an older frame read later can't bring its picture back)
       if (prev?.file !== file) { if (prev?.file) bump(prev.file, -1); if (file) bump(file, +1); }
-      byEl.set(el.id, { version, file });
+      byEl.set(el.id, { version: el.version ?? 0, versionNonce: el.versionNonce ?? 0, file });
     },
     /** @param {string} sha1 */
     has: sha1 => uses.has(sha1),

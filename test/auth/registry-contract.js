@@ -10,7 +10,7 @@
 // The suite uses only the public Registry methods, and refusals are matched by `err.code`, never by class.
 
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
-import { IDEM, ASK } from "../../server/ports/registry.js";
+import { IDEM, ASK, NOTIFY } from "../../server/ports/registry.js";
 import { mkBoard, spaceOf } from "./fixtures.js";
 
 /**
@@ -1359,6 +1359,43 @@ export function registryContract(name, makeRegistry, opts = {}) {
         expect(rec[0].board).toBe(ids[54]);
         expect(rec.map(x => x.board)).not.toContain(ids[0]);
         expect((await r.recents("dev:bob")).map(x => x.board)).toEqual([ids[0]]);
+      });
+
+      test("notifications (PROTOCOL.md § Mentions): one row per (user, board, comment), newest first, read once, gone with the board", async () => {
+        const { a, b } = await mk();
+        const row = (user, board, comment, o = {}) => ({ user, board, thread: "t1", comment, by: "dev:bo", name: "Bo", at: clock.t, ...o });
+        expect(await r.notifications("dev:ada")).toEqual([]);
+        expect(await r.addNotifications([row("dev:ada", a.id, "c1"), row("dev:cy", a.id, "c1")])).toEqual(["dev:ada", "dev:cy"]);
+        clock.t += 1000;
+        // The same (user, board, comment) again (an edit that names them again, a resend): nothing new, the first row stands.
+        expect(await r.addNotifications([row("dev:ada", a.id, "c1", { name: "Other" }), row("dev:ada", b.id, "c2", { thread: "t2", name: null })])).toEqual(["dev:ada"]);
+        expect(await r.notifications("dev:ada")).toEqual([
+          { board: b.id, thread: "t2", comment: "c2", by: "dev:bo", name: null, at: clock.t, readAt: null },
+          { board: a.id, thread: "t1", comment: "c1", by: "dev:bo", name: "Bo", at: clock.t - 1000, readAt: null },
+        ]);
+        expect((await r.notifications("dev:ada", { limit: 1 })).map(n => n.comment)).toEqual(["c2"]);
+        // Read: named ones, then all; the first read time stands; another user's rows are never touched.
+        await r.markNotificationsRead("dev:ada", { items: [{ board: a.id, comment: "c1" }, { board: a.id, comment: "nope" }], at: clock.t + 5 });
+        await r.markNotificationsRead("dev:ada", { at: clock.t + 9 });
+        expect((await r.notifications("dev:ada")).map(n => [n.comment, n.readAt])).toEqual([["c2", clock.t + 9], ["c1", clock.t + 5]]);
+        expect((await r.notifications("dev:cy")).map(n => n.readAt)).toEqual([null]);
+        await r.markNotificationsRead("dev:nobody", { at: clock.t });
+        // A row for a board that does not exist is refused, and nothing of that call is written.
+        await expect(r.addNotifications([row("dev:dee", a.id, "c9"), row("dev:dee", "b-nope000000000000", "c9")])).rejects.toThrow();
+        expect(await r.notifications("dev:dee")).toEqual([]);
+        expect(await r.addNotifications([])).toEqual([]);
+        await r.deleteBoard(a.id);
+        expect((await r.notifications("dev:ada")).map(n => n.comment)).toEqual(["c2"]);
+        expect(await r.notifications("dev:cy")).toEqual([]);
+      });
+
+      test("notifications: a user keeps the newest NOTIFY.keep; older ones go as new ones arrive", async () => {
+        const { a } = await mk();
+        for (let i = 0; i < NOTIFY.keep + 3; i++) { clock.t += 1; await r.addNotifications([{ user: "dev:ada", board: a.id, thread: "t", comment: `c${i}`, by: "dev:bo", name: "Bo", at: clock.t }]); }
+        const all = await r.notifications("dev:ada", { limit: 10_000 });
+        expect(all.length).toBe(NOTIFY.page.max);
+        expect(all[0].comment).toBe(`c${NOTIFY.keep + 2}`);
+        await r.markNotificationsRead("dev:ada", { items: [{ board: a.id, comment: "c0" }], at: clock.t });   // pruned long ago: nothing to mark, no error
       });
 
       test("setStarred / starred / starredAmong: idempotent, newest star first, un-star never rejects", async () => {

@@ -216,7 +216,7 @@ export function createServer({ auth, registry, store, bus, blobs = null, log = q
           const rl = authLimiter.take(clientIpOf(req, srv, trustProxy));
           if (!rl.ok) return finish(json(429, { error: "rate-limited", retryAfter: rl.retryAfterSec }, { "retry-after": String(rl.retryAfterSec) }), path);
         }
-        if (apiLimiter && (path.startsWith("/boards") || path.startsWith("/tenants") || path.startsWith("/admin/") || path.startsWith("/blobs/") || path.startsWith("/spaces") || path.startsWith("/groups") || path.startsWith("/teams") || path.startsWith("/roles") || path.startsWith("/home") || path.startsWith("/access/") || path.startsWith("/members/") || path.startsWith("/trash") || path === "/directory")) {
+        if (apiLimiter && (path.startsWith("/boards") || path.startsWith("/tenants") || path.startsWith("/admin/") || path.startsWith("/blobs/") || path.startsWith("/spaces") || path.startsWith("/groups") || path.startsWith("/teams") || path.startsWith("/roles") || path.startsWith("/home") || path.startsWith("/access/") || path.startsWith("/members/") || path.startsWith("/trash") || path.startsWith("/notifications") || path === "/directory")) {
           const rl = apiLimiter.take(clientIpOf(req, srv, trustProxy));
           if (!rl.ok) return finish(json(429, { error: "rate-limited", retryAfter: rl.retryAfterSec }, { "retry-after": String(rl.retryAfterSec) }), path);
         }

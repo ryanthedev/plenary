@@ -87,6 +87,7 @@ import { prometheusMetrics } from "./adapters/driven/metrics/prometheus.js";
 import { noopMetrics } from "./ports/metrics.js";
 import { METRICS_TOKEN_MIN, METRICS_TOKEN_RE } from "./adapters/driving/metrics-http.js";
 import { instrumentedStore } from "./core/instrument.js";
+import { mentionService } from "./core/auth/mentions.js";
 import { sqliteStore } from "./adapters/driven/store/sqlite.js";
 import { postgresStore } from "./adapters/driven/store/postgres.js";
 import { memoryBus } from "./adapters/driven/bus/memory.js";
@@ -699,15 +700,17 @@ export async function start(env = {}, { fetch: fetchFn = globalThis.fetch, write
   const access = accessService({ registry, tenancy, announce: spaces.announceChange, backlog: spaces.backlog, settled: spaces.settled, log: log.child({ component: "access" }) });
   // A removed person's warm role entries on this node go at once (other nodes get the Unit-wide revocation announced by the service; #55 LOW-4).
   const offboard = offboardService({ registry, tenancy, announce: spaces.announceChange, forget: user => roleCached.forgetUser(user) });
+  // Mentions (PROTOCOL.md § Mentions and notifications): the room host hands over each durable comment that names people; this decides who is told.
+  const mentions = mentionService({ registry, tenancy, log: log.child({ component: "mentions" }) });
   const snapshotTickets = {
     issue: (board, seq) => sessions.issueSnapshotTicket(board, seq),
     verify: ticket => sessions.verifySnapshotTicket(ticket),
   };
   let server;
   const snapshot = { get: (board, seq) => server?.gateway?.snapshot(board, seq) ?? null };
-  const http = httpRoutes({ registry, sessions, oidc, providers, tenancy, home, spaces, access, offboard, now: Date.now, config, log: log.child({ component: "auth" }), snapshot, snapshotTickets, guestTokens, playground, ...(dev.enabled ? { dev } : {}) });
+  const http = httpRoutes({ registry, sessions, oidc, providers, tenancy, home, spaces, access, offboard, mentions, now: Date.now, config, log: log.child({ component: "auth" }), snapshot, snapshotTickets, guestTokens, playground, ...(dev.enabled ? { dev } : {}) });
   server = createServer({ auth, registry, store, bus, blobs, blobKey, snapshotTickets, ...(env.PUBLIC_URL || env.OIDC_REDIRECT_URI ? { publicUrl: origin } : {}), ...(quotaRaw ? { quotaBytes: Number(quotaRaw) } : {}), blobUsageTtlMs: Number(reapRaw ?? 600_000), log, limits, http, deflate: zlibDeflate(), onWelcomed: recentRecorder({ registry, log: log.child({ component: "home" }) }), port: Number(env.PORT ?? 8080), hostname: env.HOST || "127.0.0.1",
-    roles, node, host: { hostname: node, leaseTtlMs }, metrics, ...(prom ? { metricsEndpoint: { token: metricsToken, render: prom.render } } : {}),
+    roles, node, host: { hostname: node, leaseTtlMs, onMentions: m => mentions.onMentions(m) }, metrics, ...(prom ? { metricsEndpoint: { token: metricsToken, render: prom.render } } : {}),
     static: { cache: isProd || isPublicOrigin }, hideHealthStats, trustProxy, rateLimit });
   // The purge of Trash: every node sweeps on a timer (the claim is a conditional write and every delete a no-op the second time, so two nodes are safe). The timer is the only wall-clock wait; tests drive `sweep()` on an injected clock.
   const sweeper = trashSweeper({ registry: rawRegistry, store, clock: { now: Date.now }, log: log.child({ component: "trash" }) });

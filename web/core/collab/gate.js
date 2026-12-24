@@ -14,6 +14,9 @@ export const mayPresence = (role, kind) => Object.hasOwn(PRESENCE, kind) && PRES
 
 const isNum = v => typeof v === "number" && Number.isFinite(v);
 const isId = v => typeof v === "string" && v.length > 0 && v.length <= MAX_ID_CHARS;
+/** The `mentions` of a thread or a reply (§ Mentions and notifications): absent, or at most RECORDS.mentions different user ids. */
+const mentionsProblem = m => (m === undefined || (Array.isArray(m) && m.length <= RECORDS.mentions && new Set(m).size === m.length && m.every(u => typeof u === "string" && u.length > 0 && u.length <= RECORDS.mentionChars))
+  ? null : `a comment mentions at most ${RECORDS.mentions} different people`);
 const textProblem = t => (typeof t !== "string" || !t.trim() ? "write something first"
   : t.length > RECORDS.text ? `a comment holds at most ${RECORDS.text.toLocaleString("en-US")} characters` : null);
 
@@ -23,7 +26,7 @@ const textProblem = t => (typeof t !== "string" || !t.trim() ? "write something 
  * per-board and per-comment caps against the state shown. A no-op on a dead target is allowed (the room
  * accepts it too). `state` = port.records().threads.
  * @param {string} role  @param {string} me user id
- * @param {{ do: string, id?: string, anchor?: any, text?: string, thread?: string, emoji?: string, on?: boolean }} op
+ * @param {{ do: string, id?: string, anchor?: any, text?: string, thread?: string, emoji?: string, on?: boolean, mentions?: string[] }} op
  * @param {Record<string, any>[]} threads
  * @returns {null | { code: string, message: string }}
  */
@@ -42,6 +45,7 @@ export function recordProblem(role, me, op, threads = []) {
       const okEl = (a?.stream === "board" || a?.stream === "notes") && isId(a.element) && isNum(a.x) && isNum(a.y);
       if (!okPoint && !okEl) return bad("a thread needs a point or an element anchor");
       if (threads.length >= RECORDS.threads) return limit(`a board holds at most ${RECORDS.threads.toLocaleString("en-US")} threads`);
+      { const m = mentionsProblem(op.mentions); if (m) return bad(m); }
       const p = textProblem(op.text); return p && (p.startsWith("a comment") ? limit(p) : bad(p));
     }
     case "reply": {
@@ -50,6 +54,7 @@ export function recordProblem(role, me, op, threads = []) {
       const t = thread(op.thread);
       if (!t) return bad("no such thread");
       if (t.comments.length >= RECORDS.comments) return limit(`a thread holds at most ${RECORDS.comments} comments`);
+      { const m = mentionsProblem(op.mentions); if (m) return bad(m); }
       const p = textProblem(op.text); return p && (p.startsWith("a comment") ? limit(p) : bad(p));
     }
     case "resolve": case "reopen":

@@ -65,6 +65,9 @@
 //   GET    /home/search?space=<id>             → { space, results, more }   (the Space's boards the person can open; `space` null unless they can open the Space)
 //   PUT    /home/stars/:board                  → 204 (403 `forbidden` for a guest, or without a role on the board)
 //   DELETE /home/stars/:board                  → 204
+//   GET    /boards/:board/mentionable?q=       → { people: [{ user, name }] }   (who the @ picker offers; PROTOCOL.md § Mentions and notifications)
+//   GET    /notifications                      → { notifications: [{ board, boardTitle, thread, comment, by, name, at, read }], unread }
+//   POST   /notifications/read                 { items: [{ board, comment }] } | { all: true } → 204
 //   GET    /links/:link                        redeem: Bearer → 200 { board, url }; no Bearer → sign in first,
 //                                              the link rides in the login cookie, the callback redeems it
 //
@@ -102,6 +105,7 @@ import { offboardService } from "../../core/auth/offboard.js";
 import { versionService } from "../../core/auth/versions.js";
 import { ComplianceError, exportBoardData, exportTenantData, eraseUserData } from "../../core/auth/compliance.js";
 import { createLinkRateLimiter } from "../../core/auth/share-policy.js";
+import { mentionService } from "../../core/auth/mentions.js";
 import { AdminError, listBoards, createBoard, updateBoard, deleteBoard, createInvite, listInvites, readInvite, revokeInvite, createLink, listLinks, readLink, revokeLink, verifyLinkAccess, setGrant, shareView, listBoardAudit, listTenantAudit } from "../../core/admin/boards.js";
 import { createPersonalTenant, listTenants, listTenantMembers, addTenantMember, removeTenantMember, promoteTenantAdmin, demoteTenantAdmin, getTenantMemberSummary, listTenantSpacesOverview, provisionDomainTenant } from "../../core/admin/tenants.js";
 import { newGuestIdentity } from "../../core/auth/guest-token.js";
@@ -181,7 +185,7 @@ const refuse = (status, code, extra) => new Refusal(err(status, code, extra));
  *   timers?: { set(fn: () => void, ms: number): any, clear(h: any): void },
  * }} deps
  */
-export function httpRoutes({ registry, sessions, oidc = null, providers = null, tenancy, home = null, now = Date.now, explainer = explainService({ registry, now }), spaces = spaceService({ registry, tenancy, home, now, explainer }), moves = moveService({ registry, tenancy, spaces, now }), trash = trashService({ registry, tenancy, spaces, now }), access = accessService({ registry, tenancy, now, explainer, announce: spaces.announceChange, backlog: spaces.backlog, settled: spaces.settled }), roles = rolesService({ registry, tenancy, announce: spaces.announceChange }), offboard = offboardService({ registry, tenancy, announce: spaces.announceChange }), versions = versionService({ registry, tenancy, now }), config = {}, dev = null, log = stdoutLog, testHooks = null, snapshot = null, snapshotTickets = null, linkRateLimiter = defaultLinkRateLimiter, guestTokens = null, playground = null, timers = { set: (f, ms) => setTimeout(f, ms), clear: h => clearTimeout(h) } }) {
+export function httpRoutes({ registry, sessions, oidc = null, providers = null, tenancy, home = null, now = Date.now, explainer = explainService({ registry, now }), spaces = spaceService({ registry, tenancy, home, now, explainer }), moves = moveService({ registry, tenancy, spaces, now }), trash = trashService({ registry, tenancy, spaces, now }), access = accessService({ registry, tenancy, now, explainer, announce: spaces.announceChange, backlog: spaces.backlog, settled: spaces.settled }), roles = rolesService({ registry, tenancy, announce: spaces.announceChange }), offboard = offboardService({ registry, tenancy, announce: spaces.announceChange }), versions = versionService({ registry, tenancy, now }), mentions = mentionService({ registry, tenancy, now }), config = {}, dev = null, log = stdoutLog, testHooks = null, snapshot = null, snapshotTickets = null, linkRateLimiter = defaultLinkRateLimiter, guestTokens = null, playground = null, timers = { set: (f, ms) => setTimeout(f, ms), clear: h => clearTimeout(h) } }) {
   if (!registry || !sessions || !tenancy) throw new Error("http: registry, sessions and tenancy are required");
   /** `p`, or a rejection with message "timeout" after `ms` on the injected timers. */
   const bounded = (p, ms) => new Promise((res, rej) => { const t = timers.set(() => rej(new Error("timeout")), ms); p.then(v => { timers.clear(t); res(v); }, e => { timers.clear(t); rej(e); }); });
@@ -1027,6 +1031,18 @@ export function httpRoutes({ registry, sessions, oidc = null, providers = null, 
       return keyed(req, who, "POST /members/:user/remove", p, b, async idem => offboard.remove(who, p.user, b, idem), async ref => offboard.replayRemove(who, p.user, ref), 200);
     } }],
     ["/trash", { GET: async req => json(200, await trash.list(await caller(req))) }],
+    // Mentions and notifications (PROTOCOL.md § Mentions and notifications; server/core/auth/mentions.js).
+    ["/boards/:board/mentionable", { GET: async (req, p, url) => {
+      const who = await caller(req), keys = [...url.searchParams.keys()];
+      if (keys.some(k => k !== "q") || keys.length > 1) throw refuse(400, "bad-request");
+      return json(200, await mentions.mentionable(who, p.board, { q: url.searchParams.get("q") }));
+    } }],
+    ["/notifications", { GET: async req => json(200, await mentions.list(await caller(req))) }],
+    ["/notifications/read", { POST: async req => {
+      const who = await caller(req);
+      await mentions.markRead(who, await body(req, ["items", "all"]));
+      return json(204);
+    } }],
     ["/boards/:board/share", { GET: async (req, p) => {
       const v = await shareView({ caller: await caller(req), board: p.board }, admin);
       return json(200, publicUrl ? { ...v, links: v.links.map(l => ({ ...l, url: `${publicUrl}/links/${encodeURIComponent(l.id)}` })) } : v);

@@ -108,8 +108,8 @@ export function createFakePort(o = {}) {
       }
       return shown;
     },
-    thread: ({ id, anchor, text }) => act({ do: "thread", id, anchor, text }),
-    reply: ({ id, thread, text }) => act({ do: "reply", id, thread, text }),
+    thread: ({ id, anchor, text, mentions }) => act({ do: "thread", id, anchor, text, ...(mentions?.length ? { mentions: [...mentions] } : {}) }),
+    reply: ({ id, thread, text, mentions }) => act({ do: "reply", id, thread, text, ...(mentions?.length ? { mentions: [...mentions] } : {}) }),
     resolve: ({ id }) => act({ do: "resolve", id }),
     reopen: ({ id }) => act({ do: "reopen", id }),
     react: ({ id, emoji }) => act({ do: "react", id, emoji, on: true }),

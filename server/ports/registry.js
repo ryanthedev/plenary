@@ -83,6 +83,7 @@ export const REGISTRY_METHODS = Object.freeze([
   "appendAudit", "listAudit",
   "createBoardVersion", "listBoardVersions", "getBoardVersion", "deleteBoardVersion",
   "idemGet", "markOpened", "recents", "setStarred", "starred", "starredAmong",
+  "addNotifications", "notifications", "markNotificationsRead",
   "sharedBoards", "searchBoards", "spaceCandidates", "groupCandidates", "requestAccess", "accessRequest",
   "accessRequests", "closeAccessRequest", "grantHolders", "boardRows", "memberState", "ownedAlone", "reassignOwner", "removeMember", "close",
 ]);
@@ -240,6 +241,9 @@ export const mint = {
  *   setStarred(user: string, board: string, on: boolean): Promise<void>,   // idempotent; rejects an unknown board when starring; un-starring never rejects
  *   starred(user: string, o?: { limit?: number }): Promise<{ board: string, at: number }[]>,   // newest star first; limit default 50, at most STAR_SCAN
  *   starredAmong(user: string, boards: string[]): Promise<string[]>,   // those of `boards` (at most BATCH) the user starred
+ *   addNotifications(rows: NotificationRow[]): Promise<string[]>,   // Mentions (PROTOCOL.md § Mentions and notifications). One atomic step: writes each row unless (user, board, comment) already has one (the first stands, read or not), then keeps each user's newest NOTIFY.keep. Returns the users a NEW row was written for, in the order given. At most NOTIFY.batch rows; rejects a bad row or an unknown board, writing nothing
+ *   notifications(user: string, o?: { limit?: number }): Promise<Notification[]>,   // newest first (at, then board, then comment, descending); limit default NOTIFY.page.default, at most NOTIFY.page.max
+ *   markNotificationsRead(user: string, o: { items?: { board: string, comment: string }[], at: number }): Promise<void>,   // sets `readAt = at` on the user's unread rows named by `items` (at most NOTIFY.batch), or on all of them without `items`; a row already read keeps its time; unknown items are skipped; never rejects for them
  *   sharedBoards(user: string, email: string|null, o?: { limit?: number }): Promise<string[]>,   // boards the user reaches through a source on the board itself (owner grants included): a direct grant, a grant to a Team the user is in, a non-revoked invite to `email`, a redeemed link; by id, at most SHARED_SCAN. Whether the board's Space is openable is the caller's business (Home)
  *   searchBoards(tenant: string, o?: { q?: string, after?: string|null, scan?: number }): Promise<{ ids: string[], next: string|null }>,   // board ids in a Unit whose title or Space's name contains q (ASCII case-folding only, LIKE characters literal). By id. A page examines the next `scan` boards (default 1000, at most 5000) and returns EVERY match among them; `next` is set only when the Unit goes on past that window, never because of how many matched (a caller that hides some matches must not learn their number from `next`)
  *   spaceCandidates(tenant: string, o: { user: string, all?: boolean, personal?: boolean, after?: string|null, limit?: number }): Promise<{ spaces: Space[], groups: Group[], next: string|null }>,   // the Unit's Spaces the user COULD open, by id (a superset; the resolver decides): general access set, the user's personal space, a grant to the user or one of their Teams on the Space or its Group, a Group with general access; `all` = every Space (the user holds a Unit-level role); `personal` = only personal Spaces (with `all`: every one of them, for a holder of `content.personal` without `content.shared`). `groups`: the Groups of the returned Spaces. Limit default 100, at most 200
@@ -304,6 +308,24 @@ export const idemOf = idem => {
   for (const v of [user, key, fp]) if (typeof v !== "string" || !v) throw new Error("registry: bad idempotency key");
   return { user, key, fp };
 };
+/**
+ * Mention notifications (PROTOCOL.md § Mentions and notifications): rows kept per user, the page a read returns, and the most rows one write or one mark-read names.
+ * @typedef {{ user: string, board: string, thread: string, comment: string, by: string, name: string|null, at: number }} NotificationRow
+ * @typedef {{ board: string, thread: string, comment: string, by: string, name: string|null, at: number, readAt: number|null }} Notification
+ */
+export const NOTIFY = Object.freeze({ keep: 200, batch: 100, page: Object.freeze({ default: 50, max: 100 }) });
+const notifyText = (v, max) => typeof v === "string" && v.length > 0 && v.length <= max && !v.includes("\0");
+/** The rows of `addNotifications` as every adapter takes them: validated, `name` cut to 200 chars; else "registry: bad notification". @param {unknown} rows @returns {NotificationRow[]} */
+export function notifyRows(rows) {
+  const bad = () => { throw new Error("registry: bad notification"); };
+  if (!Array.isArray(rows) || rows.length > NOTIFY.batch) bad();
+  return /** @type {any[]} */ (rows).map(r => {
+    if (!r || !notifyText(r.user, 200) || !notifyText(r.board, 64) || !notifyText(r.thread, 64) || !notifyText(r.comment, 64) || !notifyText(r.by, 200) || !Number.isSafeInteger(r.at) || r.at < 0) bad();
+    return { user: r.user, board: r.board, thread: r.thread, comment: r.comment, by: r.by, name: profileText(r.name, 200), at: r.at };
+  });
+}
+/** The `items` of `markNotificationsRead`: null (all), or at most NOTIFY.batch well-formed { board, comment } (others are dropped). @returns {{ board: string, comment: string }[]|null} */
+export const notifyItems = items => (items == null ? null : (Array.isArray(items) ? items : []).filter(i => i && notifyText(i.board, 64) && notifyText(i.comment, 64)).slice(0, NOTIFY.batch).map(i => ({ board: i.board, comment: i.comment })));
 export const HOME = { recentKeep: 50, starScan: 200, sharedScan: 200, batch: 200, searchScan: { default: 1000, max: 5000 }, candidates: { spaces: { default: 100, max: 200 }, groups: { default: 50, max: 100 } } };
 /** The scopes of `accessContexts`: distinct Unit, Group or Space refs, at most HOME.batch. @returns {{ type: string, id: string }[]} */
 export function batchScopes(scopes) {

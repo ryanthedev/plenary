@@ -170,3 +170,15 @@ test("Records accepts all-hands poll and Q&A actions alongside comment threads w
   expect(restored.toJSON()).toEqual(r.toJSON());
   expect(restored.chars).toBe(r.chars);
 });
+
+test("mentions ride the op and the log only: the records state and its snapshot never hold them (§ Mentions and notifications)", () => {
+  const r = new Records();
+  expect(r.check({ do: "thread", id: "t", anchor: { point: { x: 0, y: 0 } }, text: "hi @Bo", mentions: ["dev:bo"] }, "dev:ada", "editor")).toBe(null);
+  r.apply({ do: "thread", id: "t", anchor: { point: { x: 0, y: 0 } }, text: "hi @Bo", mentions: ["dev:bo"] }, "dev:ada", 1, "Ada");
+  r.apply({ do: "reply", id: "c", thread: "t", text: "and @Cy", mentions: ["dev:cy"] }, "dev:ada", 2, "Ada");
+  r.apply({ do: "edit", id: "c", text: "and @Cy @Bo", mentions: ["dev:cy", "dev:bo"] }, "dev:ada", 3, "Ada");
+  const json = r.toJSON();
+  expect(JSON.stringify(json)).not.toContain("mentions");
+  expect(json.threads[0].comments.map(c => c.text)).toEqual(["hi @Bo", "and @Cy @Bo"]);
+  expect(new Records(json).toJSON()).toEqual(json);
+});

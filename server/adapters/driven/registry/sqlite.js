@@ -18,7 +18,7 @@
 // `user`; insertion order is an explicit `n` column (Postgres: BIGSERIAL / identity), upserts use ON CONFLICT.
 
 import { Database } from "bun:sqlite";
-import { RegistryError, batchScopes, mint, KINDS, domainList, orgDefaults, MEMBER_ROLE_ID, DEFAULT_MEMBER_PERMS, pageLimit, HOME, IDEM, idemErr, idemOf, smallLimit, searchQuery, asciiFold, TEAMS, TRASH, BOARD_VERSIONS, DIRECTORY, resolveAdminRemoval, likeOf, profileText, ROLE_LIMITS, capOf, isCustomRoleId, ASK, askLimited, askScope, askRole, askLive, askWait, askLimits } from "../../../ports/registry.js";
+import { RegistryError, batchScopes, mint, KINDS, domainList, orgDefaults, MEMBER_ROLE_ID, DEFAULT_MEMBER_PERMS, pageLimit, HOME, IDEM, idemErr, idemOf, smallLimit, searchQuery, asciiFold, TEAMS, TRASH, BOARD_VERSIONS, DIRECTORY, resolveAdminRemoval, likeOf, profileText, ROLE_LIMITS, capOf, isCustomRoleId, ASK, askLimited, askScope, askRole, askLive, askWait, askLimits, NOTIFY, notifyRows, notifyItems } from "../../../ports/registry.js";
 import { normEmail, capTo, higher, ROLES, INVITE_ROLES, LINK_ROLES } from "../../../core/auth/util.js";
 import { assertShapes, onBusyRetry } from "../../support/sqlite/schema.js";
 
@@ -114,6 +114,9 @@ const createSchema = d => {
       member TEXT NOT NULL, board TEXT NOT NULL REFERENCES reg_boards(id), opened_at INTEGER NOT NULL, PRIMARY KEY (member, board))`);
     d.run(`CREATE TABLE IF NOT EXISTS reg_stars (
       member TEXT NOT NULL, board TEXT NOT NULL REFERENCES reg_boards(id), at INTEGER NOT NULL, PRIMARY KEY (member, board))`);
+    // Mentions (PROTOCOL.md § Mentions and notifications): one row per (member, board, comment); the first stands.
+    d.run(NOTIFICATIONS_DDL);
+    d.run(NOTIFICATIONS_INDEX);
     // Idempotent creates (PROTOCOL.md): one row per (member, key), written in the create's own transaction; `ref` is the id it made.
     d.run(`CREATE TABLE IF NOT EXISTS reg_idempotency (
       member TEXT NOT NULL, k TEXT NOT NULL, fp TEXT NOT NULL, ref TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (member, k))`);
@@ -147,6 +150,12 @@ const createSchema = d => {
       label TEXT NOT NULL, created_by TEXT NOT NULL, created_by_name TEXT, created_at INTEGER NOT NULL, element_count INTEGER NOT NULL, snapshot_json TEXT NOT NULL)`);
     d.run("CREATE INDEX IF NOT EXISTS reg_board_versions_board ON reg_board_versions (tenant_id, board_id, created_at DESC, id DESC)");
 };
+
+// One text for the fresh create and for the additive step on a file from before mentions (the shape check compares against it).
+const NOTIFICATIONS_DDL = `CREATE TABLE IF NOT EXISTS reg_notifications (
+  member TEXT NOT NULL, board TEXT NOT NULL REFERENCES reg_boards(id), comment TEXT NOT NULL, thread TEXT NOT NULL,
+  by_user TEXT NOT NULL, by_name TEXT, at INTEGER NOT NULL, read_at INTEGER, PRIMARY KEY (member, board, comment))`;
+const NOTIFICATIONS_INDEX = "CREATE INDEX IF NOT EXISTS reg_notifications_member ON reg_notifications (member, at DESC, board DESC, comment DESC)";
 
 /**
  * @param {import("bun:sqlite").Database} db
@@ -188,6 +197,7 @@ function build(db, { path, now = Date.now, fullfsync = true, busyTimeoutMs = 500
           label TEXT NOT NULL, created_by TEXT NOT NULL, created_by_name TEXT, created_at INTEGER NOT NULL, element_count INTEGER NOT NULL, snapshot_json TEXT NOT NULL)`);
         db.run("CREATE INDEX IF NOT EXISTS reg_board_versions_board ON reg_board_versions (tenant_id, board_id, created_at DESC, id DESC)");
       }
+      if (!has("reg_notifications") && has("reg_boards")) { db.run(NOTIFICATIONS_DDL); db.run(NOTIFICATIONS_INDEX); }
       if (has("reg_links")) {
         const linkCols = db.query("PRAGMA table_info(reg_links)").all();
         if (!linkCols.some(c => c.name === "passcode_hash")) {
@@ -454,6 +464,12 @@ function build(db, { path, now = Date.now, fullfsync = true, busyTimeoutMs = 500
     purgeLinks: db.query("DELETE FROM reg_links WHERE board = ?"),
     purgeRecents: db.query("DELETE FROM reg_recents WHERE board = ?"),
     purgeStars: db.query("DELETE FROM reg_stars WHERE board = ?"),
+    purgeNotes: db.query("DELETE FROM reg_notifications WHERE board = ?"),
+    addNote: db.query("INSERT INTO reg_notifications (member, board, comment, thread, by_user, by_name, at, read_at) VALUES (?, ?, ?, ?, ?, ?, ?, NULL) ON CONFLICT (member, board, comment) DO NOTHING"),
+    trimNotes: db.query("DELETE FROM reg_notifications WHERE member = ?1 AND (board, comment) IN (SELECT board, comment FROM reg_notifications WHERE member = ?1 ORDER BY at DESC, board DESC, comment DESC LIMIT -1 OFFSET ?2)"),
+    notes: db.query("SELECT board, thread, comment, by_user AS \"by\", by_name AS name, at, read_at AS readAt FROM reg_notifications WHERE member = ? ORDER BY at DESC, board DESC, comment DESC LIMIT ?"),
+    readNote: db.query("UPDATE reg_notifications SET read_at = ?1 WHERE member = ?2 AND board = ?3 AND comment = ?4 AND read_at IS NULL"),
+    readNotes: db.query("UPDATE reg_notifications SET read_at = ?1 WHERE member = ?2 AND read_at IS NULL"),
     purgeAsks: db.query("DELETE FROM reg_access_requests WHERE scope_type = ?1 AND scope_id = ?2"),
     purgeVersions: db.query("DELETE FROM reg_board_versions WHERE board_id = ?"),
     purgeBoardSpace: db.query("DELETE FROM reg_board_spaces WHERE board = ?"),
@@ -641,6 +657,7 @@ function build(db, { path, now = Date.now, fullfsync = true, busyTimeoutMs = 500
     q.purgeScoped.run("board", id);
     q.purgeRecents.run(id);
     q.purgeStars.run(id);
+    q.purgeNotes.run(id);
     q.purgeAsks.run("board", id);
     q.purgeVersions.run(id);
     q.purgeBoardSpace.run(id);
@@ -731,7 +748,7 @@ function build(db, { path, now = Date.now, fullfsync = true, busyTimeoutMs = 500
     if (!b) return true;
     if (!b.purging || b.trashed_at == null) return false;
     q.purgeGrants.run(board); q.purgeScoped.run("board", board); q.purgeInvites.run(board); q.purgeUses.run(board); q.purgeLinks.run(board);
-    q.purgeRecents.run(board); q.purgeStars.run(board); q.purgeAsks.run("board", board); q.purgeVersions.run(board); q.purgeBoardSpace.run(board); q.purgeBoardRow.run(board);
+    q.purgeRecents.run(board); q.purgeStars.run(board); q.purgeNotes.run(board); q.purgeAsks.run("board", board); q.purgeVersions.run(board); q.purgeBoardSpace.run(board); q.purgeBoardRow.run(board);
     return true;
   });
   const purgeSpaceTx = db.transaction(space => {
@@ -1559,6 +1576,32 @@ function build(db, { path, now = Date.now, fullfsync = true, busyTimeoutMs = 500
     async starred(user, { limit } = {}) {
       ready();
       return str(user) ? q.stars.all(user, smallLimit(limit, 50, HOME.starScan)) : [];
+    },
+    // ---- Mentions (PROTOCOL.md § Mentions and notifications) ----
+    async addNotifications(rows) {
+      ready();
+      const list = notifyRows(rows);
+      return db.transaction(() => {
+        const fresh = [];
+        for (const r of list) {
+          if (!q.boardExists.get(r.board)) throw new Error("registry: no such board");
+          if (q.addNote.run(r.user, r.board, r.comment, r.thread, r.by, r.name, r.at).changes && !fresh.includes(r.user)) fresh.push(r.user);
+        }
+        for (const user of fresh) q.trimNotes.run(user, NOTIFY.keep);
+        return fresh;
+      }).immediate();
+    },
+    async notifications(user, { limit } = {}) {
+      ready();
+      return str(user) ? q.notes.all(user, smallLimit(limit, NOTIFY.page.default, NOTIFY.page.max)) : [];
+    },
+    async markNotificationsRead(user, { items, at } = /** @type {any} */ ({})) {
+      ready();
+      if (!Number.isSafeInteger(at)) throw new Error("registry: bad notification");
+      const want = notifyItems(items);
+      if (!str(user)) return;
+      if (!want) { q.readNotes.run(at, user); return; }
+      db.transaction(() => { for (const i of want) q.readNote.run(at, user, i.board, i.comment); }).immediate();
     },
     async starredAmong(user, ids) {
       ready();

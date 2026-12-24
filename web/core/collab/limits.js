@@ -35,4 +35,4 @@ export const PRESENCE_SILENCE_MS = 30_000, PRESENCE_REPEAT_MS = 10_000;
 export const HERE_MAX_WRITERS = 50;
 
 /** § Records caps (envelope.js CAPS.records). */
-export const RECORDS = { threads: 10_000, comments: 500, emoji: 20, emojiChars: 32, text: 10_000 };
+export const RECORDS = { threads: 10_000, comments: 500, emoji: 20, emojiChars: 32, text: 10_000, mentions: 20, mentionChars: 200 };

@@ -151,3 +151,25 @@ test("appState.timeline validates optional bounded cues without breaking duratio
     expect([bad, opProblem(tl(bad))?.code]).toEqual([bad, "bad-op"]);
   }
 });
+
+test("records: thread, reply and edit may name mentioned users; the list is bounded and nothing else carries one (§ Mentions and notifications)", () => {
+  const point = { point: { x: 1, y: 2 } };
+  const ok = [
+    { do: "thread", id: "t", anchor: point, text: "hi @Ada", mentions: ["google:1"] },
+    { do: "reply", id: "c", thread: "t", text: "hi", mentions: [] },
+    { do: "edit", id: "c", text: "hi", mentions: Array.from({ length: CAPS.records.mentions }, (_, i) => `u${i}`) },
+    { do: "reply", id: "c", thread: "t", text: "hi", mentions: ["x".repeat(CAPS.records.mentionChars)] },
+  ];
+  for (const op of ok) expect([op, recordProblem(op)]).toEqual([op, null]);
+  const bad = [
+    { do: "reply", id: "c", thread: "t", text: "hi", mentions: "google:1" },
+    { do: "reply", id: "c", thread: "t", text: "hi", mentions: [1] },
+    { do: "reply", id: "c", thread: "t", text: "hi", mentions: [""] },
+    { do: "reply", id: "c", thread: "t", text: "hi", mentions: ["a", "a"] },
+    { do: "reply", id: "c", thread: "t", text: "hi", mentions: ["x".repeat(CAPS.records.mentionChars + 1)] },
+    { do: "reply", id: "c", thread: "t", text: "hi", mentions: Array.from({ length: CAPS.records.mentions + 1 }, (_, i) => `u${i}`) },
+    { do: "resolve", id: "t", mentions: ["google:1"] },
+    { do: "react", id: "t", emoji: "👍", on: true, mentions: ["google:1"] },
+  ];
+  for (const op of bad) expect([op, recordProblem(op)?.code]).toEqual([op, "bad-op"]);
+});

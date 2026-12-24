@@ -90,7 +90,8 @@ export function newHolder(hostname) {
  *   sweepMs?: number, heartbeatMs?: number, pageSize?: number, pageBytes?: number, rules?: Record<string, any>, maxBusBytes?: number,
  *   tailFoldBytes?: number, foldUnits?: number, schedule?: (fn: () => void) => void, checkpointTimeoutMs?: number,
  *   holder?: string, hostname?: string, leaseTtlMs?: number, watchIdleMs?: number, storeTimeoutMs?: number, stuckMs?: number, monotonic?: () => number, timers?: Record<string, any>,
- *   metrics?: import("../ports/metrics.js").Metrics }} o   metrics: plenary_boards_hosted, plenary_ops_total, plenary_lease_changes_total (PROTOCOL.md § Metrics; default records nothing)
+ *   onMentions?: ((m: { tenant: string, board: string, thread: string, comment: string, by: string, name: string|null, at: number, mentions: string[] }) => unknown) | null,
+ *   metrics?: import("../ports/metrics.js").Metrics }} o   onMentions: told of each durable comment that names people (PROTOCOL.md § Mentions and notifications; main.js writes the notifications). metrics: plenary_boards_hosted, plenary_ops_total, plenary_lease_changes_total (PROTOCOL.md § Metrics; default records nothing)
  *   now: the rooms' clock (entries' `at`, the 30 s gateway silence). rules: per rules version { W, H, every } (tests).
  *   holder: this instance's lease holder id (tests); default newHolder(hostname). leaseTtlMs: the Store lease's ttl
  *   (default 10 s), renewed every ttl/3. watchIdleMs: a board held elsewhere is watched (for a takeover) while some
@@ -102,7 +103,7 @@ export function newHolder(hostname) {
  */
 export function roomHost({ store, bus, log = quietLogger, codec = jsonCodec, now = Date.now, appendTimeoutMs = 4_000, sweepMs = 1_000,
   heartbeatMs = 2_000, pageSize = 1_000, pageBytes = 4 * 1024 * 1024, rules, maxBusBytes = bus.maxBytes ?? MAX_BUS_BYTES, tailFoldBytes = CHECKPOINT_BYTES, foldUnits, schedule, checkpointTimeoutMs = 30_000,
-  holder, hostname = globalThis.process?.env?.HOSTNAME, leaseTtlMs = 10_000, watchIdleMs = 60_000, storeTimeoutMs = 10_000, stuckMs = 2 * appendTimeoutMs, monotonic = performance.now.bind(performance), timers = globalThis, metrics = noopMetrics }) {
+  holder, hostname = globalThis.process?.env?.HOSTNAME, leaseTtlMs = 10_000, watchIdleMs = 60_000, storeTimeoutMs = 10_000, stuckMs = 2 * appendTimeoutMs, monotonic = performance.now.bind(performance), timers = globalThis, metrics = noopMetrics, onMentions = null }) {
   // tailFoldBytes: the Room's byte trigger for a checkpoint (§ Recovery, "When"): the log since the last one reaches this
   //   many chars and a quarter of the state's size (so a rewrite never costs more than ~4x the log). Default CHECKPOINT_BYTES.
   // foldUnits: work per step of an incremental checkpoint (fold.js; default FOLD_STEP_UNITS). Each step is its own
@@ -168,6 +169,24 @@ export function roomHost({ store, bus, log = quietLogger, codec = jsonCodec, now
     } catch (err) { log.error("entries publish failed", { tenant: slot.tenant, board: slot.board, err }); }
   }
 
+  /**
+   * § Mentions and notifications: hand each durable comment that names people to `onMentions`, with the thread it
+   * is in. Only a comment that stands in the room now and is the sender's own (a reply to a hidden thread, an edit
+   * of a deleted comment and the like were logged as no-ops and tell nobody). Never throws; nothing waits on it.
+   */
+  function tellMentions(slot, entries) {
+    for (const e of entries) {
+      try {
+        const op = e.stream === "records" ? e.op : null;
+        if (!op || !Array.isArray(op.mentions) || !op.mentions.length || (op.do !== "thread" && op.do !== "reply" && op.do !== "edit")) continue;
+        const found = slot.room?.records.comments.get(op.id);
+        if (!found || found.comment.by !== e.by || slot.room.records.dead(found)) continue;
+        Promise.resolve(onMentions({ tenant: slot.tenant, board: slot.board, thread: found.thread.id, comment: op.id, by: e.by, name: e.name ?? null, at: e.at, mentions: [...op.mentions] }))
+          .catch(err => log.warn("onMentions failed", { tenant: slot.tenant, board: slot.board, err }));
+      } catch (err) { log.warn("onMentions failed", { tenant: slot.tenant, board: slot.board, err }); }
+    }
+  }
+
   function withTimeout(p, ms = appendTimeoutMs) {
     let timer;
     const t = new Promise((_, rej) => { timer = setTimeout(() => rej(new PortError("timeout", "the store did not answer in time")), ms); });
@@ -190,6 +209,7 @@ export function roomHost({ store, bus, log = quietLogger, codec = jsonCodec, now
           if (slot.leaseLost) return;
           if (expired(slot)) return lost(slot, "the host deadline passed before an append's result");
           slot.durable = entries[entries.length - 1].seq; publishEntries(slot, entries);
+          if (onMentions) tellMentions(slot, entries);
         }, err => { fenced("append", err); throw err; });
       },
       putCheckpoint(cp) {

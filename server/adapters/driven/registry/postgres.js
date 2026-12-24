@@ -72,7 +72,7 @@
 // owns that pool) or `sql` (a Bun SQL client you own). `schema` names the Postgres schema. Never reads env.
 
 import { SQL } from "bun";
-import { RegistryError, batchScopes, mint, KINDS, domainList, orgDefaults, MEMBER_ROLE_ID, DEFAULT_MEMBER_PERMS, pageLimit, HOME, IDEM, idemErr, idemOf, smallLimit, searchQuery, asciiFold, TEAMS, TRASH, BOARD_VERSIONS, DIRECTORY, resolveAdminRemoval, likeOf, profileText, ROLE_LIMITS, capOf, isCustomRoleId, ASK, askLimited, askScope, askRole, askLive, askWait, askLimits } from "../../../ports/registry.js";
+import { RegistryError, batchScopes, mint, KINDS, domainList, orgDefaults, MEMBER_ROLE_ID, DEFAULT_MEMBER_PERMS, pageLimit, HOME, IDEM, idemErr, idemOf, smallLimit, searchQuery, asciiFold, TEAMS, TRASH, BOARD_VERSIONS, DIRECTORY, resolveAdminRemoval, likeOf, profileText, ROLE_LIMITS, capOf, isCustomRoleId, ASK, askLimited, askScope, askRole, askLive, askWait, askLimits, NOTIFY, notifyRows, notifyItems } from "../../../ports/registry.js";
 import { normEmail, capTo, higher, ROLES, INVITE_ROLES, LINK_ROLES } from "../../../core/auth/util.js";
 import { needSchema, migrate, assertShapes, missing, ensureColumn } from "../../support/pg/schema.js";
 
@@ -116,6 +116,8 @@ const REGISTRY_TABLE_DDL = {
   // Home (PROTOCOL.md § Home): Recent and Starred.
   reg_recents: "member TEXT NOT NULL, board TEXT NOT NULL REFERENCES $S.reg_boards(id), opened_at BIGINT NOT NULL, PRIMARY KEY (member, board)",
   reg_stars: "member TEXT NOT NULL, board TEXT NOT NULL REFERENCES $S.reg_boards(id), at BIGINT NOT NULL, PRIMARY KEY (member, board)",
+  // Mentions (PROTOCOL.md § Mentions and notifications): one row per (member, board, comment); the first stands.
+  reg_notifications: "member TEXT NOT NULL, board TEXT NOT NULL REFERENCES $S.reg_boards(id), comment TEXT NOT NULL, thread TEXT NOT NULL, by_user TEXT NOT NULL, by_name TEXT, at BIGINT NOT NULL, read_at BIGINT, PRIMARY KEY (member, board, comment)",
   // Access requests (PROTOCOL.md § Access explanation and requests): one row per (scope, member); a dismissed row stays until its cooldown ends.
   reg_access_requests: "id TEXT PRIMARY KEY, tenant TEXT NOT NULL REFERENCES $S.reg_tenants(id), scope_type TEXT NOT NULL, scope_id TEXT NOT NULL, member TEXT NOT NULL, role TEXT NOT NULL, state TEXT NOT NULL, at BIGINT NOT NULL, closed_at BIGINT, UNIQUE (scope_type, scope_id, member)",
   // Idempotent creates (PROTOCOL.md): one row per (member, key), written in the create's own transaction; `ref` is the id it made.
@@ -137,6 +139,7 @@ export const REGISTRY_INDEXES = {
   reg_teams_tenant: "reg_teams (tenant)",
   reg_recents_member: "reg_recents (member, opened_at DESC, board DESC)",
   reg_stars_member: "reg_stars (member, at DESC, board DESC)",
+  reg_notifications_member: "reg_notifications (member, at DESC, board DESC, comment DESC)",
   reg_idempotency_at: "reg_idempotency (at)",
   reg_access_requests_member: "reg_access_requests (tenant, member, at)",
   reg_access_requests_scope: "reg_access_requests (scope_type, scope_id, state, at DESC)",
@@ -197,7 +200,7 @@ export async function postgresRegistry({ url, sql, max, schema = "public", now =
     I = `"${s}".reg_invites`, L = `"${s}".reg_links`, U = `"${s}".reg_link_uses`, AU = `"${s}".reg_audit`, BV = `"${s}".reg_board_versions`,
     TM = `"${s}".reg_tenant_meta`, TD = `"${s}".reg_tenant_domains`, GR = `"${s}".reg_groups`, SP = `"${s}".reg_spaces`, BS = `"${s}".reg_board_spaces`,
     TE = `"${s}".reg_teams`, TU = `"${s}".reg_team_members`, SG = `"${s}".reg_scope_grants`, RO = `"${s}".reg_roles`, MB = `"${s}".reg_members`,
-    RC = `"${s}".reg_recents`, ST = `"${s}".reg_stars`, ID = `"${s}".reg_idempotency`, AR = `"${s}".reg_access_requests`;
+    RC = `"${s}".reg_recents`, ST = `"${s}".reg_stars`, ID = `"${s}".reg_idempotency`, AR = `"${s}".reg_access_requests`, NT = `"${s}".reg_notifications`;
   let idemCalls = 0;
 
   try {
@@ -218,7 +221,7 @@ export async function postgresRegistry({ url, sql, max, schema = "public", now =
           await ensureColumn(tx, s, "reg_links", "no_download", "BOOLEAN NOT NULL DEFAULT FALSE");
           await ensureColumn(tx, s, "reg_links", "allow_anonymous", "BOOLEAN NOT NULL DEFAULT FALSE");
         }
-        const addTables = await missing(tx, s, ["reg_tenant_members", "reg_audit", "reg_board_versions"]);
+        const addTables = await missing(tx, s, ["reg_tenant_members", "reg_audit", "reg_board_versions", "reg_notifications"]);
         if (addTables.length) {
           const all = registryTables(s);
           await tx.unsafe(addTables.map(t => `CREATE TABLE "${s}".${t} (${all[t]})`).join(";\n"));
@@ -724,6 +727,7 @@ export async function postgresRegistry({ url, sql, max, schema = "public", now =
         await tx.unsafe(`DELETE FROM ${L} WHERE board = $1`, [board]);
         await tx.unsafe(`DELETE FROM ${RC} WHERE board = $1`, [board]);
         await tx.unsafe(`DELETE FROM ${ST} WHERE board = $1`, [board]);
+        await tx.unsafe(`DELETE FROM ${NT} WHERE board = $1`, [board]);
         await tx.unsafe(`DELETE FROM ${AR} WHERE scope_type = 'board' AND scope_id = $1`, [board]);
         await tx.unsafe(`DELETE FROM ${BV} WHERE board_id = $1`, [board]);
         await tx.unsafe(`DELETE FROM ${BS} WHERE board = $1`, [board]);
@@ -782,6 +786,7 @@ export async function postgresRegistry({ url, sql, max, schema = "public", now =
         await tx.unsafe(`DELETE FROM ${SG} WHERE scope_type = 'board' AND scope_id = $1`, [id]);
         await tx.unsafe(`DELETE FROM ${RC} WHERE board = $1`, [id]);
         await tx.unsafe(`DELETE FROM ${ST} WHERE board = $1`, [id]);
+        await tx.unsafe(`DELETE FROM ${NT} WHERE board = $1`, [id]);
         await tx.unsafe(`DELETE FROM ${AR} WHERE scope_type = 'board' AND scope_id = $1`, [id]);
         await tx.unsafe(`DELETE FROM ${BV} WHERE board_id = $1`, [id]);
         await tx.unsafe(`DELETE FROM ${BS} WHERE board = $1`, [id]);
@@ -1626,6 +1631,43 @@ export async function postgresRegistry({ url, sql, max, schema = "public", now =
       ready();
       if (!key(user)) return [];
       return (await db.unsafe(`SELECT board, at FROM ${ST} WHERE member = $1 ORDER BY at DESC, board DESC LIMIT $2`, [user, smallLimit(limit, 50, HOME.starScan)])).map(r => ({ board: r.board, at: num(r.at) }));
+    },
+    // ---- Mentions (PROTOCOL.md § Mentions and notifications) ----
+    async addNotifications(rows) {
+      ready();
+      const list = notifyRows(rows);
+      if (!list.length) return [];
+      return write(async tx => {
+        const boards = [...new Set(list.map(r => r.board))];
+        // FOR SHARE: a board's purge (which deletes its notifications, then its row) waits for this write or is seen by it.
+        const have = await tx.unsafe(`SELECT id FROM ${BD} WHERE id IN (SELECT jsonb_array_elements_text($1::text::jsonb)) FOR SHARE`, [JSON.stringify(boards)]);
+        if (have.length < boards.length) throw new Error("registry: no such board");
+        const fresh = [];
+        for (const r of list) {
+          const done = await tx.unsafe(`INSERT INTO ${NT} (member, board, comment, thread, by_user, by_name, at, read_at) VALUES ($1, $2, $3, $4, $5, $6, $7, NULL)
+            ON CONFLICT (member, board, comment) DO NOTHING RETURNING member`, [r.user, r.board, r.comment, r.thread, r.by, r.name, r.at]);
+          if (done.length && !fresh.includes(r.user)) fresh.push(r.user);
+        }
+        for (const user of fresh) await tx.unsafe(`DELETE FROM ${NT} WHERE member = $1 AND (board, comment) IN
+          (SELECT board, comment FROM ${NT} WHERE member = $1 ORDER BY at DESC, board DESC, comment DESC OFFSET $2)`, [user, NOTIFY.keep]);
+        return fresh;
+      });
+    },
+    async notifications(user, { limit } = {}) {
+      ready();
+      if (!key(user)) return [];
+      return (await db.unsafe(`SELECT board, thread, comment, by_user, by_name, at, read_at FROM ${NT} WHERE member = $1 ORDER BY at DESC, board DESC, comment DESC LIMIT $2`, [user, smallLimit(limit, NOTIFY.page.default, NOTIFY.page.max)]))
+        .map(r => ({ board: r.board, thread: r.thread, comment: r.comment, by: r.by_user, name: r.by_name ?? null, at: num(r.at), readAt: r.read_at == null ? null : num(r.read_at) }));
+    },
+    async markNotificationsRead(user, { items, at } = /** @type {any} */ ({})) {
+      ready();
+      if (!Number.isSafeInteger(at)) throw new Error("registry: bad notification");
+      const want = notifyItems(items);
+      if (!key(user)) return;
+      if (!want) { await write(tx => tx.unsafe(`UPDATE ${NT} SET read_at = $1 WHERE member = $2 AND read_at IS NULL`, [at, user])); return; }
+      if (!want.length) return;
+      await write(tx => tx.unsafe(`UPDATE ${NT} n SET read_at = $1 FROM jsonb_to_recordset($3::text::jsonb) AS w(board text, comment text)
+        WHERE n.member = $2 AND n.board = w.board AND n.comment = w.comment AND n.read_at IS NULL`, [at, user, JSON.stringify(want)]));
     },
     async starredAmong(user, ids) {
       ready();

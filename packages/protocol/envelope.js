@@ -43,7 +43,7 @@ export const W = RULES[1].W, H = RULES[1].H, EVICT_EVERY = RULES[1].every;
 export const CAPS = {
   board: { ids: 100_000, chars: 50_000_000 },
   notes: { ids: 200_000, chars: 50_000_000 },
-  records: { chars: 20_000_000, threads: 10_000, comments: 500, emoji: 20, emojiChars: 32, text: 10_000 },
+  records: { chars: 20_000_000, threads: 10_000, comments: 500, emoji: 20, emojiChars: 32, text: 10_000, mentions: 20, mentionChars: 200 },
 };
 // The op rate (§ Limits): a client paces every send to it; over-rate is backpressure, never a refusal.
 export const OP_RATE = { perSecond: 20, burst: 100 };
@@ -212,6 +212,13 @@ export function recordProblem(op) {
   if (op.do === "thread" || op.do === "reply" || op.do === "edit") {
     if (typeof op.text !== "string" || !op.text.length) return bad("a comment needs text");
     if (op.text.length > CAPS.records.text) return { code: "limit", message: `a comment is limited to ${CAPS.records.text} characters` };
+  }
+  // § Mentions and notifications: the user ids a comment names. The sender's claim, logged with the op and kept out of the state.
+  if (op.mentions !== undefined) {
+    if (op.do !== "thread" && op.do !== "reply" && op.do !== "edit") return bad("only a thread, a reply or an edit names mentions");
+    const m = op.mentions;
+    if (!Array.isArray(m) || m.length > CAPS.records.mentions || new Set(m).size !== m.length || !m.every(u => typeof u === "string" && u.length > 0 && u.length <= CAPS.records.mentionChars))
+      return bad(`mentions are at most ${CAPS.records.mentions} different user ids (1 to ${CAPS.records.mentionChars} characters each)`);
   }
   if (op.do === "reply" && !isId(op.thread)) return bad("a reply names its thread");
   if (op.do === "thread" || op.do === "move") { const why = anchorProblem(op.anchor); if (why) return bad(why); }

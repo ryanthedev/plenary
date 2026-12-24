@@ -97,8 +97,8 @@ export function collabPort(session, { name, frame, jumpTo = null }) {
       if (!cache || cache.rev !== rev) cache = { rev, data: { threads: C.recordsState().threads, pending: C.pendingRecords() } };
       return cache.data;
     },
-    thread: ({ id, anchor, text }) => op({ do: "thread", id, anchor, text }),
-    reply: ({ id, thread, text }) => op({ do: "reply", id, thread, text }),
+    thread: ({ id, anchor, text, mentions }) => op({ do: "thread", id, anchor, text, ...(mentions?.length ? { mentions: [...mentions] } : {}) }),
+    reply: ({ id, thread, text, mentions }) => op({ do: "reply", id, thread, text, ...(mentions?.length ? { mentions: [...mentions] } : {}) }),
     resolve: ({ id }) => op({ do: "resolve", id }),
     reopen: ({ id }) => op({ do: "reopen", id }),
     react: ({ id, emoji }) => op({ do: "react", id, emoji, on: true }),

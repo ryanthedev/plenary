@@ -3,7 +3,7 @@
 // last-owner and failure rules) is server/auth/registry-port.js; this adapter passes test/auth/registry-contract.js.
 
 import { normEmail, capTo, higher, ROLES, INVITE_ROLES, LINK_ROLES } from "../../../core/auth/util.js";
-import { batchScopes, mint, RegistryError, KINDS, domainList, orgDefaults, MEMBER_ROLE_ID, DEFAULT_MEMBER_PERMS, pageLimit, HOME, IDEM, idemErr, idemOf, smallLimit, searchQuery, asciiFold, TEAMS, TRASH, BOARD_VERSIONS, DIRECTORY, resolveAdminRemoval, likeOf, profileText, ROLE_LIMITS, capOf, isCustomRoleId, ASK, askLimited, askScope, askRole, askLive, askWait, askLimits } from "../../../ports/registry.js";
+import { batchScopes, mint, RegistryError, KINDS, domainList, orgDefaults, MEMBER_ROLE_ID, DEFAULT_MEMBER_PERMS, pageLimit, HOME, IDEM, idemErr, idemOf, smallLimit, searchQuery, asciiFold, TEAMS, TRASH, BOARD_VERSIONS, DIRECTORY, resolveAdminRemoval, likeOf, profileText, ROLE_LIMITS, capOf, isCustomRoleId, ASK, askLimited, askScope, askRole, askLive, askWait, askLimits, NOTIFY, notifyRows, notifyItems } from "../../../ports/registry.js";
 
 /**
  * @typedef {import("../../../ports/registry.js").Registry} Registry
@@ -53,6 +53,8 @@ export function memoryRegistry({ now = Date.now } = {}) {
   /** @type {Map<string, Map<string, CustomRole>>} tenant → id → role */ const roles = new Map();
   /** @type {Map<string, Map<string, number>>} user → board → opened at (Recent) */ const recent = new Map();
   /** @type {Map<string, Map<string, number>>} user → board → starred at */ const stars = new Map();
+  /** @type {Map<string, Map<string, any>>} user → "board\ncomment" → notification row (PROTOCOL.md § Mentions and notifications) */ const notes = new Map();
+  const newestNotes = m => [...(m?.values() ?? [])].sort((x, y) => y.at - x.at || (x.board < y.board ? 1 : x.board > y.board ? -1 : x.comment < y.comment ? 1 : -1));
   /** @type {Map<string, { fp: string, ref: string, at: number }>} user + "\n" + key → fingerprint and the id it made (Idempotent creates) */ const idem = new Map();
   /** @type {Map<string, import("../../../ports/registry.js").AccessRequest>} "type\nid\nuser" → the person's one request at a scope (Access requests, #51) */ const requests = new Map();
   /** @type {Set<string>} "b\nid" / "s\nid": rows claimed for purge (restore is refused from then on) */ const claimed = new Set();
@@ -259,6 +261,7 @@ export function memoryRegistry({ now = Date.now } = {}) {
       const prefix = id + "\n";
       for (const k of [...uses.keys()]) if (k.startsWith(prefix)) uses.delete(k);
       for (const m of [recent, stars]) for (const x of m.values()) x.delete(id);
+      for (const m of notes.values()) for (const [k, n] of m) if (n.board === id) m.delete(k);
       for (const k of [...requests.keys()]) if (k.startsWith("board\n" + id + "\n")) requests.delete(k);
       for (const [vid, v] of boardVersions) if (v.boardId === id) boardVersions.delete(vid);
       claimed.delete("b\n" + id);
@@ -451,6 +454,7 @@ export function memoryRegistry({ now = Date.now } = {}) {
       for (const [id, l] of links) if (l.board === board) { links.delete(id); linkHashes.delete(id); }
       for (const k of [...uses.keys()]) if (k.startsWith(board + "\n")) uses.delete(k);
       for (const m of [recent, stars]) for (const x of m.values()) x.delete(board);
+      for (const m of notes.values()) for (const [k, n] of m) if (n.board === board) m.delete(k);
       for (const k of [...requests.keys()]) if (k.startsWith("board\n" + board + "\n")) requests.delete(k);
       for (const [vid, v] of boardVersions) if (v.boardId === board) boardVersions.delete(vid);
       boards.delete(board); claimed.delete("b\n" + board);
@@ -938,6 +942,29 @@ export function memoryRegistry({ now = Date.now } = {}) {
     },
     async starred(user, { limit } = {}) { return newest(stars.get(user)).slice(0, smallLimit(limit, 50, HOME.starScan)); },
     async starredAmong(user, ids) { const m = stars.get(user); return [...new Set(ids.slice(0, HOME.batch))].filter(b => m?.has(b)); },
+    // ---- Mentions (PROTOCOL.md § Mentions and notifications) ----
+    async addNotifications(rows) {
+      const list = notifyRows(rows);
+      for (const r of list) if (!boards.has(r.board)) throw new Error("registry: no such board");
+      const fresh = [];
+      for (const r of list) {
+        const m = notes.get(r.user) ?? new Map(); notes.set(r.user, m);
+        const k = r.board + "\n" + r.comment;
+        if (m.has(k)) continue;
+        const { user, ...row } = r;
+        m.set(k, { ...row, readAt: null });
+        if (!fresh.includes(user)) fresh.push(user);
+        for (const old of newestNotes(m).slice(NOTIFY.keep)) m.delete(old.board + "\n" + old.comment);
+      }
+      return fresh;
+    },
+    async notifications(user, { limit } = {}) { return newestNotes(notes.get(user)).slice(0, smallLimit(limit, NOTIFY.page.default, NOTIFY.page.max)).map(n => ({ ...n })); },
+    async markNotificationsRead(user, { items, at } = /** @type {any} */ ({})) {
+      if (!Number.isSafeInteger(at)) throw new Error("registry: bad notification");
+      const m = notes.get(user), want = notifyItems(items);
+      if (!m) return;
+      for (const n of want ? want.map(i => m.get(i.board + "\n" + i.comment)).filter(Boolean) : m.values()) if (n.readAt == null) n.readAt = at;
+    },
     async sharedBoards(user, email, { limit } = {}) {
       const e = email ? normEmail(email) : null, out = new Set();
       const myTeams = [...members].filter(([, m]) => m.has(user)).map(([t]) => sk("team", t));

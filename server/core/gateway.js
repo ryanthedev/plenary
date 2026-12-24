@@ -37,7 +37,7 @@ import { BLOB_PENDING_MS } from "../ports/blobs.js";
 import { identityKey } from "./auth/tenancy.js";   // the one spelling of the re-check grouping key (p5-load)
 import { isGuestIdentity } from "./auth/guest-token.js";
 import { isEmbedIdentity } from "./auth/embed-token.js";
-import { embedText } from "./embed-view.js";
+import { embedText, embedFileIndex } from "./embed-view.js";
 
 export const LIMITS = {
   maxFrameBytes: 4 * 1024 * 1024,   // transport cap: an op is ≤ 1,000,000 chars (≤ 3 bytes each); above this Bun closes with 1009
@@ -527,7 +527,7 @@ export function gateway({ auth, registry, store, bus, rooms, log = quietLogger, 
     }
     return hit;
   }
-  /** Does the board's content name this picture? Read from the frames already made for embeds; on a miss, from the whole board once per seq. */
+  /** Does a live element of the board name this picture now (a deleted one's picture is refused)? Read from the frames already made for embeds; on a miss, from the whole board once per seq. */
   function embedHasFile(b, sha1) {
     if (b.embedFiles.has(sha1)) return true;
     if (b.embedScanSeq === b.feed.seq) return false;
@@ -541,7 +541,7 @@ export function gateway({ auth, registry, store, bus, rooms, log = quietLogger, 
     const key = `${tenant}/${board}`;
     let b = boards.get(key);
     if (!b) {
-      b = { key, tenant, board, conns: new Set(), writers: new Set(), viewers: new Set(), forwarded: new Set(), refs: 0, coalescer: presenceCoalescer(), viewerCoalescer: presenceCoalescer(), viewerPresenceAt: 0, mine: {}, sums: new Map(), unsubs: [], rc: newRecheck(), embedTexts: new Map(), embedFiles: new Set(), embedLiveSrc: null, embedLiveOut: null, embedScanSeq: -1,
+      b = { key, tenant, board, conns: new Set(), writers: new Set(), viewers: new Set(), forwarded: new Set(), refs: 0, coalescer: presenceCoalescer(), viewerCoalescer: presenceCoalescer(), viewerPresenceAt: 0, mine: {}, sums: new Map(), unsubs: [], rc: newRecheck(), embedTexts: new Map(), embedFiles: embedFileIndex(), embedLiveSrc: null, embedLiveOut: null, embedScanSeq: -1,
         // `here` (§ Presence): this gateway's writer users and viewer connections, the latest `.here` per gateway, what was sent.
         hw: new Map(), hv: 0, hvTabs: new Map(), hFrom: new Map(), hChanged: false, hPubAt: 0, hText: null, hCountText: null, hKey: null, hVer: 0, hOut: false, hSentAt: 0, hSending: false };
       b.feed = feedOf({ tenant, board, store, bus, log, codec, deflate, now, timers, onLive: e => onLive(b, e), ...lim.feed });

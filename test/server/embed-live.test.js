@@ -158,6 +158,16 @@ test("embed: the live connection is read-only on its one board, hears the drawin
     const blobAnswer = async m => { const n = e.msgs.length; e.send(m); return e.next(x => e.msgs.indexOf(x) >= n && (x.t === "blob" || x.t === "error"), "a blob answer"); };
     expect(await blobAnswer({ t: "blob", sha1: H, put: true })).toMatchObject({ t: "error", code: "forbidden" });   // no upload
     expect(await blobAnswer({ t: "blob", sha1: H })).toMatchObject({ t: "error", code: "forbidden" });              // not a picture of this board
+    // A picture a live element of this board shows is the embed's to read; once that element is deleted it is not.
+    const P = "b".repeat(40), img = n => rect("pic", n, { type: "image", fileId: P, ...(n > 1 ? { isDeleted: true } : {}) });
+    ada.send({ t: "op", id: "ada:6", sentAt: 0, stream: "board", op: { elements: [img(1)] } });
+    await e.next(() => sawEl("pic"), "the picture element");
+    const shown = await blobAnswer({ t: "blob", sha1: P });
+    expect([shown.t, shown.code]).not.toEqual(["error", "forbidden"]);
+    ada.send({ t: "op", id: "ada:7", sentAt: 0, stream: "board", op: { elements: [img(2)] } });
+    await e.next(m => m.t === "entries" && m.entries.some(x => x.op?.elements?.some(y => y.id === "pic" && y.isDeleted)), "the deletion");
+    expect(e.msgs.filter(m => m.t === "entries").flatMap(m => m.entries).flatMap(x => x.op.elements ?? []).find(y => y.id === "pic" && y.isDeleted)).toEqual({ id: "pic", type: "image", version: 2, versionNonce: 2, isDeleted: true });
+    expect(await blobAnswer({ t: "blob", sha1: P })).toMatchObject({ t: "error", code: "forbidden" });
     await sleep(300);
     expect(ada.msgs.slice(adaHeard).filter(m => m.t === "presence" || m.t === "emotes")).toEqual([]);
     expect(JSON.stringify(ada.msgs.filter(m => m.t === "here"))).not.toContain("embed:");      // an embed is nobody on the board

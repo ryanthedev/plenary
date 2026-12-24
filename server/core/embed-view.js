@@ -3,6 +3,7 @@
 // Pure: frames in (the feed's encode-once texts, as every viewer gets them), frames out. The gateway caches the result per
 // board, so the work is once per frame however many embedded readers there are.
 //
+//   deleted elements   everywhere: a tombstone (id, type, version, versionNonce, isDeleted), never what the element held
 //   snapshot   the `board` stream only: `notes` (the audience's annotations) keeps its scene with no elements, `records` (comment
 //              threads, reactions, polls, Q&A) and `noteAuthor` are emptied, `mutedUsers` (user ids) emptied
 //   entries    every entry keeps its `seq` (the Replica needs them gapless), `at` and `rv`; `id` (it holds the author's user id)
@@ -31,16 +32,43 @@ function withoutPeople(v, depth = 0) {
   return out;
 }
 
-/** Note the picture hashes the elements name, so the gateway can tell which blobs belong to this board. */
-function noteFiles(elements, files) {
-  if (!files || !Array.isArray(elements)) return;
-  for (const el of elements) if (isObj(el) && isSha1(el.fileId)) files.add(el.fileId);
+/**
+ * Which pictures the board shows NOW: a hash counts only while a live (not deleted) element names it. Per element the highest
+ * version seen decides, so frames may be noted again or out of order (a catch-up read after live frames) without a deleted
+ * picture coming back.
+ */
+export function embedFileIndex() {
+  /** @type {Map<string, { version: number, file: string | null }>} */ const byEl = new Map();
+  /** @type {Map<string, number>} */ const uses = new Map();
+  const bump = (f, by) => { const n = (uses.get(f) ?? 0) + by; if (n > 0) uses.set(f, n); else uses.delete(f); };
+  return {
+    /** @param {any} el */
+    note(el) {
+      if (!isObj(el) || typeof el.id !== "string") return;
+      const version = Number.isFinite(el.version) ? el.version : 0, prev = byEl.get(el.id);
+      if (prev && version < prev.version) return;
+      const file = el.isDeleted !== true && isSha1(el.fileId) ? el.fileId : null;
+      if (!prev && file === null && el.isDeleted !== true) return;   // a live element with no picture: nothing to remember (a deleted one is remembered, so an older frame read later can't bring its picture back)
+      if (prev?.file !== file) { if (prev?.file) bump(prev.file, -1); if (file) bump(file, +1); }
+      byEl.set(el.id, { version, file });
+    },
+    /** @param {string} sha1 */
+    has: sha1 => uses.has(sha1),
+  };
+}
+
+/** A deleted element as an embed gets it: that it is gone, and none of what it held (its text, its picture, its link). */
+const tombstone = el => ({ id: el.id, type: el.type, version: el.version, versionNonce: el.versionNonce, isDeleted: true, ...(el.index !== undefined ? { index: el.index } : {}), ...(el.updated !== undefined ? { updated: el.updated } : {}) });
+/** The elements of a frame for an embed: live ones as they are, deleted ones as tombstones; every one noted in `files`. */
+function elementsFor(elements, files) {
+  if (!Array.isArray(elements)) return elements;
+  return elements.map(el => { files?.note(el); return isObj(el) && el.isDeleted === true ? tombstone(el) : el; });
 }
 
 /**
  * The embed view of one decoded server message. Returns a new object for `snapshot` and `entries`, the message itself otherwise.
  * @param {any} msg
- * @param {Set<string> | null} [files] collects every picture hash (`fileId`) the board's elements name
+ * @param {ReturnType<typeof embedFileIndex> | null} [files] told every element, so it knows which pictures the board shows now
  */
 export function embedView(msg, files = null) {
   if (!isObj(msg)) return msg;
@@ -51,8 +79,7 @@ export function embedView(msg, files = null) {
       const sc = msg.streams?.[s];
       if (!isObj(sc)) continue;
       if (s !== EMBED_STREAM) { streams[s] = { ...sc, elements: [], ...(sc.appState !== undefined ? { appState: withoutPeople(sc.appState) } : {}) }; continue; }
-      noteFiles(sc.elements, files);
-      streams[s] = { ...sc, ...(sc.appState !== undefined ? { appState: withoutPeople(sc.appState) } : {}) };
+      streams[s] = { ...sc, elements: elementsFor(sc.elements, files) ?? [], ...(sc.appState !== undefined ? { appState: withoutPeople(sc.appState) } : {}) };
     }
     return { t: "snapshot", seq: msg.seq, streams, appSeq: isObj(msg.appSeq) && isObj(msg.appSeq[EMBED_STREAM]) ? { [EMBED_STREAM]: msg.appSeq[EMBED_STREAM] } : {}, records: JSON.parse(EMPTY_RECORDS), noteAuthor: [] };
   }
@@ -62,8 +89,7 @@ export function embedView(msg, files = null) {
       if (!isObj(e)) continue;
       const base = { seq: e.seq, id: `embed:${e.seq}`, by: "", ...(e.at !== undefined ? { at: e.at } : {}), ...(e.rv !== undefined ? { rv: e.rv } : {}) };
       if (e.stream !== EMBED_STREAM || !isObj(e.op)) { entries.push({ ...base, stream: "board", op: { elements: [] } }); continue; }
-      noteFiles(e.op.elements, files);
-      entries.push({ ...base, stream: e.stream, op: { ...(e.op.elements !== undefined ? { elements: e.op.elements } : {}), ...(e.op.appState !== undefined ? { appState: withoutPeople(e.op.appState) } : {}) } });
+      entries.push({ ...base, stream: e.stream, op: { ...(e.op.elements !== undefined ? { elements: elementsFor(e.op.elements, files) } : {}), ...(e.op.appState !== undefined ? { appState: withoutPeople(e.op.appState) } : {}) } });
     }
     return { t: "entries", entries };
   }
@@ -74,7 +100,7 @@ export function embedView(msg, files = null) {
  * The embed view of one encoded text frame.
  * @param {string} text
  * @param {{ encode(m: any): string, decode(s: string): any }} codec
- * @param {Set<string> | null} [files]
+ * @param {ReturnType<typeof embedFileIndex> | null} [files]
  * @returns {string}
  */
 export function embedText(text, codec, files = null) {

@@ -2,7 +2,7 @@
 // /oembed 1.0 JSON endpoint, and OpenGraph / Twitter / Slack unfurl meta tags.
 import { describe, test, expect } from "bun:test";
 import { createEmbedTokens, canEmbedTokenPerform, EMBED_SCOPE, EMBED_ROLE, embedVerifier, resolveEmbedRole, liveEmbedBoard, isEmbedIdentity } from "../../server/core/auth/embed-token.js";
-import { embedView } from "../../server/core/embed-view.js";
+import { embedView, embedFileIndex } from "../../server/core/embed-view.js";
 import { authPort } from "../../server/ports/auth.js";
 import { tenancy } from "../../server/core/auth/tenancy.js";
 import { memoryRegistry } from "../../server/adapters/driven/auth/registry.js";
@@ -350,7 +350,7 @@ describe("Issue #23 — the embed role on the live connection (embedVerifier, re
 
   test("embedView: the board stream only, no authors, names, notes, records or muted user ids; seqs stay gapless and a Replica applies them", () => {
     const el = (id, extra = {}) => ({ id, type: "rectangle", version: 1, versionNonce: 1, x: 0, y: 0, width: 1, height: 1, isDeleted: false, ...extra });
-    const files = new Set();
+    const files = embedFileIndex();
     const snap = embedView({ t: "snapshot", seq: 4, streams: { board: { elements: [el("a", { type: "image", fileId: "c".repeat(40) })], appState: { herdr: { moderation: { locked: true, mutedUsers: ["google:123"] } } } }, notes: { elements: [el("n", { text: "private" })] } },
       appSeq: { board: { herdr: 2 }, notes: { herdr: 3 } }, records: { threads: [{ id: "t", by: "google:123", text: "private" }] }, noteAuthor: [["n", "google:123"]] }, files);
     const text = JSON.stringify(snap);
@@ -359,7 +359,7 @@ describe("Issue #23 — the embed role on the live connection (embedVerifier, re
     expect(snap.streams.board.appState.herdr.moderation).toEqual({ locked: true, mutedUsers: [] });
     expect(snap.streams.notes.elements).toEqual([]);
     expect(snap.appSeq).toEqual({ board: { herdr: 2 } });
-    expect([...files]).toEqual(["c".repeat(40)]);
+    expect(files.has("c".repeat(40))).toBe(true);
 
     const live = embedView({ t: "entries", entries: [
       { seq: 5, id: "google:123/web:1", by: "google:123", name: "Ada L", at: 9, rv: 1, stream: "board", op: { elements: [el("b")] } },
@@ -371,6 +371,24 @@ describe("Issue #23 — the embed role on the live connection (embedVerifier, re
       { seq: 6, id: "embed:6", by: "", at: 9, rv: 1, stream: "board", op: { elements: [] } },
       { seq: 7, id: "embed:7", by: "", at: 9, rv: 1, stream: "board", op: { elements: [] } },
     ]);
+    // A deleted element is a bare tombstone (what it held is not an embed's to read), and its picture stops being this board's:
+    // unless another live element still shows it, and whatever order the frames are read in.
+    const C = "c".repeat(40), D = "d".repeat(40);
+    const gone = embedView({ t: "entries", entries: [{ seq: 8, id: "u/web:4", by: "u", stream: "board", op: { elements: [
+      el("a", { type: "image", fileId: C, version: 2, isDeleted: true, link: "https://private.example" }), el("txt", { type: "text", text: "deleted words", version: 3, isDeleted: true }),
+      el("p1", { type: "image", fileId: D }), el("p2", { type: "image", fileId: D })] } }] }, files);
+    expect(gone.entries[0].op.elements.slice(0, 2)).toEqual([{ id: "a", type: "image", version: 2, versionNonce: 1, isDeleted: true }, { id: "txt", type: "text", version: 3, versionNonce: 1, isDeleted: true }]);
+    expect(JSON.stringify(gone)).not.toContain("deleted words");
+    expect([files.has(C), files.has(D)]).toEqual([false, true]);
+    embedView(snap.t === "snapshot" ? { t: "snapshot", seq: 4, streams: { board: { elements: [el("a", { type: "image", fileId: C })] } } } : null, files);   // the old snapshot read again (a catch-up scan)
+    expect(files.has(C)).toBe(false);
+    embedView({ t: "entries", entries: [{ seq: 9, id: "u/web:5", by: "u", stream: "board", op: { elements: [el("p1", { type: "image", fileId: D, version: 2, isDeleted: true })] } }] }, files);
+    expect(files.has(D)).toBe(true);                                                             // p2 still shows it
+    embedView({ t: "entries", entries: [{ seq: 10, id: "u/web:6", by: "u", stream: "board", op: { elements: [el("p2", { type: "image", fileId: D, version: 2, isDeleted: true })] } }] }, files);
+    expect(files.has(D)).toBe(false);
+    const snapGone = embedView({ t: "snapshot", seq: 10, streams: { board: { elements: [el("txt", { type: "text", text: "deleted words", version: 3, isDeleted: true })] } } });
+    expect(JSON.stringify(snapGone)).not.toContain("deleted words");
+
     const hb = { t: "hb" };
     expect(embedView(hb)).toBe(hb);
 

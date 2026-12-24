@@ -94,8 +94,6 @@ const spaceId = idParam("space"), groupId = idParam("group"), teamId = idParam("
 const accessArg = /^(unit|group|space|board):([\w-]{1,64})$/.exec(q.get("access") ?? "");
 /** A link to another page of this app, keeping the theme. */
 const hrefTo = params => `?${new URLSearchParams({ ...params, ...(theme0 ? { theme: theme0 } : {}) })}`;
-/** Leave for a link of this page (a relative `?board=` / `?space=` link made by hrefTo). */
-const goTo = href => location.assign(href);
 const signInLink = { href: "/auth/login", text: "Sign in with Google" };
 
 if (!signIn.token) {
@@ -124,6 +122,8 @@ if (!signIn.token) {
     signOut(tabStore);
     location.assign("/auth/logout");
   };
+  /** Leave for a link of this page (a relative `?board=` / `?space=` link made by hrefTo). */
+  const goTo = href => location.assign(href);
   if (!board) {
   // Signed in with no board in the link: Home (PROTOCOL.md § Home). Its sign-in expiry shows as "signed out" with a link back in.
   document.querySelector(".app")?.remove();

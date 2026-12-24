@@ -212,7 +212,8 @@ Double-click any shape or arrow to add or edit an attached text label (or press 
   - A text, shape, line, drawing or picture whose `link` is an `http://` or `https://` URL opens it in a new tab. Set `link` through the MCP `add_elements` / `update_elements` tools, or import an Excalidraw file that has links.
   - Linked text is underlined with a `↗` after it; every other linked element carries a small `↗` chip on its top right corner. The chip is only a cue: it is not part of the element, and picture exports (PNG, SVG) leave it out. Excalidraw files keep the `link`.
   - Viewers, and anyone in **Present** mode or with the Hand tool, open it with a plain click or tap. In Draw, `Ctrl`/`⌘`+click opens it; a plain click selects, a drag moves and a double-click edits as usual. A selected linked element also shows an **Open ↗** button in the HUD, which a keyboard can reach.
-  - Any other kind of link (`javascript:`, `data:`, `file:`, …) never opens and gets no cue. A link opens only while its underline or chip is on screen with nothing over it.
+  - A linked shape opens from anywhere a click would select it: an unfilled shape opens from its middle too, and whatever lies on top and can be clicked takes the click instead. Its chip opens it as well, wherever nothing hides the chip under the pointer; a line that crosses the chip, or the shape's own label, does not hide it. A chip that is covered or off screen does not stop the rest of the shape from opening.
+  - Any other kind of link (`javascript:`, `data:`, `file:`, …) never opens and gets no cue. Linked text opens only while its underline is on screen with nothing over it.
 
 ### Libraries & Icon Packs
 

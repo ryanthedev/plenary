@@ -22,6 +22,7 @@ import { httpRoutes } from "../../server/adapters/driving/auth-http.js";
 import { utf8Bytes } from "../../packages/protocol/envelope.js";
 import { Doc } from "../../packages/core/doc.js";
 import { emptyScene, makeElement } from "../../packages/core/model.js";
+import { safeHttpUrl, textLinkUrl } from "../../packages/core/link-card.js";
 
 import {
   createPlenaryClient,
@@ -40,11 +41,17 @@ import { createMcpHandler, TOOLS, SERVER_INFO } from "../../scripts/plenary-mcp.
 // ── Unit tests: normalizeElement v2, validators, and H1 op chunking ──────────
 
 describe("plenary-client v2 validators & normalizeElement", () => {
-  test("normalizeElement validates compact text links as strict https and rejects unsafe ones", () => {
+  test("normalizeElement validates compact text links as strict http(s), as core opens them, and rejects unsafe ones", () => {
     const t = normalizeElement({ id: "lt", type: "text", x: 0, y: 0, text: "Docs", link: "https://Docs.Example.com/a?b=1#c" });
     expect(t.link).toBe("https://docs.example.com/a?b=1#c");
     expect(normalizeElement({ id: "lt2", type: "text", x: 0, y: 0, text: "x", link: null }).link).toBeNull();
-    for (const bad of ["javascript:alert(1)", "http://example.com", "https://u:p@example.com", "https://example.com:81", "https://example.com/a b", 7]) {
+    // http as well as https, for standalone text as for shapes: the one parser (safeHttpUrl) that opens them decides.
+    for (const ok of ["http://Example.com/a", "https://example.com/a", "  HTTP://example.com  "]) {
+      const link = normalizeElement({ id: "lt4", type: "text", x: 0, y: 0, text: "x", link: ok }).link;
+      expect({ ok, link }).toEqual({ ok, link: safeHttpUrl(ok) });
+      expect(textLinkUrl({ type: "text", text: "x", link })).toBe(link);
+    }
+    for (const bad of ["javascript:alert(1)", "data:text/html,x", "http://u:p@example.com", "http://example.com:8080", "ftp://example.com", "example.com", "https://u:p@example.com", "https://example.com:81", "https://example.com/a b", 7]) {
       expect(() => normalizeElement({ id: "lt3", type: "text", x: 0, y: 0, text: "x", link: bad })).toThrow(/link must be/);
     }
     // Only standalone text links are clickable, so only they are restricted.
@@ -61,7 +68,7 @@ describe("plenary-client v2 validators & normalizeElement", () => {
     const add = TOOLS.find(t => t.name === "add_elements");
     const link = add.inputSchema.properties.elements.items.properties.link;
     expect(link.type).toEqual(["string", "null"]);
-    expect(link.description).toContain("strict https://");
+    expect(link.description).toContain("strict http:// or https://");
     expect(link.description).toContain("add_link_card");
     expect(link.description).toContain("standalone text");
   });
@@ -687,12 +694,14 @@ describe("live E2E: MCP v2 & CLI v2 against real Plenary server", () => {
       expect(err.message).toContain("use a text element with `link`");
     }
 
-    // Compact clickable text links: strict https on add and update, null clears
+    // Compact clickable text links: strict http(s) on add and update, null clears
     await client.addElements({ board: boardId, elements: [{ id: "txt-link", type: "text", x: 0, y: 600, text: "Docs", link: "https://example.com/docs" }] });
     await expect(client.addElements({ board: boardId, elements: [{ id: "txt-bad", type: "text", x: 0, y: 650, text: "x", link: "javascript:alert(1)" }] }))
       .rejects.toMatchObject({ code: "bad-request" });
-    await expect(client.updateElements({ board: boardId, updates: [{ id: "txt-link", link: "http://example.com" }] }))
+    await expect(client.updateElements({ board: boardId, updates: [{ id: "txt-link", link: "data:text/html,x" }] }))
       .rejects.toMatchObject({ code: "bad-request" });
+    await client.updateElements({ board: boardId, updates: [{ id: "txt-link", link: "http://Example.com/plain" }] });
+    expect((await client.readBoard({ board: boardId })).elements.find(e => e.id === "txt-link").link).toBe("http://example.com/plain");
     await client.updateElements({ board: boardId, updates: [{ id: "txt-link", link: "https://Example.com/v2" }] });
     const afterLink = await client.readBoard({ board: boardId });
     expect(afterLink.elements.find(e => e.id === "txt-link").link).toBe("https://example.com/v2");

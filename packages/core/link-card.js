@@ -371,7 +371,7 @@ export function shapeLinkUrl(el) {
  */
 export function linkAfterTextEdit(el, text) {
   const link = el.link ?? null, url = textLinkUrl(el);
-  return url && url === safeHttpsUrl(el.text) ? safeHttpsUrl(text) : link;
+  return url && url === safeHttpUrl(el.text) ? safeHttpUrl(text) : link;
 }
 
 /** Extract a query parameter value from a raw `?a=1&b=2` query string. */

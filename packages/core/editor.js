@@ -14,7 +14,7 @@ import {
   bbox, unionBox, inBox, boxInBox, center, normalize, hits, hitTest, shapeAt, bindTargetAt, bindingAt as resolveBindingAt, resolvedPoints, drawnPoints, curveThrough, settle, fileScene, portAt, mapIntoBox, segmentsIntersect,
   bounds, corners, rotate, rotateAbout, angleOf, centerOf, toLocal, toWorld as elToWorld, normAngle,
 } from "./geometry.js";
-import { paintScene, cardSurfaceAt, topPaintAt, textLinkOf, shapeLinkOf, project, rectCmds, withAlpha, paintSnapIndicator, paintHoverHighlight, outlineBoxCmds } from "./render.js";
+import { paintScene, cardSurfaceAt, topPaintAt, textLinkOf, shapeLinkOf, linkChipAt, project, rectCmds, withAlpha, paintSnapIndicator, paintHoverHighlight, outlineBoxCmds } from "./render.js";
 import {
   getPreset, getEasing, timelineEnd, stepTimeline, effectiveAnimTime,
   MAX_CUES, MAX_CUE_LABEL, MIN_CLIP_DURATION,
@@ -1678,17 +1678,20 @@ export class Editor {
     return link && this.paintAt(link.underline, link.radius)?.el === link.el ? link : null;
   }
 
-  // `{ el, url, underline, radius }` if `p` is on a shape, line or picture with a strict http(s) `link` (or on its label,
-  // or on its ↗ chip), and that chip (`underline`: its centre) is whole in the viewport with nothing painted over it.
-  shapeLinkAt(p, top = p ? this.paintAt(p) : null) {
-    const time = this.paintTime() ?? undefined, link = shapeLinkOf(this.doc, top, p, this.view, time);
-    if (!link || !this.inPane(link.underline, link.radius)) return null;
-    return topPaintAt(this.doc, link.underline, this.view, { radius: link.radius, time, until: link.el.id }) ? null : link;
+  // `{ el, url, indicatorKey }` if `p` is on the ↗ chip of a shape, line or picture with a strict http(s) `link` and nothing
+  // hides the chip there, or else on such an element where a click selects it (hitTest: an unfilled shape from anywhere
+  // inside, and what lies on top and can be hit first). The body does not ask where its chip is, or what is over it.
+  shapeLinkAt(p, chip = this.linkChipAt(p)) {
+    if (!p || !this.inPane(p)) return null;
+    return chip ?? shapeLinkOf(this.doc, hitTest(this.doc, this.toWorld(p), this.tol()), p, this.view, this.paintTime() ?? undefined);
   }
+  linkChipAt(p) { return p && this.inPane(p) ? linkChipAt(this.doc, p, this.view, this.paintTime() ?? undefined) : null; }
 
-  // The plain link (not a rich card) of the text or shape painted topmost at `p`, as textLinkAt and shapeLinkAt give it.
+  // The plain link (not a rich card) at `p`: a chip that shows there, else the linked text painted topmost, else the
+  // linked shape that a click there selects. `top` is `paintAt(p)` when the caller has it already.
   elementLinkAt(p, top = p ? this.paintAt(p) : null) {
-    return this.textLinkAt(p, top) ?? this.shapeLinkAt(p, top);
+    const chip = this.linkChipAt(p);
+    return chip ?? this.textLinkAt(p, top) ?? this.shapeLinkAt(p, chip);
   }
 
   // Create and select a Jira, Linear, or GitHub rich link card centered at `at`. Returns its id, or null if invalid.
@@ -2494,7 +2497,7 @@ export class Editor {
     const time = this.paintTime();
     const items = paintScene(this.doc, this.view, theme, { time: time ?? undefined, clip: this.size ? { w: this.size.w, h: this.size.h } : null, linkChips: true });
     if (this.text) { const hide = this.text.id; for (let i = items.length - 1; i >= 0; i--) if ((items[i].id === hide && items[i].t === "text") || items[i].id === hide + ":link" || items[i].id === hide + ":link-halo") items.splice(i, 1); }
-    if (this.erasing.size) for (const it of items) if (this.erasing.has(it.id)) it.opacity = (it.opacity ?? 1) * 0.25;
+    if (this.erasing.size) for (const it of items) if (this.erasing.has(it.linkChip?.el ?? it.id)) it.opacity = (it.opacity ?? 1) * 0.25;   // a shape's chip fades with it
     if (time != null) return items;   // playback: the board only
     const P = project(this.view), acc = theme.accent;
     if (this.hover && !this.sel.has(this.hover)) {

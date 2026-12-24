@@ -557,7 +557,7 @@ export function createSession({ join, fetchSnapshot = null, uploadBlob = null, f
   };
   /** The Editors being painted, bottom first: notes are hidden while the timeline plays. */
   s.paintedEditors = () => (eds.board.time() == null ? [eds.board, eds.notes] : [eds.board]);
-  /** The linked text or linked shape a person sees at screen point `p`: `{ el, url }`, or null. A note on top covers the board's links and their underlines and chips. */
+  /** The linked text or linked shape a person sees at screen point `p`: `{ el, url }`, or null. What a note on top paints covers the board's links there. */
   s.textLinkAt = p => s.linkAt(p)?.text ?? null;
   // Resolve every kind of link in paint order so a covered card cannot steal a note's click: `{ el, card, cardKey }` for a
   // rich card, `{ text }` for the plain link of a text or of a shape (the same record: see Editor.elementLinkAt).
@@ -565,11 +565,14 @@ export function createSession({ join, fetchSnapshot = null, uploadBlob = null, f
     const down = s.paintedEditors().reverse();
     for (const [i, ed] of down.entries()) {
       const top = ed.paintAt(p, 0, true);
-      if (!top) continue;
-      const hit = top.ink ? null : ed.linkCardAt(p, { badgeOnly, top });
+      const hit = !top || top.ink ? null : ed.linkCardAt(p, { badgeOnly, top });
       if (hit) return hit;
+      // An unfilled shape paints nothing in its middle and opens from there all the same (as it is selected from there).
       const link = ed.elementLinkAt(p, top);
-      return link && !down.slice(0, i).some(above => above.paintAt(link.underline, link.radius)) ? { text: link } : null;
+      // A text's link needs its underline to show; a shape's needs nothing over the pointer, which this loop has seen to.
+      const { underline, radius } = link ?? {};
+      if (link) return underline && down.slice(0, i).some(above => above.paintAt(underline, radius)) ? null : { text: link };
+      if (top) return null;
     }
     return null;
   };

@@ -541,7 +541,8 @@ function linkChipAnchor(doc, el, stats) {
 
 // The chip: a black ↗ on a white disc, which reads on any board in either theme. It is the editor's cue (paintScene's
 // `linkChips`), not part of the element: exports do not ask for it, and nothing measures or grabs the element by it.
-// Never faded or blended (see paintElement), so a chip that is painted can be seen. Its arrow names the link (`indicatorKey`).
+// Never faded or blended with its shape (see paintElement), so a chip that is painted can be seen; only the eraser's
+// preview fades it, with the shape it is about to remove. Its arrow names the link (`indicatorKey`).
 function paintLinkChip(doc, el, url, Q, scale, out, stats) {
   const at = linkChipAnchor(doc, el, stats);
   if (!at) return;
@@ -549,7 +550,7 @@ function paintLinkChip(doc, el, url, Q, scale, out, stats) {
   if (!Number.isFinite(x) || !Number.isFinite(y)) return;
   const ring = [];
   for (let i = 0; i < 16; i++) { const t = (i / 16) * Math.PI * 2; ring.push([i ? "L" : "M", x + r * Math.cos(t), y + r * Math.sin(t)]); }
-  const linkChip = { url, x, y, r }, base = { t: "path", id: el.id + ":link-chip", opacity: 1, linkChip };
+  const linkChip = { el: el.id, url, x, y, r }, base = { t: "path", id: el.id + ":link-chip", opacity: 1, linkChip };
   /** @type {[string, number, number][]} */
   const strokes = [["M", -2.5, 2.5], ["L", 2.5, -2.5], ["M", -1.5, -2.5], ["L", 2.5, -2.5], ["L", 2.5, 1.5]];
   const arrow = strokes.map(([op, dx, dy]) => [op, x + dx * k, y + dy * k]);
@@ -561,7 +562,7 @@ function paintLinkChip(doc, el, url, Q, scale, out, stats) {
 // Match the rendered destination and screen geometry, including wipes and shape clips.
 const linkChipKey = it => JSON.stringify(["chip", it.id, it.linkChip, it.clip, it.clipShape]);
 
-// The painted arrow of the chip of `el` (its `linkChip` is `{ url, x, y, r }` on screen), or null if it has none now.
+// The painted arrow of the chip of `el` (its `linkChip` is `{ el, url, x, y, r }`, on screen), or null if it has none now.
 function linkChipItem(doc, el, view, time) {
   const items = [];
   paintElement(doc, el, project(view), view, HIT_THEME, items, { time, linkChips: true });
@@ -740,8 +741,7 @@ function labelCoversAt(doc, el, w, scale, pad) {
  * @param {import("./doc.js").Doc} doc
  * @param {{ x: number, y: number }} p
  * @param {{ x: number, y: number, scale: number }} view
- * @param {{ time?: number, radius?: number, linkActions?: boolean, until?: string }} [opts] `until`: an element id; only
- *   what paints above that element counts
+ * @param {{ time?: number, radius?: number, linkActions?: boolean }} [opts]
  * @returns {{ el: any, ink: any } | null}
  */
 export function topPaintAt(doc, p, view, opts = {}) {
@@ -749,21 +749,14 @@ export function topPaintAt(doc, p, view, opts = {}) {
   // The renderer strokes even zero-width paths at 0.5 screen pixels.
   const pad = opts.radius ? (opts.radius + 0.25) / view.scale : 0;
   // The index knows where elements rest; while the timeline plays they may be anywhere.
-  // A text's inline ↗ and a shape's chip reach past the element's own box.
-  const reach = pad + Math.max(opts.linkActions ? LINK_ACTION_PAD : 0, LINK_CHIP_R) / view.scale;
-  const els = opts.time == null ? spatialIndex(doc).queryPoint(w.x, w.y, reach) : doc.visible();
+  const els = opts.time == null ? spatialIndex(doc).queryPoint(w.x, w.y, opts.linkActions ? LINK_ACTION_PAD / view.scale : pad) : doc.visible();
   for (let i = els.length - 1; i >= 0; i--) {
     const el = els[i], a = opts.time == null ? null : animState(el, opts.time);
-    if (opts.until != null && el.id === opts.until) return null;
     if (elementOpacity(doc, el) <= 0 || (a && a.opacity <= 0)) continue;
     if (el.type === "text" && !isLabel(el)) {
       const ink = textInkAt(doc, el, p, w, view, a, opts);
       if (ink) return { el, ink };
       continue;
-    }
-    if (shapeLinkUrl(el)) {   // its chip paints too, though it is no part of the element
-      const chip = linkChipItem(doc, el, view, opts.time), c = chip?.linkChip;
-      if (c && Math.hypot(p.x - c.x, p.y - c.y) <= c.r + (opts.radius ?? 0) && (opts.radius || inClips(chip, p))) return { el, ink: null };
     }
     const r = restPoint(el, w, a);
     if (!r) continue;
@@ -795,26 +788,80 @@ export function textLinkOf(top) {
   return { el: top.el, url, underline, radius, action: top.ink.action, indicatorKey: indicatorKey(path, path.cmds.slice(offset, offset + 2)) };
 }
 
+// Does `el` hide what is under scene point `r` (where it rests)? Only an opaque area does: a filled shape, a card, an
+// embed, a metadata badge, a picture. An outline, a line or a drawing crosses what is below and hides none of it.
+function hidesAt(el, r) {
+  if (isMedia(el)) return inBox(toLocal(el, r), bbox(el), 0);
+  if (!isShape(el) || el.type === "frame" || outlineDistance(el, r) > 0) return false;
+  if (el.backgroundColor !== "transparent") return true;
+  if (el.type === "rectangle" && (parseLinkCardFromElement(el) || parseEmbedFromElement(el))) return true;
+  const meta = metaOf(el), badge = meta && metaBadgeLayout(el, meta);
+  return !!badge && inBox(toLocal(el, r), badge, 0);
+}
+
+/** @typedef {{ el: any, url: string, action: boolean, indicatorKey: string, underline?: { x: number, y: number }, radius?: number }} ShapeLink */
+
+/** @returns {ShapeLink} */
+const shapeLink = (el, chip) => ({ el, url: chip.linkChip.url, action: false, indicatorKey: chip.indicatorKey });
+
 /**
- * The plain link of the shape, line or picture that `top` (from topPaintAt at screen point `p`) is, or is the label of:
- * its strict http(s) URL and its painted chip. `underline` is the chip's centre and `radius` its size, named as textLinkOf
- * names a text's underline: that disc must show too, as it is what tells the shape to be a link. Else null.
+ * The link of the ↗ chip painted at screen point `p`: the topmost chip there, unless something above its shape hides it
+ * at `p` itself (hidesAt, a standalone text's glyphs, the patch behind a line's label). What merely touches the chip's disc
+ * elsewhere does not count, and neither does the shape's own label, whose glyphs lie over the shape and not over its chip.
  * @param {import("./doc.js").Doc} doc
- * @param {{ el: any, ink: any } | null} top
  * @param {{ x: number, y: number }} p
  * @param {{ x: number, y: number, scale: number }} view
  * @param {number} [time]
- * @returns {{ el: any, url: string, underline: { x: number, y: number }, radius: number, action: boolean, indicatorKey: string } | null}
+ * @returns {ShapeLink | null}
  */
-export function shapeLinkOf(doc, top, p, view, time) {
-  if (!top || top.ink) return null;
-  const el = isLabel(top.el) ? doc.get(top.el.containerId) : top.el;
+export function linkChipAt(doc, p, view, time) {
+  const w = { x: p.x / view.scale - view.x, y: p.y / view.scale - view.y };
+  const els = time == null ? spatialIndex(doc).queryPoint(w.x, w.y, LINK_CHIP_R / view.scale) : doc.visible();
+  let labelOf = null;   // the line whose own label patch is at `p`: it hides every chip there but that line's
+  for (let i = els.length - 1; i >= 0; i--) {
+    const el = els[i], a = time == null ? null : animState(el, time);
+    if (elementOpacity(doc, el) <= 0 || (a && a.opacity <= 0)) continue;
+    if (el.type === "text" && !isLabel(el)) {
+      if (textInkAt(doc, el, p, w, view, a, { time })) return null;
+      continue;
+    }
+    if (shapeLinkUrl(el)) {
+      const chip = linkChipItem(doc, el, view, time), c = chip?.linkChip;
+      if (c && Math.hypot(p.x - c.x, p.y - c.y) <= c.r && inClips(chip, p)) return labelOf && labelOf !== el.id ? null : shapeLink(el, chip);
+    }
+    if (labelOf === el.id) labelOf = null;
+    if (labelOf) return null;
+    const r = restPoint(el, w, a);
+    if (!r) continue;
+    if (isLabel(el)) {
+      const host = doc.get(el.containerId);
+      if (host && isLinear(host) && labelCoversAt(doc, el, r, view.scale, 0)) labelOf = host.id;
+    } else if (hidesAt(el, r)) return null;
+  }
+  return null;
+}
+
+/**
+ * The plain link of `el`, the shape, line or picture that a click at screen point `p` selects (geometry's hitTest: the
+ * one rule for where an element is, with its fallback to the smallest unfilled shape), or null. Its strict http(s) URL,
+ * and the name of its painted chip (`indicatorKey`): a shape that paints nothing, or too faintly, has no chip and no link.
+ * @param {import("./doc.js").Doc} doc
+ * @param {any} el
+ * @param {{ x: number, y: number }} p
+ * @param {{ x: number, y: number, scale: number }} view
+ * @param {number} [time]
+ * @returns {ShapeLink | null}
+ */
+export function shapeLinkOf(doc, el, p, view, time) {
   if (!el || !shapeLinkUrl(el)) return null;
   const chip = linkChipItem(doc, el, view, time);
-  if (!chip || !inClips(chip, p)) return null;   // a wipe or a clip shape cuts the element at `p` as it cuts its chip
-  const { url, x, y, r } = chip.linkChip;
-  if (!inClips(chip, { x, y }, r)) return null;
-  return { el, url, underline: { x, y }, radius: r, action: false, indicatorKey: chip.indicatorKey };
+  if (!chip || !inClips(chip, p)) return null;   // a wipe or a clip shape cuts the element at `p`
+  const a = time == null ? null : animState(el, time);
+  if (isMoved(a)) {   // hitTest knows where it rests; while its animation moves it, it must be at `p` there as well
+    const r = restPoint(el, { x: p.x / view.scale - view.x, y: p.y / view.scale - view.y }, a);
+    if (!r || !(coversAt(doc, el, r, 0) || (isShape(el) && outlineDistance(el, r) <= 0))) return null;
+  }
+  return shapeLink(el, chip);
 }
 
 // Paint one element into `out`. `P` maps scene → screen. `opts.linkChips`: also the ↗ chip of a linked shape (the editor's).

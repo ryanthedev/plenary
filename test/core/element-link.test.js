@@ -195,20 +195,6 @@ describe("opening a linked shape", () => {
     expect(opened).toEqual([{ url: URL_, id: "r" }]);
   });
 
-  test("a shape over the chip, or a chip out of view, leaves the link closed: it never opens unseen", () => {
-    const cover = makeElement("rectangle", { id: "c", x: 280, y: 80, width: 40, height: 40, backgroundColor: "#ffffff" });
-    const covered = setup({ readOnly: true, elements: [rect(), cover] });
-    click(covered.ed, covered.center);
-    expect(covered.opened).toEqual([]);
-    const below = setup({ readOnly: true, elements: [cover, rect()] });   // under the linked shape, it hides nothing
-    click(below.ed, below.center);
-    expect(below.opened.length).toBe(1);
-    const away = setup({ readOnly: true });
-    away.ed.view = { x: -550, y: 0, scale: 4 };   // the middle of the shape fills the pane; its corner is off to the right
-    click(away.ed, { x: 400, y: 300 });
-    expect(away.opened).toEqual([]);
-  });
-
   test("another shape above takes the click; the link below it stays closed", () => {
     const over = makeElement("rectangle", { id: "o", x: 150, y: 130, width: 100, height: 60, backgroundColor: "#ffffff" });
     const { ed, opened, center } = setup({ readOnly: true, elements: [rect(), over] });
@@ -224,5 +210,160 @@ describe("opening a linked shape", () => {
     expect(opened).toEqual([]);
     ed.pointerDown(c, { button: "left", cmd: true });
     expect(opened).toEqual([{ url: "https://github.com/acme/plenary/issues/30", id: card.id }]);
+  });
+});
+
+// The defaults that users get: the MCP tools and the shape tools make unfilled shapes with no label.
+describe("a linked shape opens wherever it can be selected", () => {
+  const open = (fields = {}) => rect({ backgroundColor: "transparent", ...fields });
+
+  test("an unfilled, unlabelled shape opens from its middle, as it is selected from there", () => {
+    for (const type of ["rectangle", "ellipse", "diamond"]) {
+      const viewer = setup({ readOnly: true, elements: [open({ type })] });
+      expect(hitTest(viewer.ed.doc, { x: 200, y: 160 }, viewer.ed.tol())?.id).toBe("r");
+      viewer.ed.pointerMove(viewer.center);
+      expect(viewer.ed.cursor()).toBe("pointer");
+      click(viewer.ed, viewer.center);
+      expect({ type, opened: viewer.opened }).toEqual({ type, opened: [{ url: URL_, id: "r" }] });
+      const editor = setup({ elements: [open({ type })] });
+      click(editor.ed, editor.center);
+      expect([...editor.ed.sel]).toEqual(["r"]);
+      expect(editor.opened).toEqual([]);
+      click(editor.ed, editor.center, { cmd: true });
+      expect({ type, opened: editor.opened }).toEqual({ type, opened: [{ url: URL_, id: "r" }] });
+    }
+  });
+
+  test("it opens what a click there selects: the smallest unfilled shape, and what lies on top and can be hit", () => {
+    const inner = fields => makeElement("rectangle", { id: "i", x: 150, y: 130, width: 100, height: 60, ...fields });
+    for (const [name, elements, want] of [
+      ["a linked shape inside a linked shape", [open(), inner({ link: "https://example.com/inner" })], [{ url: "https://example.com/inner", id: "i" }]],
+      ["a linked shape under a bigger unfilled one", [inner({ link: "https://example.com/inner" }), open({ link: null })], [{ url: "https://example.com/inner", id: "i" }]],
+      ["an unlinked unfilled shape inside it", [open(), inner({})], []],
+      ["a filled shape on top", [open(), inner({ backgroundColor: "#ffffff" })], []],
+      ["a line across it", [open(), makeElement("line", { id: "i", x: 150, y: 160, width: 100, height: 0, points: [[0, 0], [100, 0]] })], []],
+      ["a text on top", [open(), makeElement("text", { id: "i", x: 180, y: 148, width: 40, height: 25, text: "Hey", fontSize: 20 })], []],
+    ]) {
+      const { ed, opened, center } = setup({ readOnly: true, elements });
+      const sel = hitTest(ed.doc, ed.toWorld(center), ed.tol());
+      click(ed, center);
+      expect({ name, opened }).toEqual({ name, opened: want });
+      expect({ name, selects: sel?.id ?? null }).toEqual({ name, selects: want[0]?.id ?? "i" });
+    }
+  });
+});
+
+describe("the chip does not decide for the whole element", () => {
+  const cell = (i, fields = {}) => makeElement("rectangle", { id: `c${i}`, x: 100 + i * 120, y: 100, width: 120, height: 40, link: `https://example.com/${i}`, ...fields });
+  const chips = ed => new Map(ed.displayList(LIGHT).filter(i => i.indicatorKey && i.linkChip).map(i => [i.id.split(":")[0], i.linkChip]));
+
+  test("a row of linked table cells, each touching the next, opens from every body and from every chip", () => {
+    for (const order of [[0, 1, 2, 3], [3, 2, 1, 0], [2, 0, 3, 1]]) {
+      for (const scale of [1, 0.5, 1.5]) {
+        const { ed, opened } = setup({ readOnly: true, elements: order.map(i => cell(i)) });
+        ed.view = { x: -90, y: -80, scale };   // all of the row in the pane
+        const at = chips(ed);
+        expect(at.size).toBe(4);
+        for (let i = 0; i < 4; i++) {
+          const want = [{ url: `https://example.com/${i}`, id: `c${i}` }];
+          const body = ed.toScreen({ x: 160 + i * 120, y: 120 });
+          opened.length = 0; click(ed, body);
+          expect({ order, scale, i, at: "body", opened: [...opened] }).toEqual({ order, scale, i, at: "body", opened: want });
+          const c = at.get(`c${i}`), d = c.r * 0.6;
+          for (const [dx, dy] of [[0, 0], [d, -d], [-d, -d], [d, d], [-d, d], [c.r - 0.5, 0], [0, c.r - 0.5]]) {
+            opened.length = 0; click(ed, { x: c.x + dx, y: c.y + dy });
+            expect({ order, scale, i, dx, dy, opened: [...opened] }).toEqual({ order, scale, i, dx, dy, opened: want });
+          }
+          ed.pointerMove({ x: c.x, y: c.y });
+          expect(ed.cursor()).toBe("pointer");
+        }
+      }
+    }
+  });
+
+  test("a shape over the chip takes the chip there and nothing else: the body opens, and so does the chip beside the cover", () => {
+    const cover = makeElement("rectangle", { id: "cover", x: 300, y: 70, width: 40, height: 60, backgroundColor: "#ffffff", strokeColor: "transparent" });
+    for (const backgroundColor of ["#ffec99", "transparent"]) {
+      const { ed, opened, center } = setup({ readOnly: true, elements: [rect({ backgroundColor }), cover] });
+      const c = chipOf(ed).linkChip;
+      click(ed, { x: c.x + 4, y: c.y - 4 });   // on the cover
+      expect(opened).toEqual([]);
+      click(ed, { x: c.x - 4, y: c.y - 4 });   // on the half of the chip that shows, off the shape and off the cover
+      expect(opened.length).toBe(1);
+      click(ed, center);
+      expect(opened.length).toBe(2);
+    }
+    // Something that only touches the disc, or lies under it, covers no part of it.
+    const beside = makeElement("rectangle", { id: "b", x: 307, y: 60, width: 40, height: 40, backgroundColor: "#ffffff" });
+    for (const elements of [[rect(), beside], [beside, rect()]]) {
+      const { ed, opened, center } = setup({ readOnly: true, elements });
+      const c = chipOf(ed).linkChip;
+      click(ed, { x: c.x, y: c.y }); click(ed, { x: c.x - 4, y: c.y - 4 }); click(ed, center);
+      expect(opened.length).toBe(3);
+    }
+  });
+
+  test("a chip that is out of view leaves the body open", () => {
+    const { ed, opened } = setup({ readOnly: true });
+    ed.view = { x: -150, y: -122.5, scale: 8 };   // the middle of the shape fills the pane; its corner is far off it
+    const c = chipOf(ed).linkChip;
+    expect(c.x > 800 && c.y < 0).toBe(true);
+    expect(ed.toWorld({ x: 400, y: 300 })).toEqual({ x: 200, y: 160 });
+    click(ed, { x: 400, y: 300 });
+    expect(opened).toEqual([{ url: URL_, id: "r" }]);
+  });
+
+  test("the element's own label never covers its chip: labelled shapes that fit tightly, at every zoom", () => {
+    const labelled = (i, text) => [
+      cell(i, { width: 60, height: 30, x: 100 + i * 60, boundElements: [{ id: `l${i}`, type: "text" }] }),
+      makeElement("text", { id: `l${i}`, x: 100 + i * 60, y: 100, width: 60, height: 30, text, fontSize: 24, containerId: `c${i}`, textAlign: "center", verticalAlign: "middle" }),
+    ];
+    for (const scale of [0.5, 0.25, 1, 3]) {
+      const { ed, opened } = setup({ readOnly: true, elements: [...labelled(0, "WWWW"), ...labelled(1, "MMMM"), ...labelled(2, "WWWW")] });
+      ed.view = { x: -90, y: -80, scale };   // all of the row in the pane
+      const at = chips(ed);
+      for (let i = 0; i < 3; i++) {
+        const want = [{ url: `https://example.com/${i}`, id: `c${i}` }], c = at.get(`c${i}`), d = c.r * 0.6;
+        for (const [dx, dy] of [[0, 0], [-d, d], [-d, -d], [d, -d], [d, d]]) {
+          opened.length = 0; click(ed, { x: c.x + dx, y: c.y + dy });
+          expect({ scale, i, dx, dy, opened: [...opened] }).toEqual({ scale, i, dx, dy, opened: want });
+        }
+        opened.length = 0; click(ed, ed.toScreen({ x: 130 + i * 60, y: 115 }));
+        expect({ scale, i, opened: [...opened] }).toEqual({ scale, i, opened: want });
+      }
+    }
+  });
+
+  test("the chip fades with its shape in the eraser's preview", () => {
+    const { ed } = setup();
+    const before = ed.displayList(LIGHT).filter(i => i.linkChip);
+    expect(before.length).toBe(3);
+    expect(before.every(i => i.opacity === 1)).toBe(true);
+    ed.setTool("eraser");
+    ed.pointerDown(ed.toScreen({ x: 200, y: 160 }));
+    const items = ed.displayList(LIGHT), shape = items.find(i => i.id === "r");
+    expect(shape.opacity).toBe(0.25);
+    expect(items.filter(i => i.linkChip).map(i => i.opacity)).toEqual([0.25, 0.25, 0.25]);
+    ed.cancel?.();
+  });
+});
+
+describe("a text's visible address and its link", () => {
+  test("a text whose content is an http address keeps its link in step when it is edited", () => {
+    const ed = new Editor({ scene: { elements: [makeElement("text", { id: "t", x: 0, y: 0, text: "http://example.com/old", link: "http://example.com/old" })] } });
+    const edit = v => { ed.beginText(ed.doc.get("t"), { x: 0, y: 0 }); ed.setText(v); ed.commitText(); return ed.doc.get("t").link; };
+    expect(textLinkUrl(ed.doc.get("t"))).toBe("http://example.com/old");
+    expect(edit("http://example.com/new")).toBe("http://example.com/new");
+    expect(textLinkUrl(ed.doc.get("t"))).toBe("http://example.com/new");
+    expect(edit("https://Example.com/secure")).toBe("https://example.com/secure");
+    expect(edit("http://example.com/back")).toBe("http://example.com/back");
+    expect(edit("javascript:alert(1)")).toBeNull();
+    expect(edit("http://example.com/again")).toBeNull();   // no longer its own address: the link does not come back by itself
+  });
+
+  test("a custom label keeps its http link through an edit", () => {
+    const ed = new Editor({ scene: { elements: [makeElement("text", { id: "t", x: 0, y: 0, text: "Docs", link: "http://example.com/docs" })] } });
+    ed.beginText(ed.doc.get("t"), { x: 0, y: 0 }); ed.setText("http://other.example/"); ed.commitText();
+    expect(ed.doc.get("t").link).toBe("http://example.com/docs");
   });
 });

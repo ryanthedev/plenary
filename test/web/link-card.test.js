@@ -820,17 +820,21 @@ test("hovering a linked shape names its destination, lights its chip and shows a
   expect(a.board.style.cursor).not.toBe("pointer");
 });
 
-test("a linked shape whose chip is covered, off the pane or not yet painted does not open", () => {
-  for (const [stream, backgroundColor, opens] of [["board", "#ffffff", 0], ["notes", "#ffffff", 0], ["notes", "transparent", 1]]) {
+test("a linked shape's body opens whatever is over its chip or wherever the chip is; one not yet painted does not open", () => {
+  for (const [stream, backgroundColor] of [["board", "#ffffff"], ["notes", "#ffffff"], ["notes", "transparent"]]) {
     const a = linkedShapeApp();
-    const c = a.app.S.eds.board.toWorld(a.chip());
+    const at = a.chip(), c = a.app.S.eds.board.toWorld(at);
     a.edit(stream, tx => tx.add(makeElement("rectangle", { id: "over", x: c.x - 15, y: c.y - 15, width: 30, height: 30, backgroundColor, strokeColor: "transparent" })));
     a.tap();
-    expect({ stream, backgroundColor, opened: a.opened.length }).toEqual({ stream, backgroundColor, opened: opens });
+    expect({ stream, backgroundColor, opened: a.opened.length }).toEqual({ stream, backgroundColor, opened: 1 });
+    // The chip itself opens only where nothing hides it at the pointer.
+    const onChip = type => a.board.fire(type, { clientX: a.pt.x + (at.x - a.pt.x) + 2, clientY: a.pt.y + (at.y - a.pt.y) - 2, pointerId: 1, pointerType: "mouse" });
+    onChip("pointerdown"); onChip("pointerup");
+    expect({ stream, backgroundColor, opened: a.opened.length }).toEqual({ stream, backgroundColor, opened: backgroundColor === "transparent" ? 2 : 1 });
   }
   const off = linkedShapeApp({ shape: { x: 150, y: -4000, height: 4240 } });   // its top right corner is far above the pane
   off.tap();
-  expect(off.opened).toEqual([]);
+  expect(off.opened.length).toBe(1);
   const stale = linkedShapeApp();
   stale.app.S.eds.board.doc.get("lr").link = "https://changed.example/";   // changed since the last paint
   stale.tap();
@@ -839,6 +843,49 @@ test("a linked shape whose chip is covered, off the pane or not yet painted does
   cleared.resize();
   cleared.tap();
   expect(cleared.opened).toEqual([]);
+});
+
+test("an unfilled, unlabelled linked shape (the default of the tools) opens from its middle, for a viewer, an editor and in Present mode", () => {
+  const open = { backgroundColor: "transparent" };
+  const viewer = linkedShapeApp({ shape: open });
+  viewer.ev("pointermove"); viewer.step();
+  expect(viewer.board.style.cursor).toBe("pointer");
+  expect(viewer.doc.body.all().find(e => e.classList.contains("link-hint")).textContent).toBe("Open github.com/acme/plenary ↗");
+  viewer.tap();
+  expect(viewer.opened.map(o => o.url)).toEqual(["https://github.com/acme/plenary"]);
+  const editor = linkedShapeApp({ token: "t-ada", shape: open });
+  editor.app.S.setTool("select");
+  editor.tap();
+  expect(editor.app.S.eds.board.sel.has("lr")).toBe(true);
+  expect(editor.opened).toEqual([]);
+  editor.step(40);   // a second click at once would be a double click, which edits
+  editor.ev("pointerdown", 0, { metaKey: true }); editor.ev("pointerup", 0, { metaKey: true });
+  expect(editor.opened.map(o => o.url)).toEqual(["https://github.com/acme/plenary"]);
+  const present = linkedShapeApp({ token: "t-ada", shape: open });
+  present.byId.topbar.all().find(n => n.attrs["data-mode"] === "present").click();
+  present.step();
+  present.tap();
+  expect(present.opened.map(o => o.url)).toEqual(["https://github.com/acme/plenary"]);
+  // An unfilled note drawn round it on the layer above (a ring to point it out) does not close it.
+  const ringed = linkedShapeApp({ shape: open });
+  ringed.edit("notes", tx => tx.add(makeElement("ellipse", { id: "ring", x: 100, y: 130, width: 220, height: 160 })));
+  ringed.tap();
+  expect(ringed.opened.length).toBe(1);
+});
+
+test("a row of linked table cells, side by side, opens from every body and from every chip", () => {
+  const a = linkedShapeApp({ link: null, shape: { x: 2000, y: 2000 } });
+  a.edit("board", tx => { for (let i = 0; i < 3; i++) tx.add(makeElement("rectangle", { id: `c${i}`, x: 150 + i * 100, y: 180, width: 100, height: 40, link: `https://example.com/${i}` })); });
+  const ed = a.app.S.eds.board, { left = 0, top = 0 } = a.board.getBoundingClientRect?.() ?? {};
+  const tapAt = p => { for (const type of ["pointerdown", "pointerup"]) a.board.fire(type, { clientX: left + p.x, clientY: top + p.y, pointerId: 1, pointerType: "mouse" }); };
+  const chips = new Map(a.app.S.displayList(THEMES.light).filter(i => i.indicatorKey && i.linkChip).map(i => [i.linkChip.el, i.linkChip]));
+  for (let i = 0; i < 3; i++) {
+    const c = chips.get(`c${i}`);
+    tapAt(ed.toScreen({ x: 200 + i * 100, y: 200 }));
+    tapAt(c);
+    tapAt({ x: c.x + 3, y: c.y + 3 });
+    expect(a.opened.splice(0).map(o => o.url)).toEqual(Array(3).fill(`https://example.com/${i}`));
+  }
 });
 
 test("a press on a linked shape is dropped by a pan, a cancel, Escape or a changed link", () => {

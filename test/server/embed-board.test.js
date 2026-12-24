@@ -1,7 +1,13 @@
 // Issue #23: Embed boards elsewhere — read-only embed tokens, /embed/:board CSP & live WS shell,
 // /oembed 1.0 JSON endpoint, and OpenGraph / Twitter / Slack unfurl meta tags.
 import { describe, test, expect } from "bun:test";
-import { createEmbedTokens, canEmbedTokenPerform, EMBED_SCOPE, EMBED_ROLE } from "../../server/core/auth/embed-token.js";
+import { createEmbedTokens, canEmbedTokenPerform, EMBED_SCOPE, EMBED_ROLE, embedVerifier, resolveEmbedRole, liveEmbedBoard, isEmbedIdentity } from "../../server/core/auth/embed-token.js";
+import { embedView } from "../../server/core/embed-view.js";
+import { authPort } from "../../server/ports/auth.js";
+import { tenancy } from "../../server/core/auth/tenancy.js";
+import { memoryRegistry } from "../../server/adapters/driven/auth/registry.js";
+import { Replica } from "../../packages/protocol/replica.js";
+import { mkBoard } from "../auth/fixtures.js";
 import {
   embedRoutes,
   buildFrameAncestorsDirective,
@@ -266,5 +272,113 @@ describe("Issue #23 — /embed/:board, /oembed, CSP frame-ancestors, and OG unfu
     expect(tags).toContain('<meta property="og:image" content="https://cdn.plenary.app/thumb.png">');
     expect(tags).toContain('<meta name="twitter:card" content="summary_large_image">');
     expect(tags).toContain('<link rel="alternate" type="application/json+oembed" href="https://boards.plenary.app/oembed?url=https%3A%2F%2Fboards.plenary.app%2Fembed%2Froadmap-q4&amp;format=json"');
+  });
+});
+
+describe("Issue #23 — the embed role on the live connection (embedVerifier, resolveEmbedRole, authPort) and the embed view", () => {
+  async function world() {
+    let t = 1_700_000_000_000;
+    const now = () => t;
+    const registry = memoryRegistry({ now });
+    const tenant = await registry.createTenant({ domain: "acme.test" });
+    const board = await mkBoard(registry, { tenant: tenant.id, title: "plan", memberRole: null });
+    const other = await mkBoard(registry, { tenant: tenant.id, title: "other", memberRole: null });
+    const tokens = createEmbedTokens({ key: TEST_KEY, now });
+    const row = await registry.createLink({ board: board.id, role: "viewer", expiresAt: t + 60_000, embed: true, by: "dev:owner" });
+    const { token } = await tokens.mint({ board: board.id, tenant: tenant.id, ttlMs: 60_000, jti: row.id });
+    return { registry, tenant, board, other, tokens, row, token, now, advance: ms => { t += ms; } };
+  }
+
+  test("a verified embed token is an identity with no name, email or domain, its own user id per connection, and `viewer` on its one board until the row ends", async () => {
+    const w = await world(), deps = { registry: w.registry, now: w.now };
+    const v = embedVerifier(w.tokens);
+    const a = await v.verify(w.token), b = await v.verify(w.token);
+    expect(a).toMatchObject({ name: null, email: null, domain: null, embed: { board: w.board.id, tenant: w.tenant.id, link: w.row.id } });
+    expect(a.user.startsWith(`embed:${w.row.id}:`)).toBe(true);
+    expect(a.user).not.toBe(b.user);
+    expect(isEmbedIdentity(a)).toBe(true);
+    expect(isEmbedIdentity({ user: "dev:owner", embed: a.embed })).toBe(false);
+    expect(await v.verify(w.token + "x")).toBe(null);
+    expect(await v.verify("dev-owner")).toBe(null);
+    expect(await resolveEmbedRole(a, w.board.id, deps)).toBe("viewer");
+    expect(await resolveEmbedRole(a, w.other.id, deps)).toBe(null);                              // another board of the same tenant
+    expect(await resolveEmbedRole({ ...a, embed: { ...a.embed, board: w.other.id } }, w.other.id, deps)).toBe(null);   // the row is for another board
+    expect(await resolveEmbedRole({ ...a, embed: { ...a.embed, tenant: "t-else" } }, w.board.id, deps)).toBe(null);
+
+    // A share link's id never works as an embed, and an embed row's role column never raises the role.
+    const share = await w.registry.createLink({ board: w.board.id, role: "editor", by: "dev:owner" });
+    expect(await resolveEmbedRole({ ...a, embed: { ...a.embed, link: share.id } }, w.board.id, deps)).toBe(null);
+    const loud = await w.registry.createLink({ board: w.board.id, role: "editor", expiresAt: w.now() + 60_000, embed: true, by: "dev:owner" });
+    expect(await resolveEmbedRole({ ...a, embed: { ...a.embed, link: loud.id } }, w.board.id, deps)).toBe("viewer");
+
+    // The end date: the row's, read on every check.
+    w.advance(59_999); expect(await resolveEmbedRole(a, w.board.id, deps)).toBe("viewer");
+    w.advance(1); expect(await resolveEmbedRole(a, w.board.id, deps)).toBe(null);
+    expect(await v.verify(w.token)).toBe(null);                                                  // and the token's own
+  });
+
+  test("revoked or in Trash: no role; an embed row gives nobody a role through tenancy and can't be redeemed", async () => {
+    const w = await world(), deps = { registry: w.registry, now: w.now };
+    const id = await embedVerifier(w.tokens).verify(w.token);
+    const t = tenancy({ registry: w.registry, now: w.now });
+    await w.registry.addLinkUse(w.row.id, "dev:stranger");                                       // even with a use forged into the Registry
+    expect(await t.role({ user: "dev:stranger" }, w.board.id)).toBe(null);
+    expect(await t.redeemLink({ user: "dev:stranger" }, w.row.id)).toBe(null);
+    expect(await liveEmbedBoard(id.embed, w.board.id, deps)).toMatchObject({ id: w.board.id });
+    await w.registry.revokeLink(w.row.id);
+    expect(await resolveEmbedRole(id, w.board.id, deps)).toBe(null);
+    expect(await liveEmbedBoard(id.embed, w.board.id, deps)).toBe(null);
+  });
+
+  test("authPort: an embed identity is answered by the embed resolver only (never tenancy), with no share or move, and by nobody when embeds are off", async () => {
+    const asked = [];
+    const tenancyStub = { role: async id => { asked.push(id.user); return "owner"; }, access: async id => { asked.push(id.user); return { role: "owner", share: true, move: true }; }, rolesFor: async (_b, ids) => new Map(ids.map(i => [`${i.user}\n\n`, "owner"])) };
+    const embed = { verify: async t => (t === "E" ? { user: "embed:row1:x", name: null, email: null, domain: null, embed: { board: "b1", tenant: "t1", link: "row1" } } : null), role: async (_id, b) => (b === "b1" ? "viewer" : null) };
+    const auth = authPort({ sessions: { verify: async () => null }, dev: { verify: async t => (t === "D" ? { user: "dev:a" } : null) }, embed, tenancy: tenancyStub });
+    const id = await auth.verify("E");
+    expect(await auth.role(id, "b1")).toBe("viewer");
+    expect(await auth.role(id, "b2")).toBe(null);
+    expect(await auth.access(id, "b1")).toEqual({ role: "viewer", share: false, move: false });
+    const roles = await auth.rolesFor("b1", [id, { user: "dev:a" }, { ...id, user: "embed:row1:y" }]);
+    expect([...roles]).toEqual([["dev:a\n\n", "owner"], ["embed:row1:x\n\n", "viewer"], ["embed:row1:y\n\n", "viewer"]]);
+    expect(asked).toEqual([]);
+    const off = authPort({ sessions: { verify: async () => null }, dev: { verify: async () => null }, tenancy: tenancyStub });
+    expect(await off.role(id, "b1")).toBe(null);
+    expect(await off.access(id, "b1")).toEqual({ role: null, share: false, move: false });
+    expect(asked).toEqual([]);
+  });
+
+  test("embedView: the board stream only, no authors, names, notes, records or muted user ids; seqs stay gapless and a Replica applies them", () => {
+    const el = (id, extra = {}) => ({ id, type: "rectangle", version: 1, versionNonce: 1, x: 0, y: 0, width: 1, height: 1, isDeleted: false, ...extra });
+    const files = new Set();
+    const snap = embedView({ t: "snapshot", seq: 4, streams: { board: { elements: [el("a", { type: "image", fileId: "c".repeat(40) })], appState: { herdr: { moderation: { locked: true, mutedUsers: ["google:123"] } } } }, notes: { elements: [el("n", { text: "private" })] } },
+      appSeq: { board: { herdr: 2 }, notes: { herdr: 3 } }, records: { threads: [{ id: "t", by: "google:123", text: "private" }] }, noteAuthor: [["n", "google:123"]] }, files);
+    const text = JSON.stringify(snap);
+    for (const s of ["private", "google:123", '"n"']) expect([s, text.includes(s)]).toEqual([s, false]);
+    expect(snap.streams.board.elements.map(e => e.id)).toEqual(["a"]);
+    expect(snap.streams.board.appState.herdr.moderation).toEqual({ locked: true, mutedUsers: [] });
+    expect(snap.streams.notes.elements).toEqual([]);
+    expect(snap.appSeq).toEqual({ board: { herdr: 2 } });
+    expect([...files]).toEqual(["c".repeat(40)]);
+
+    const live = embedView({ t: "entries", entries: [
+      { seq: 5, id: "google:123/web:1", by: "google:123", name: "Ada L", at: 9, rv: 1, stream: "board", op: { elements: [el("b")] } },
+      { seq: 6, id: "google:123/web:2", by: "google:123", name: "Ada L", at: 9, rv: 1, stream: "notes", op: { elements: [el("n2", { text: "private" })] } },
+      { seq: 7, id: "google:123/web:3", by: "google:123", name: "Ada L", at: 9, rv: 1, stream: "records", op: { do: "thread", id: "t2", text: "private" } },
+    ] }, files);
+    expect(live.entries).toEqual([
+      { seq: 5, id: "embed:5", by: "", at: 9, rv: 1, stream: "board", op: { elements: [el("b")] } },
+      { seq: 6, id: "embed:6", by: "", at: 9, rv: 1, stream: "board", op: { elements: [] } },
+      { seq: 7, id: "embed:7", by: "", at: 9, rv: 1, stream: "board", op: { elements: [] } },
+    ]);
+    const hb = { t: "hb" };
+    expect(embedView(hb)).toBe(hb);
+
+    const r = new Replica({ client: "embed", now: () => 0, random: () => 0.5 });
+    r.outgoing({ token: "x", board: "b1" });
+    r.receive({ t: "welcome", seq: 7, role: "embed", user: "embed:row:x", horizon: 0, rv: 1, room: { board: "b1", epoch: 1 } });
+    r.receive(snap); r.receive(live);
+    expect(r.applied).toBe(7);
+    expect([...r.streams.board.byId.keys()].sort()).toEqual(["a", "b"]);
   });
 });

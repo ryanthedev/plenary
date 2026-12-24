@@ -121,6 +121,16 @@ Users with share permission can open **Share board** from the top bar, Board men
 
 > **Note:** Share-link passcodes and download restrictions are supported in the server API and Agent CLI, and are not exposed as inputs in the web Share dialog.
 
+### Embedding a Board Elsewhere (iframe, oEmbed, unfurls)
+
+A board can be shown **read-only and live** inside another page: a wiki, a document, a chat unfurl. The web Share dialog has no button for this yet; an embed is made with the server API by anyone who may share the board (the same permission as share links):
+
+- **Create:** `POST /boards/<board>/embeds` (optionally `{ "expiresAt": <ms> }`) answers `{ embed: { id, expiresAt, url, html } }`. Paste `html` (an `<iframe>`) into the other page, or give `url` to a tool that understands **oEmbed** (`GET /oembed?url=<url>`). An embed always ends: after 365 days unless you choose an earlier date.
+- **List / revoke:** `GET /boards/<board>/embeds`, `DELETE /boards/<board>/embeds/<id>`. Revoking closes every open embedded view at once; so does moving the board to Trash.
+- **What an embedded view shows:** the board's drawing, updating live. It never shows notes, comments, reactions, cursors, names or who is on the board, and it cannot draw, comment or upload. People on the board do not see embedded viewers.
+- **Treat the embed URL like a password for viewing that one board:** anyone who has it can watch the board until the embed ends or is revoked.
+- **Where it may be framed** is set by the server operator (`PLENARY_EMBED_FRAME_ANCESTORS`, e.g. `https://wiki.example.com`). By default only Plenary's own pages may frame an embed; no other Plenary page can be framed at all.
+
 ### Access Page, Access Explanation & Access Requests
 
 - **Access page (`Who has access` / `General access…`):**

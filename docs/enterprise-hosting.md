@@ -319,3 +319,4 @@ Every variable read by `server/main.js`:
 | `PLENARY_BLOB_QUOTA_BYTES` | `10737418240` (10 GiB) | No | Per-tenant blob storage quota in bytes. |
 | `PLENARY_BLOB_REAP_MS` | `600000` (10 min) | No | Gateway unreferenced-blob reaper interval in ms (`1000`–`86400000`). |
 | `PLENARY_TRASH_SWEEP_MS` | `600000` (10 min) | No | Expired-Trash board purge interval in ms (`1000`–`86400000`). |
+| `PLENARY_EMBED_FRAME_ANCESTORS` | `'self'` | No | Who may frame the embed page (`GET /embed/:board`, PROTOCOL.md § Embeds): comma list of `https://host`, `https://*.host`, `https:`, `'self'` or `'none'`. A bad entry refuses the start. Every other page stays unframeable. |

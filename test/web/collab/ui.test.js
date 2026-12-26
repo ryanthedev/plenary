@@ -126,6 +126,13 @@ test("comment on an element: compose, send, pending pin, ack, reply and react th
   collab.destroy();
 });
 
+test("a pin's tip is on its spot: ui.js alone lifts the pin, so no stylesheet may shift it again", async () => {
+  for (const css of ["style.css", "adapters/dom/collab/collab.css"]) {
+    const text = await Bun.file(new URL(`../../../web/${css}`, import.meta.url)).text();
+    for (const [rule] of text.matchAll(/^[^{}\n]*\.pin\b[^{}]*\{[^}]*\}/gm)) expect(rule).not.toMatch(/transform|translate|margin/);
+  }
+});
+
 test("viewers read threads but get no reply box, no resolve, no reactions, and can't start one", () => {
   const { port, collab } = setup("viewer");
   port.remote({ do: "thread", id: "t", anchor: { point: { x: 1, y: 1 } }, text: "hello" }, "maya", "Maya");

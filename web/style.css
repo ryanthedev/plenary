@@ -320,7 +320,8 @@ textarea.field { resize: vertical; }
 .chip-r b { font-weight: 600; font-variant-numeric: tabular-nums; }
 
 /* comment pins */
-.pin { position: absolute; width: 30px; height: 30px; border-radius: 15px 15px 15px 4px; display: grid; place-items: center; color: #fff; font-size: 11.5px; font-weight: 700; box-shadow: var(--shadow-md); border: 2px solid var(--surface); transform: translate(0, -100%); }
+/* The pin's tip (its bottom-left corner) marks the spot: ui.js sets `top` 28px above it, the 30px less the bottom border. */
+.pin { position: absolute; width: 30px; height: 30px; border-radius: 15px 15px 15px 4px; display: grid; place-items: center; color: #fff; font-size: 11.5px; font-weight: 700; box-shadow: var(--shadow-md); border: 2px solid var(--surface); }
 .pin.resolved { background: var(--dim) !important; opacity: .75; }
 .pin.active { outline: 3px solid var(--accent-soft-border); outline-offset: 2px; }
 

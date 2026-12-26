@@ -1313,8 +1313,9 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     const v = attrOf(el, "contenteditable");
     return v != null && v.toLowerCase() !== "false";
   };
+  // A colour input takes no typing and keeps the focus after its picker closes, so the board keeps its keys.
   const isEditable = el => matchUp(el, x =>
-    /^(INPUT|TEXTAREA|SELECT)$/.test(tagOf(x)) || x.isContentEditable === true || isContentEditableAttr(x)
+    (/^(INPUT|TEXTAREA|SELECT)$/.test(tagOf(x)) && attrOf(x, "type") !== "color") || x.isContentEditable === true || isContentEditableAttr(x)
   );
   const inDialog = el => matchUp(el, x =>
     hasClass(x, "dialog") || hasClass(x, "dialog-veil") || attrOf(x, "role") === "dialog" || tagOf(x) === "DIALOG"

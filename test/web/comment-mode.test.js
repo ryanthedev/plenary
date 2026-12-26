@@ -349,6 +349,18 @@ test("native Colour controls survive a remote note and apply live and final pick
   }
 });
 
+test("after a pick, a focused Colour control still takes the tool keys and Escape", () => {
+  const x = setup();
+  x.key("x");
+  const colour = x.all(e => e.tagName === "INPUT" && e.getAttribute("aria-label") === "Colour")[0];
+  colour.focus();
+  x.key("t", { target: colour });
+  expect(x.S.tool).toBe("text");
+  colour.focus();
+  x.key("Escape", { target: colour });
+  expect([x.ui.review, x.S.markup]).toEqual([null, false]);
+});
+
 for (const markup of [false, true]) test(`phone Text focuses inside the tap and commits on blur (markup=${markup})`, () => {
   const x = setup({ phone: true }), ink = x.page.byId.ink;
   if (markup) x.key("x");

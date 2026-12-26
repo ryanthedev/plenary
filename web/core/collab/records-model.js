@@ -169,6 +169,9 @@ function clusterInto(inside, cell, cap, keep) {
   return { pins, clusters };
 }
 
+/** How far a pin may move to a free place, in gaps: with a few pins to a square there is one well within this. */
+const MAX_RINGS = 6;
+
 /**
  * Pins that would lie on each other, set apart (below layoutPins' cap): each keeps its spot when nothing is within
  * `gap` screen px of it, else it moves to the nearest free place (`dx`, `dy` in screen px, whole gaps), so every pin has
@@ -197,7 +200,8 @@ export function spreadPins(pins, { scale, gap, most = 4, keep = [] }) {
     if (crowded(t)) continue;
     const x = t.x * scale, y = t.y * scale;
     let dx = 0, dy = 0;
-    for (let ring = 1; !free(x + dx, y + dy); ring++) {
+    // Bounded: a thread's point may be so far out that a gap adds nothing to it, and then no place is ever free.
+    for (let ring = 1; ring <= MAX_RINGS && !free(x + dx, y + dy); ring++) {
       const steps = [];
       for (let i = -ring; i <= ring; i++) for (let j = -ring; j <= ring; j++) if (Math.max(Math.abs(i), Math.abs(j)) === ring) steps.push([i * gap, j * gap]);
       // The nearest first; of two as near, the one to the right, then the one above.

@@ -212,7 +212,7 @@ test("a comment refused by the audience lock or a mute is reported, and the rule
   const say = (id, text) => fi.connection.record({ do: "thread", id, anchor: { point: { x: 1, y: 1 } }, text });
   const moderate = moderation => { ada.act("board", e => e.setAppState({ moderation }), { settings: true }); };
   say("c1", "before"); net.settle();
-  moderate({ locked: true, mutedUsers: [] }); say("c2", "locked out"); net.settle();
+  moderate({ locked: true, mutedUsers: [] }); net.settle(); say("c2", "locked out"); net.settle();
   expect(fi.commentProblem().code).toBe("board-locked");
   expect(ada.commentProblem()).toBe(null);
   moderate({ locked: false, mutedUsers: ["fi"] }); net.settle();

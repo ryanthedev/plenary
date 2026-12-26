@@ -123,6 +123,8 @@ test("spreadPins: a crowd becomes one cluster, never the open pin; far pins are 
   expect(pins.map(p => p.t.id)).toEqual(["s3", "far"]);
   expect(pins.every(p => p.dx === 0 && p.dy === 0)).toBe(true);
   expect(clusters.map(c => [c.n, c.ids.includes("s3")])).toEqual([[8, false]]);
+  // Coordinates so large that a gap adds nothing to them: it still ends.
+  expect(spreadPins([{ id: "a", x: 1e300, y: 1e300 }, { id: "b", x: 1e300, y: 1e300 }], { scale: 8, gap: 44 }).pins.length).toBe(2);
 });
 
 test("commentProblem: every role but the viewer, not under the lock or a mute; owner and editor always", () => {

@@ -160,6 +160,17 @@
 .mp2-sheet[data-sheet-kind="comment-composer"] .mp2-sheet-body:empty + .mp2-sheet-footer .mp2-comment-composer { flex: 1; min-width: 0; min-height: 0; }
 .mp2-sheet[data-sheet-kind="comment-composer"] .mp2-sheet-body:empty + .mp2-sheet-footer textarea { align-self: stretch; height: auto; }
 
+/* The compact sheet (the new comment): only its field and Send, so the board and the spot stay in sight above it. */
+.mp2-sheet.compact { height: auto; transition: none; }
+.mp2-sheet-backdrop.compact { background: transparent; }
+.mp2-sheet.compact .mp2-sheet-grabber { min-height: 16px; padding: 6px 0 0; }
+.mp2-sheet.compact .mp2-sheet-header { min-height: 44px; padding: 0 8px 0 16px; border-bottom: 0; }
+.mp2-sheet.compact .mp2-sheet-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 8px; }
+.mp2-sheet.compact .mp2-sheet-subtitle { margin: 0; }
+.mp2-sheet.compact .mp2-sheet-footer { padding-top: 0; }
+.mp2-sheet.compact .mp2-comment-composer textarea { height: 66px; }
+.mp2-sheet.compact.short .mp2-comment-composer textarea { height: 44px; }
+
 .mp2-comment-composer {
   display: flex;
   align-items: flex-end;

@@ -276,10 +276,12 @@ export function openLink({ transport, fetchSnapshot = null, token: firstToken, b
       b.reject(err);
       pump(); return;
     }
-    // A rule-5 refusal of one of my records ops: look it up before receive() drops it from pending.
-    const was = msg?.t === "error" && msg.id !== undefined ? replica.pending.get(msg.id) : null;
-    const refusedRecord = was?.stream === "records" && !["stale", "unavailable", "auth", "version", "stale-setting"].includes(msg.code)
-      ? { op: clone(was.op), code: msg.code, message: typeof msg.message === "string" ? msg.message : "" } : null;
+    // A rule-5 refusal of one of my records ops (`error`, or `refused` by the audience lock or a mute): look it up
+    // before receive() drops it from pending.
+    const was = (msg?.t === "error" || msg?.t === "refused") && msg.id !== undefined ? replica.pending.get(msg.id) : null;
+    const code = msg?.t === "refused" ? msg.reason ?? "refused" : msg?.code;
+    const refusedRecord = was?.stream === "records" && !["stale", "unavailable", "auth", "version", "stale-setting"].includes(code)
+      ? { op: clone(was.op), code, message: typeof msg.message === "string" ? msg.message : "" } : null;
     const wasWelcomed = replica.welcomed;
     const did = replica.receive(msg);
     if (!wasWelcomed && replica.welcomed) welcomeCount++;

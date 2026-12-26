@@ -28,11 +28,20 @@
 //                  (the page hands its history entry from one to the other)
 //   isTouch        fn(): whether the primary pointer is a finger, read at each key: Return is then a new line in the
 //                  popover too (default: the media query `pointer: coarse`)
+//   whyNotComment  fn(): why this person can't write comments now, "" when they can (the page's one rule, session.js's
+//                  commentProblem; default: the role alone). Send, startComment and the Add comment button ask it
+//   stay           fn(): sending a new comment goes straight back to the board and doesn't open its thread (the page's
+//                  comment mode), read when it is sent
+//   onAdd          optional fn(): the Comments list's Add comment button was pressed. Without it there is no button
+//   onCompose      optional fn(c | null, sheetEl): a new comment is being written at c = { x, y } (world), in that sheet
+//                  (undefined: in the popover), or no longer
+//   onField        optional fn(on): a comment field is in use (a new comment is open, or a reply is being typed), or no longer
 //   collab.parts   { avatars, emotes, emoteButton, drawer }: elements for the top bar, the bottom bar (desktop),
 //                  the bottom-right corner (phones: one 👏 that opens the picker) and the drawer
 //   collab.pointer(world) · collab.selection(stream, ids) · collab.laser(world)   → presence out (paced)
 //   collab.statusRev  bumps on every port status/role change (collabFrame retries a refused selection then)
 //   collab.startComment(world, on?) · collab.openThread(id) · collab.showDrawer("notes" | "comments")
+//   collab.dismiss()     close the new comment (its text is kept) or the open thread; false when neither is open
 //   collab.closeSheet()  Back: close the comment sheet as its backdrop does; false when none is open
 //   collab.layout({ board }?)  the view moved (and, with board: true or no argument, the board changed too): pins
 //                  follow with one transform on their layer while the view stays inside the placed region at the
@@ -44,9 +53,9 @@ import { captureFocus, restoreFocus } from "../focus.js";
 import { h, replace } from "./dom.js";
 import { EMOTES, PRESENCE, canWrite } from "../../../core/collab/limits.js";
 import { FLAGS } from "../../../core/collab/flags.js";
-import { createOutbox, recordProblem, mayPresence } from "../../../core/collab/gate.js";
+import { createOutbox, recordProblem, mayPresence, MODERATION_TEXT } from "../../../core/collab/gate.js";
 import { createPresence, colorOf, initials, FLOAT_MS } from "../../../core/collab/presence-model.js";
-import { recordsView, newRecordId, ago, reanchor, nameIndex, layoutPins, zoomToFit } from "../../../core/collab/records-model.js";
+import { recordsView, newRecordId, ago, reanchor, nameIndex, layoutPins, spreadPins, zoomToFit } from "../../../core/collab/records-model.js";
 import { notesView, notesCount, safeColor } from "../../../core/collab/notes-model.js";
 import { drawPresence, scaleOf } from "./draw.js";
 import { domClock, domFrame } from "./frame.js";
@@ -61,6 +70,10 @@ const fmt = n => (n >= 10_000 ? `${Math.round(n / 1000)}k` : n >= 1000 ? `${(n /
 const watching = n => n.toLocaleString("en-US");
 /** Pins in the DOM at most; the margin (a fraction of the viewport, each side) placed beyond the view; cluster grid. */
 export const PIN_CAP = 300, PIN_MARGIN = 0.5, CLUSTER_PX = 56, MAX_CLUSTERS = 200;
+/** What a pin takes for a finger (collab.css's .pin::after); two pins nearer than this are set apart. */
+export const PIN_HIT_PX = 44;
+/** A reply box that lost focus is still in use this long: iOS blurs it before the tap on Send arrives. */
+const FIELD_REST_MS = 300;
 
 /** The clock port, from a port-shaped clock, the old test shape, or nothing (the browser's, via frame.js). */
 function clockPort(clock) {
@@ -70,7 +83,7 @@ function clockPort(clock) {
   return { now: clock.now, mono: clock.mono ?? clock.now, set: clock.set ?? clock.setTimer, clear: clock.clear ?? clock.clearTimer, random: clock.random ?? dom.random };
 }
 
-export function mountCollab({ root, canvasOverlay = null, port, view, theme = "light", clock = null, frame = null, flags = FLAGS, idGen = null, maxAvatars = 5, pinCap = PIN_CAP, onList = null, isMobile = () => isPhoneViewport(), sheetHost = null, beforeSheet = null, onSheet = null, swapSheets = run => run(), isTouch = () => Boolean(globalThis.matchMedia?.("(pointer: coarse)")?.matches) }) {
+export function mountCollab({ root, canvasOverlay = null, port, view, theme = "light", clock = null, frame = null, flags = FLAGS, idGen = null, maxAvatars = 5, pinCap = PIN_CAP, onList = null, isMobile = () => isPhoneViewport(), sheetHost = null, beforeSheet = null, onSheet = null, swapSheets = run => run(), isTouch = () => Boolean(globalThis.matchMedia?.("(pointer: coarse)")?.matches), whyNotComment = null, stay = () => false, onAdd = null, onCompose = null, onField = null }) {
   const missing = missingFromPort(port);
   if (missing.length) throw new Error(`collab port lacks ${missing.join(", ")}`);
   const C = clockPort(clock);
@@ -79,7 +92,7 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
   // Deadlines and ages run on mono (a wall jump neither expires peers nor keeps them): presence, floats, pacing.
   const presence = createPresence({ now: C.mono, me: port.me, role: port.role, flags });
   const outbox = createOutbox(port, { now: C.mono, setTimer: C.set, clearTimer: C.clear });
-  const S = { drawer: "comments", list: "open", only: null, open: null, compose: null, picker: false, reactFor: null, drafts: new Map(), draft: "", toast: null, toastTimer: null, theme };
+  const S = { drawer: "comments", list: "open", only: null, open: null, compose: null, picker: false, reactFor: null, drafts: new Map(), draft: "", fresh: null, toast: null, toastTimer: null, theme };
   const live = () => port.status === "live";
   // recordsView once per records change (port.records() identity, an onRecords call, role or me), not per frame.
   // A board change only re-resolves element anchors (reanchor). `rvRev` bumps whenever what it shows changed.
@@ -106,6 +119,7 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
   // records entry) would wipe a draft, blur a textarea, swallow a click and reset a list's scroll.
   const parts = { avatars: h("div.avatars.collab-avatars"), emotes: h("div.grp.reactions.collab-emotes"), emoteButton: h("div.grp.phone-only.collab-emotebtn"), drawer: h("div.collab-drawer") };
   const pins = h("div.collab-pins"), floats = h("div.collab-floats"), popHost = h("div.collab-pophost"), pickHost = h("div.collab-pickhost"), toast = h("div.collab-toast", { hidden: true, role: "status" });
+  const draftPin = h("div.pin.draft", { "aria-hidden": "true" }, "+");   // in the page only while a comment is being written
   const layer = h("div.collab-layer", {}, pins, floats, popHost, pickHost, toast);
   root.append(layer);
   const sigs = {};
@@ -203,32 +217,39 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
   function put(rec, key, value, write) { if (rec.at[key] !== value) { rec.at[key] = value; write(value); } }
   function renderPins(rv = records()) {
     const o = screen({ x: 0, y: 0 }), sc = scaleOf(view), vb = viewBox();
-    if (placed && placed.rev === rvRev && placed.scale === sc && placed.open === S.open && placed.cap === pinCap && within(vb, placed.box)) {
+    if (placed && placed.rev === rvRev && placed.scale === sc && placed.open === S.open && placed.fresh === S.fresh && placed.cap === pinCap && within(vb, placed.box)) {
       setShift(o.x === placed.ox && o.y === placed.oy ? "" : `translate(${o.x - placed.ox}px, ${o.y - placed.oy}px)`);
       return;
     }
     const mx = (vb.x1 - vb.x0) * PIN_MARGIN, my = (vb.y1 - vb.y0) * PIN_MARGIN;
     const box = { x0: vb.x0 - mx, y0: vb.y0 - my, x1: vb.x1 + mx, y1: vb.y1 + my };
-    const lay = layoutPins(rv.threads, { box, cap: pinCap, cell: CLUSTER_PX / (sc || 1), keep: S.open, maxClusters: MAX_CLUSTERS });
-    placed = { ox: o.x, oy: o.y, scale: sc, box, rev: rvRev, open: S.open, cap: pinCap };
+    const lay = layoutPins(rv.threads, { box, cap: pinCap, cell: CLUSTER_PX / (sc || 1), keep: S.open ?? S.fresh, maxClusters: MAX_CLUSTERS });
+    const apart = spreadPins(/** @type {any[]} */ (lay.pins), { scale: sc || 1, gap: PIN_HIT_PX, keep: [S.open, S.fresh] });
+    placed = { ox: o.x, oy: o.y, scale: sc, box, rev: rvRev, open: S.open, fresh: S.fresh, cap: pinCap };
     setShift("");
     const keep = new Set();
-    for (const t of /** @type {any[]} */ (lay.pins)) {
+    for (const { t, dx, dy } of apart.pins) {
       keep.add(t.id);
       let rec = pinEls.get(t.id);
-      if (!rec) { rec = { el: h("button.pin", { "data-thread": t.id, onclick: ev => { ev.stopPropagation?.(); openThread(S.open === t.id ? null : t.id); } }), at: {} }; pinEls.set(t.id, rec); pins.append(rec.el); }
+      if (!rec) { rec = { el: h("button.pin", { "data-thread": t.id, onclick: ev => { ev.stopPropagation?.(); openThread(S.open === t.id ? null : t.id); } }), at: { cls: "0000" } }; pinEls.set(t.id, rec); pins.append(rec.el); }
       const el = rec.el, p = screen(t), first = t.comments.find(c => !c.deleted);
       const cls = `${+!!t.resolved}${+(S.open === t.id)}${+t.pending}${+t.detached}`;
       put(rec, "cls", cls, () => { for (const [c, on] of [["resolved", !!t.resolved], ["active", S.open === t.id], ["pending", t.pending], ["detached", t.detached]]) el.classList.toggle(c, on); });
       put(rec, "bg", colorOf(t.by), v => el.style.setProperty("background", v));
-      put(rec, "left", `${p.x}px`, v => el.style.setProperty("left", v));
-      put(rec, "top", `${p.y - 28}px`, v => el.style.setProperty("top", v));
+      put(rec, "left", `${p.x + dx}px`, v => el.style.setProperty("left", v));
+      put(rec, "top", `${p.y + dy - 28}px`, v => el.style.setProperty("top", v));
+      // A pin that made way for another is round, with a line back to its spot.
+      if (dx || dy || rec.at.apart) put(rec, "apart", dx || dy ? `${-dx}px,${-dy}px` : "", v => {
+        el.classList.toggle("apart", v !== "");
+        if (v) { const [x, y] = v.split(","); el.style.setProperty("--spot-x", x); el.style.setProperty("--spot-y", y); }
+      });
       put(rec, "title", `${t.name ?? "Someone"}: ${first?.text ?? ""}`, v => el.setAttribute("title", v));
+      put(rec, "name", `Comment by ${t.name ?? "Someone"}${t.resolved ? ", resolved" : ""}: ${first?.text ?? ""}`, v => el.setAttribute("aria-label", v));
       put(rec, "label", t.resolved ? "✓" : String(t.count), v => replace(el, v));
     }
     for (const [id, rec] of pinEls) if (!keep.has(id)) { rec.el.remove(); pinEls.delete(id); }
     const keepC = new Set();
-    for (const c of lay.clusters) {
+    for (const c of [...lay.clusters, ...apart.clusters.map(c => ({ ...c, key: `near:${c.key}` }))]) {
       keepC.add(c.key);
       let rec = clusterEls.get(c.key);
       if (!rec) {
@@ -247,6 +268,17 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
     }
     for (const [key, rec] of clusterEls) if (!keepC.has(key)) { rec.el.remove(); clusterEls.delete(key); }
   }
+  /** The spot being written about, marked until the comment is sent or cancelled. */
+  function renderDraftPin() {
+    const c = S.compose;
+    if (!c) { if (draftPin.parentNode) draftPin.remove(); return; }
+    if (!draftPin.parentNode) layer.append(draftPin);
+    const p = screen(composeSpot(c));
+    draftPin.style.setProperty("background", colorOf(port.me.user));
+    draftPin.style.setProperty("left", `${p.x}px`); draftPin.style.setProperty("top", `${p.y - 28}px`);
+  }
+  /** Where the new comment's spot is now: it follows its element. */
+  const composeSpot = c => (c.on && port.spotAt(c.on.stream, c.on.element, c.spot)) || c;
   let bottomInset = 0;
   function place(pop, world) {
     const p = screen(world), w = root.clientWidth || 1200, hgt = Math.max(0, (root.clientHeight || 800) - bottomInset);
@@ -305,12 +337,12 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
     },
     openDesktopThread: () => {
       pop.foot = h("div.reply", {}, pop.field, pop.send);
-      pop.el = h("div.pop.collab-pop", { role: "dialog", "aria-label": "Comment thread" }, pop.head, pop.body, pop.foot, pop.readFoot);
+      pop.el = h("div.pop.collab-pop", { role: "dialog", "aria-label": "Comment thread", onkeydown: escapeKey(() => openThread(null)) }, pop.head, pop.body, pop.foot, pop.readFoot);
     },
-    renderComposer: c => ({ title: "New comment", subtitle: c.on ? "On this element" : "On this spot", closeLabel: "Cancel", body: null, footer: [h("div.mp2-comment-composer", {}, c.field, c.send), c.why], initialFocus: c.field }),
+    renderComposer: c => ({ title: "New comment", subtitle: c.on ? "On this element" : "On this spot", closeLabel: "Cancel", compact: true, body: null, footer: [h("div.mp2-comment-composer", {}, c.field, c.send), c.why], initialFocus: c.field }),
     openDesktopComposer: c => {
-      c.el = h("div.pop.collab-pop.compose", { role: "dialog", "aria-label": "New comment" },
-        h("header", {}, h("span.anchor", {}, c.on ? "New comment on this element" : "New comment here"), h("span.spacer"), h("button.tb", { title: "Cancel", onclick: () => closeCompose({ discard: true }) }, "✕")),
+      c.el = h("div.pop.collab-pop.compose", { role: "dialog", "aria-label": "New comment", onkeydown: escapeKey(() => closeCompose()) },
+        h("header", {}, h("span.anchor", {}, c.on ? "New comment on this element" : "New comment here"), h("span.spacer"), h("button.tb", { title: "Cancel", "aria-label": "Cancel", onclick: () => closeCompose({ discard: true }) }, "✕")),
         h("div.reply", {}, c.field, c.send, c.why));
     },
     // Closed by its button, the backdrop, Escape, a drag or Back: the state follows. Only the composer's button is a Cancel.
@@ -359,16 +391,37 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
     if (e.key === "Escape") escape?.();
   };
 
+  /** Escape on a popover's buttons closes it; its field handles its own keys. */
+  const escapeKey = close => e => { if (e.key !== "Escape" || e.defaultPrevented) return; e.preventDefault(); e.stopPropagation?.(); close(); };
+
+  // Is a comment field in use? The page puts its bars away then.
+  let replying = false, restTimer = null, fieldTold = false, composeTold = null;
+  function replyFocus(on) {
+    if (restTimer != null) { C.clear(restTimer); restTimer = null; }
+    if (on) { replying = true; tellPage(); return; }
+    restTimer = C.set(() => {
+      restTimer = null;
+      if (pop?.foot?.contains(globalThis.document.activeElement)) return;
+      replying = false; tellPage();
+    }, FIELD_REST_MS);
+  }
+  /** Tell the page what it lays itself out by, when that changed. */
+  function tellPage() {
+    if (composeTold !== S.compose) { composeTold = S.compose; onCompose?.(S.compose, S.compose ? router.currentSheet()?.el : undefined); }
+    const inUse = Boolean(S.compose || (replying && pop));
+    if (inUse !== fieldTold) { fieldTold = inUse; onField?.(inUse); }
+  }
+
   let pop = null;   // the open thread: { id, at, el, sheet, head, body, foot, readFoot, field, send }, kept while it stays open; `el` is the popover, `sheet` the phone's sheet
-  function renderPopover(rv = records()) { renderComments(rv); placeToast(); }
+  function renderPopover(rv = records()) { renderComments(rv); renderDraftPin(); placeToast(); tellPage(); }
   function renderComments(rv) {
     if (S.compose) return renderCompose();
     const t = S.open && rv.threads.find(x => x.id === S.open);
-    if (!t) { S.open = null; pop = null; dropSheet(); unmount(); return; }
+    if (!t) { S.open = null; pop = null; replying = false; dropSheet(); unmount(); return; }
     let opened = false;
     if (!pop || pop.id !== t.id) {
       const field = h("textarea.field", { rows: 2, placeholder: "Reply…", "aria-label": "Reply",
-        oninput: e => S.drafts.set(t.id, e.currentTarget.value), onkeydown: fieldKeys(() => send()) });
+        oninput: e => S.drafts.set(t.id, e.currentTarget.value), onkeydown: fieldKeys(() => send(), () => openThread(null)), onfocus: () => replyFocus(true), onblur: () => replyFocus(false) });
       field.value = S.drafts.get(t.id) ?? "";
       const send = () => {
         const text = field.value.trim(), id = newId();
@@ -412,7 +465,11 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
     field.value = S.draft;
     const go = () => {
       const id = newId(), anchor = c.on ? { stream: c.on.stream, element: c.on.element, x: c.x, y: c.y, spot: c.spot } : { point: { x: c.x, y: c.y } };
-      if (recordOp("thread", { do: "thread", id, anchor, text: field.value.trim() })) { S.compose = null; S.draft = ""; S.open = id; renderAll(); }
+      if (!recordOp("thread", { do: "thread", id, anchor, text: field.value.trim() })) return;
+      const back = stay();
+      S.compose = null; S.draft = ""; S.fresh = id;
+      if (back) stayed.add(id); else S.open = id;
+      renderAll();
     };
     c.field = field;
     c.send = h("button.btn.primary.mp2-comment-send", { onclick: go }, "Comment");
@@ -420,26 +477,49 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
     S.compose = c; S.open = null; pop = null;
   }
   function closeCompose({ discard = false } = {}) { S.compose = null; if (discard) S.draft = ""; renderAll(); }
-  const mayComment = () => canWrite(port.role, "records");
-  const whyNot = () => (port.role === "viewer" ? "Viewers read comments; they can't write them." : "You can't comment here.");
+  const stayed = new Set();                                // comments sent straight back to the board, until the room answers
+  const whyNot = () => whyNotComment?.() ?? (canWrite(port.role, "records") ? "" : port.role === "viewer" ? "Viewers read comments; they can't write them." : "You can't comment here.");
+  const mayComment = () => whyNot() === "";
+  const withText = (old, text) => (!old?.trim() ? text : old.includes(text) ? old : `${old}\n${text}`);
+  /**
+   * The room refused one of my actions. What was written is never lost: a reply goes back to its thread's box, a new
+   * comment to the composer, which opens again at the same spot when the comment had been sent straight back to the board.
+   */
+  function refused({ op, code, message }) {
+    say(`Not saved: ${message || MODERATION_TEXT[code] || code}`);
+    if (op?.do === "reply") {
+      const text = withText(S.drafts.get(op.thread), op.text);
+      S.drafts.set(op.thread, text);
+      if (pop?.id === op.thread) pop.field.value = text;
+    } else if (op?.do === "thread") {
+      S.draft = withText(S.compose ? S.compose.field.value : S.draft, op.text);
+      if (S.compose) S.compose.field.value = S.draft;
+      else if (stayed.has(op.id) && !S.open) {
+        const { point, stream, element, x, y, spot = null } = op.anchor;
+        openCompose(point ? { ...point, on: null, spot: null } : { x, y, on: { stream, element }, spot });
+        renderAll();
+      }
+      stayed.delete(op.id);
+    }
+  }
   function renderCompose() {
     const c = S.compose;
     if (!c.shown) { c.shown = true; present(router.openComposer, c); }
     // The role may change while it is open: Send says why it can't, and the text stays.
-    const no = mayComment() ? "" : whyNot();
+    const no = whyNot();
     c.send.disabled = no !== "";
     c.send.setAttribute("title", no);
     if (c.why.textContent !== no) replace(c.why, no);
     if (!c.el) return;                                   // in the sheet, which places itself
     const fresh = c.el.parentNode !== popHost;
-    mount(c.el); place(c.el, c);
+    mount(c.el); place(c.el, composeSpot(c));
     if (fresh) c.field.focus?.();
   }
 
   /** Check, then send one records action through the port. False (and a message) when it would be refused. */
   function recordOp(method, op) {
-    const p = recordProblem(port.role, port.me.user, op, port.records().threads);
-    if (p) { say(p.message); return false; }
+    const p = recordProblem(port.role, port.me.user, op, port.records().threads)?.message || whyNot();
+    if (p) { say(p); return false; }
     const { do: _, on: __, ...fields } = op;
     port[method](method === "thread" || method === "reply" ? fields : { id: op.id, ...(op.emoji ? { emoji: op.emoji } : {}) });
     return true;
@@ -453,7 +533,8 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
   // ── drawer: header, tabs and the scroller are kept; only the rows are rebuilt, and only when they changed ──
   const tabNotes = h("button", { onclick: () => showDrawer("notes") }), tabComments = h("button", { onclick: () => showDrawer("comments") });
   const tabOpen = h("button", { onclick: () => { S.list = "open"; S.only = null; renderDrawer(); } }), tabResolved = h("button", { onclick: () => { S.list = "resolved"; S.only = null; renderDrawer(); } });
-  const listTabs = h("div.collab-listtabs", {}, h("span.seg", {}, tabOpen, tabResolved));
+  const addButton = h("button.btn.primary.collab-add", { type: "button", onclick: () => onAdd?.() }, "Add comment");
+  const listTabs = h("div.collab-listtabs", {}, h("span.seg", {}, tabOpen, tabResolved), onAdd ? addButton : null);
   // A cluster's own list (listThreads): only its threads, until "Show all" or a list tab.
   const onlyText = h("span"), onlyBar = h("div.collab-only", { hidden: true }, onlyText, " ", h("button", { onclick: () => { S.only = null; renderDrawer(); } }, "Show all"));
   const scroller = h("div.notes-list");
@@ -471,6 +552,9 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
     label(tabNotes, `Notes ${fmt(notesTotal)}`, S.drawer === "notes"); label(tabComments, `Comments ${fmt(rv.open.length)}`, S.drawer === "comments");
     label(tabOpen, `Open ${rv.open.length}`, S.list === "open"); label(tabResolved, `Resolved ${rv.resolved.length}`, S.list === "resolved");
     listTabs.hidden = S.drawer !== "comments";
+    const no = whyNot();
+    addButton.hidden = !canWrite(port.role, "records"); addButton.disabled = no !== "";
+    if (addButton.getAttribute("title") !== no) addButton.setAttribute("title", no);
     const only = S.drawer === "comments" && S.only ? rv.threads.filter(t => S.only.has(t.id)) : null;
     onlyBar.hidden = !only;
     if (only) { const text = `${only.length} ${only.length === 1 ? "thread" : "threads"} here`; if (onlyText.textContent !== text) replace(onlyText, text); }
@@ -499,7 +583,8 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
       if (!changed("drawer", JSON.stringify(["comments", which, S.open, list.map(t => [t.id, t.name, t.count, t.pending, t.detached, t.point, t.comments.find(c => !c.deleted)?.text])]))) return;
       swapRows(list.length ? list.map(t => {
         const first = t.comments.find(c => !c.deleted);
-        const go = () => { openThread(t.id); port.jumpTo?.({ x: t.x, y: t.y }); };
+        // Where it is now: a thread that only moved doesn't rebuild its row.
+        const go = () => { openThread(t.id); const { x, y } = records().threads.find(n => n.id === t.id) ?? t; port.jumpTo?.({ x, y }); };
         return h(`div.note-row.thread-row${t.resolved ? ".done" : ""}${S.open === t.id ? ".on" : ""}`, { "data-thread": t.id, "data-fk": `thread:${t.id}`, role: "button", tabindex: "0",
           onclick: go, onkeydown: e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } } },
           av(t.by, t.name), h("div.txt", {}, h("div", {}, first?.text ?? ""),
@@ -566,7 +651,7 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
     port.onHere(msg => { presence.here(msg); renderAvatars(); renderDrawer(); paint(); }),
     port.onEmotes(msg => { presence.emotes(msg); renderEmotes(); }),
     port.onRecords(() => { recEvents++; const rv = records(); renderPins(rv); renderPopover(rv); renderDrawer(rv); }),
-    port.onRefused(r => { say(`Not saved: ${r.message || r.code}`); }),
+    port.onRefused(refused),
     port.onStatus((status, role) => {
       statusRev++;
       presence.setRole(role ?? port.role);
@@ -602,6 +687,10 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
       openCompose({ x: at.x, y: at.y, on: spot ? on : null, spot }); renderAll(); return true;
     },
     openThread, showDrawer,
+    dismiss() {
+      if (S.compose) closeCompose(); else if (S.open) openThread(null); else return false;
+      return true;
+    },
     closeSheet() { if (!router.isOpen()) return false; router.currentSheet().close("back"); return true; },
     setBottomInset(value) {
       const inset = Number.isFinite(value) ? Math.max(0, value) : 0;
@@ -617,6 +706,6 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
     get statusRev() { return statusRev; },
     get state() { return { open: S.open, compose: S.compose && { x: S.compose.x, y: S.compose.y, on: S.compose.on }, drawer: S.drawer, list: S.list, picker: S.picker, toast: S.toast }; },
     /** Unmount: unsubscribe, stop timers, remove the layer, and release the port (port.destroy, when it has one). */
-    destroy() { destroyed = true; dropSheet(); sizes?.disconnect?.(); for (const off of offs) off?.(); outbox.close(); if (tickTimer) C.clear(tickTimer); if (S.toastTimer) C.clear(S.toastTimer); if (coolTimer != null) C.clear(coolTimer); layer.remove(); port.destroy?.(); },
+    destroy() { destroyed = true; if (restTimer != null) C.clear(restTimer); dropSheet(); sizes?.disconnect?.(); for (const off of offs) off?.(); outbox.close(); if (tickTimer) C.clear(tickTimer); if (S.toastTimer) C.clear(S.toastTimer); if (coolTimer != null) C.clear(coolTimer); layer.remove(); port.destroy?.(); },
   };
 }

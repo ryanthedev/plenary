@@ -5,6 +5,14 @@
 .collab-pins, .collab-floats, .collab-pophost { position: absolute; inset: 0; }
 
 .pin { border: 2px solid var(--surface); box-shadow: var(--shadow-md); }
+/* A finger's 44 px round the 30 px pin (ui.js PIN_HIT_PX): 9 px past the inside of its border. */
+.pin::after { content: ""; position: absolute; inset: -9px; }
+/* Set apart from a pin on nearly the same spot (records-model.js spreadPins): round, with a line back to its spot. */
+.pin.apart { border-radius: 15px; }
+.pin.apart::before { content: ""; position: absolute; --far: hypot(var(--spot-x), var(--spot-y)); left: calc((var(--spot-x) - var(--far)) / 2 - 2px); bottom: calc(var(--spot-y) / -2 - 2px); width: var(--far); height: 2px; background: var(--fg); opacity: .55; rotate: atan2(var(--spot-y), var(--spot-x)); z-index: -1; pointer-events: none; }
+/* The spot a new comment is being written about. */
+.pin.draft { pointer-events: none; outline: 3px solid var(--accent-soft-border); outline-offset: 2px; font-size: 17px; }
+.collab-layer .pin.draft { pointer-events: none; }
 .pin.pending { opacity: .6; outline: 2px dashed var(--accent); outline-offset: 1px; }
 .pin.detached { box-shadow: 0 0 0 2px var(--surface), 0 0 0 3.5px var(--warn); }
 
@@ -49,7 +57,7 @@
 .collab-drawer .meta { display: flex; gap: 8px; font-size: 11px; color: var(--muted); }
 .collab-drawer .author { font-weight: 600; }
 .collab-drawer .hint { padding: 8px; }
-.collab-listtabs { padding: 6px 8px 8px; }
+.collab-listtabs { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px 8px; }
 .thread-row { cursor: pointer; }
 .thread-row.done { opacity: .6; }
 .thread-row.on { background: var(--accent-soft); }

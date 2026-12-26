@@ -646,9 +646,14 @@ export function drawnPoints(doc, el) {
 const linePoints = (el, doc) => (doc && typeof doc.get === "function" ? drawnPoints(doc, el) : el.points.map(p => [p[0] + el.x, p[1] + el.y]));
 const lineLength = pts => { let n = 0; for (let i = 1; i < pts.length; i++) n += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]); return n; };
 
-// The spot of `el` nearest scene point `p` (a point off the element is clamped onto it).
+// The spot of `el` nearest scene point `p` (a point off the element is clamped onto it: onto its outline, which for an
+// ellipse and a diamond is inside the box).
 export function spotOf(el, p, doc = null) {
   if (!isLinear(el)) {
+    if ((el.type === "ellipse" || el.type === "diamond") && outlineDistance(el, p) > 0) {
+      const [x, y] = closestPerimeterPoint(el, p).at;
+      p = { x, y };
+    }
     const b = bbox(el), q = toLocal(el, p);
     return { x: b.w ? clamp01((q.x - b.x) / b.w) : 0, y: b.h ? clamp01((q.y - b.y) / b.h) : 0 };
   }

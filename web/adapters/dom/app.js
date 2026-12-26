@@ -1779,14 +1779,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     }
   }
 
-  const boardModeration = () => {
-    const raw = S.eds.board.doc.appState?.herdr?.moderation;
-    const locked = raw?.locked === true;
-    const mutedUsers = Array.isArray(raw?.mutedUsers)
-      ? [...new Set(raw.mutedUsers.filter(u => typeof u === "string" && u.length >= 1 && u.length <= 128))].slice(0, 200)
-      : [];
-    return { locked, mutedUsers };
-  };
+  const boardModeration = () => S.moderation();
   const toggleAudienceLock = () => {
     if (S.role !== "presenter" || !S.may()) return;
     const { locked, mutedUsers } = boardModeration();

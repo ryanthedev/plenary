@@ -170,6 +170,49 @@ function clusterInto(inside, cell, cap, keep) {
 }
 
 /**
+ * Pins that would lie on each other, set apart (below layoutPins' cap): each keeps its spot when nothing is within
+ * `gap` screen px of it, else it moves to the nearest free place (`dx`, `dy` in screen px, whole gaps), so every pin has
+ * its own `gap` × `gap` to be pressed on. Earlier threads keep their spots. Where more than `most` of them fall in one
+ * square of 3 × 3 gaps, moving them apart would cover the board: they become a cluster, as past the cap. `keep` (ids)
+ * always stay pins. The squares are fixed to the board, so a pan changes nothing. Pure.
+ * @template {{ id: string, x: number, y: number }} T
+ * @param {T[]} pins
+ * @param {{ scale: number, gap: number, most?: number, keep?: (string | null)[] }} o scale: screen px per world unit
+ * @returns {{ pins: { t: T, dx: number, dy: number }[], clusters: ReturnType<typeof layoutPins>["clusters"] }}
+ */
+export function spreadPins(pins, { scale, gap, most = 4, keep = [] }) {
+  const side = (gap * 3) / scale, squareOf = t => `${Math.floor(t.x / side)},${Math.floor(t.y / side)}`;
+  const count = new Map();
+  for (const t of pins) { const k = squareOf(t); count.set(k, (count.get(k) ?? 0) + 1); }
+  const crowded = t => /** @type {number} */ (count.get(squareOf(t))) > most && !keep.includes(t.id);
+  const { clusters } = clusterInto(pins.filter(crowded), side, 0, null);
+  const taken = new Map(), out = [];                      // `gap`-sized screen cell → the places taken in it
+  const cell = v => Math.floor(v / gap);
+  const free = (x, y) => {
+    for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++)
+      for (const p of taken.get(`${cell(x) + i},${cell(y) + j}`) ?? []) if (Math.abs(p.x - x) < gap && Math.abs(p.y - y) < gap) return false;
+    return true;
+  };
+  for (const t of pins) {
+    if (crowded(t)) continue;
+    const x = t.x * scale, y = t.y * scale;
+    let dx = 0, dy = 0;
+    for (let ring = 1; !free(x + dx, y + dy); ring++) {
+      const steps = [];
+      for (let i = -ring; i <= ring; i++) for (let j = -ring; j <= ring; j++) if (Math.max(Math.abs(i), Math.abs(j)) === ring) steps.push([i * gap, j * gap]);
+      // The nearest first; of two as near, the one to the right, then the one above.
+      steps.sort((a, b) => Math.hypot(...a) - Math.hypot(...b) || b[0] - a[0] || a[1] - b[1]);
+      const at = steps.find(([a, b]) => free(x + a, y + b));
+      if (at) { [dx, dy] = at; break; }
+    }
+    const k = `${cell(x + dx)},${cell(y + dy)}`, list = taken.get(k);
+    if (list) list.push({ x: x + dx, y: y + dy }); else taken.set(k, [{ x: x + dx, y: y + dy }]);
+    out.push({ t, dx, dy });
+  }
+  return { pins: out, clusters };
+}
+
+/**
  * Where a cluster click goes: the centre of its members' bounds, at the scale that fits them in `fit` of the
  * viewport (w × h px), at least `minStep` × the current scale (each click zooms in) and at most `maxScale` (the page
  * passes its own zoom limit: 8 in app.js). `list: true` when zooming can't split the cluster: its members share one

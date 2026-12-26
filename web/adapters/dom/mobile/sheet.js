@@ -79,7 +79,8 @@ export function isPhoneViewport(win = globalThis.window ?? globalThis) {
  *   doc?: Document | null,
  *   win?: any,
  *   id?: string,
- * }} opts
+ *   compact?: boolean,
+ * }} opts `compact`: as tall as its content, at one height (what is behind it stays in sight); dragging down closes it.
  */
 export function createBottomSheet({
   host,
@@ -96,8 +97,9 @@ export function createBottomSheet({
   doc = globalThis.document ?? null,
   win = globalThis.window ?? globalThis,
   id = `mp2-sheet-${++sheetSeq}`,
+  compact = false,
 }) {
-  const allowed = allowDetents.length ? [...new Set(allowDetents)] : /** @type {SheetDetent[]} */ (["half", "full"]);
+  const allowed = compact ? /** @type {SheetDetent[]} */ (["half"]) : allowDetents.length ? [...new Set(allowDetents)] : /** @type {SheetDetent[]} */ (["half", "full"]);
   /** @type {SheetDetent} */
   let detent = allowed.includes(initialDetent) ? initialDetent : allowed[0];
   let opened = false;
@@ -149,6 +151,7 @@ export function createBottomSheet({
     onpointerup: e => finishDrag(e),
     onpointercancel: () => cancelDrag(),
   }, h("span.mp2-sheet-grabber-pill", { "aria-hidden": "true" }));
+  if (compact) { grabber.setAttribute("aria-hidden", "true"); grabber.setAttribute("tabindex", "-1"); }   // only a drag does anything; the close button is beside it
 
   const closeBtn = h("button.mp2-sheet-close", {
     type: "button",
@@ -181,6 +184,7 @@ export function createBottomSheet({
     "data-detent": detent,
     tabindex: "-1",
   }, grabber, headerEl, bodyEl, footerEl);
+  if (compact) { el.classList.add("compact"); backdrop.classList.add("compact"); }
 
   function cancelDrag() {
     if (!drag) return;
@@ -338,8 +342,9 @@ export function createBottomSheet({
 
 /**
  * What a renderer hands the router. `initialFocus`: the control that takes focus when the sheet opens (default: its
- * first one); `closeLabel`: the close button's name when "Close <title>" is not what it does.
- * @typedef {{ title?: string, subtitle?: string | null, body: any, footer?: any, initialFocus?: any, closeLabel?: string }} CommentSheetView
+ * first one); `closeLabel`: the close button's name when "Close <title>" is not what it does; `compact`: a sheet only as
+ * tall as its content.
+ * @typedef {{ title?: string, subtitle?: string | null, body: any, footer?: any, initialFocus?: any, closeLabel?: string, compact?: boolean }} CommentSheetView
  */
 
 /**
@@ -442,6 +447,7 @@ export function createMobileCommentSheetRouter({
       allowDetents: ["half", "full"],
       body: view.body,
       footer: view.footer ?? null,
+      compact: view.compact === true,
       doc,
       win,
       onClose: info => {
@@ -458,7 +464,7 @@ export function createMobileCommentSheetRouter({
     if (view.closeLabel) sheet.closeBtn.setAttribute("aria-label", view.closeLabel);
     activeSheet = sheet;
     activeKind = kind;
-    sheet.open({ detent: "full", returnFocusTo: opts.returnFocusTo, initialFocus: view.initialFocus ?? null });
+    sheet.open({ detent: view.compact ? "half" : "full", returnFocusTo: opts.returnFocusTo, initialFocus: view.initialFocus ?? null });
     return sheet;
   }
 

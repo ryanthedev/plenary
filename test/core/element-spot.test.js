@@ -3,7 +3,7 @@
 import { test, expect } from "bun:test";
 import { makeElement } from "../../packages/core/model.js";
 import { Doc } from "../../packages/core/doc.js";
-import { spotOf, spotAt, rotateAbout, rotate, centerOf, distToSeg, drawnPoints } from "../../packages/core/geometry.js";
+import { spotOf, spotAt, rotateAbout, rotate, centerOf, distToSeg, drawnPoints, outlineDistance } from "../../packages/core/geometry.js";
 
 const near = (p, q) => { expect(p.x).toBeCloseTo(q.x, 6); expect(p.y).toBeCloseTo(q.y, 6); };
 const box = (o = {}) => makeElement("image", { id: "shot", fileId: "a".repeat(40), x: 100, y: 200, width: 400, height: 300, ...o });
@@ -54,4 +54,14 @@ test("a bound arrow's spot is on the arrow as drawn, after its shape moved witho
   const moved = docWith([a, { ...b, y: 600 }, arrow]), p = spotAt(moved.get("r"), s, moved), pts = drawnPoints(moved, moved.get("r"));
   expect(distToSeg(p.x, p.y, ...pts[0], ...pts[1])).toBeLessThan(1e-6);
   expect(p.y).toBeGreaterThan(200);
+});
+
+test("a point just off an ellipse or a diamond is clamped to its outline, not to its box", () => {
+  for (const type of ["ellipse", "diamond"]) for (const angle of [0, 0.6]) {
+    const el = makeElement(type, { x: 100, y: 200, width: 400, height: 300, angle });
+    const corner = rotate({ x: 110, y: 210 }, centerOf(el), angle), on = spotAt(el, spotOf(el, corner));
+    expect(Math.abs(outlineDistance(el, on))).toBeLessThan(0.5);
+    const inside = rotate({ x: 290, y: 300 }, centerOf(el), angle);
+    near(spotAt(el, spotOf(el, inside)), inside);
+  }
 });

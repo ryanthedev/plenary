@@ -12,6 +12,39 @@ import { PRESENCE, EMOTES, MAX_SELECT_IDS, MAX_LASER_POINTS, PRESENCE_REPEAT_MS,
 /** May `role` send presence of `kind` (wire name)? */
 export const mayPresence = (role, kind) => Object.hasOwn(PRESENCE, kind) && PRESENCE[kind].roles.includes(role);
 
+/**
+ * The board's audience moderation (PROTOCOL.md § Audience moderation) from its settings, cleaned: absent or malformed
+ * values are "not locked, no one muted".
+ * @param {any} appState @returns {{ locked: boolean, mutedUsers: string[] }}
+ */
+export function moderationOf(appState) {
+  const raw = appState?.herdr?.moderation;
+  return {
+    locked: raw?.locked === true,
+    mutedUsers: Array.isArray(raw?.mutedUsers) ? [...new Set(raw.mutedUsers.filter(u => typeof u === "string" && u.length >= 1 && u.length <= 128))].slice(0, 200) : [],
+  };
+}
+
+/** Why the room answers a records or notes write with `refused` (its `reason`), in a sentence. */
+export const MODERATION_TEXT = Object.freeze({
+  "board-locked": "the presenter has locked audience edits",
+  "user-muted": "the presenter has muted you on this board",
+});
+
+/**
+ * May this person write comments now? The one rule every way into a comment asks (toolbar, dock, shortcut, menus,
+ * composer). `role` is the room's own (welcome.role), not the chrome's: a commenter's chrome is the viewer's.
+ * @param {{ role: string | null, user: string | null, moderation: { locked: boolean, mutedUsers: string[] } }} o
+ * @returns {null | { code: string, message: string }} null = yes
+ */
+export function commentProblem({ role, user, moderation }) {
+  if (!role) return { code: "connecting", message: "You can comment once the board is connected." };
+  if (!canWrite(role, "records")) return { code: "forbidden", message: role === "viewer" ? "Viewers read comments; they can't write them." : "You can't comment here." };
+  if (canModerate(role)) return null;
+  const code = moderation.locked ? "board-locked" : user != null && moderation.mutedUsers.includes(user) ? "user-muted" : null;
+  return code && { code, message: `You can't comment now: ${MODERATION_TEXT[code]}.` };
+}
+
 const isNum = v => typeof v === "number" && Number.isFinite(v);
 const isId = v => typeof v === "string" && v.length > 0 && v.length <= MAX_ID_CHARS;
 /** Is this an anchor's `spot` the room accepts (§ Records): exactly { x, y }, each from 0 to 1? */
@@ -40,8 +73,8 @@ export function recordProblem(role, me, op, threads = []) {
     case "thread": {
       if (!isId(op.id)) return bad("a record id is 1 to 64 characters");
       if (used(op.id)) return bad("that record id is in use");
-      const a = op.anchor, okPoint = a?.point && isNum(a.point.x) && isNum(a.point.y);
-      const okEl = (a?.stream === "board" || a?.stream === "notes") && isId(a.element) && isNum(a.x) && isNum(a.y) && (a.spot === undefined || isSpot(a.spot));
+      const a = op.anchor, okPoint = a?.point && isNum(a.point.x) && isNum(a.point.y) && Object.keys(a).length === 1;
+      const okEl = a?.point === undefined && (a?.stream === "board" || a?.stream === "notes") && isId(a.element) && isNum(a.x) && isNum(a.y) && (a.spot === undefined || isSpot(a.spot));
       if (!okPoint && !okEl) return bad("a thread needs a point or an element anchor");
       if (threads.length >= RECORDS.threads) return limit(`a board holds at most ${RECORDS.threads.toLocaleString("en-US")} threads`);
       const p = textProblem(op.text); return p && (p.startsWith("a comment") ? limit(p) : bad(p));

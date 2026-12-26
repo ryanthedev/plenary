@@ -202,3 +202,23 @@ test("note lock: the author is checked against welcome.user, not the display ide
   net.settle();
   expect(other.isMine("n1")).toBe(false);             // claiming "cy" for display doesn't make di the author
 });
+
+test("a comment refused by the audience lock or a mute is reported, and the rule for commenting follows the room's role", () => {
+  const net = localRoom({ users: USERS }), ada = person(net, "t-ada"), cy = person(net, "t-cy"), ed = person(net, "t-ed"), fi = person(net, "t-fi");
+  net.settle();
+  expect([ada, cy, ed, fi].map(s => s.commentProblem()?.code ?? null)).toEqual([null, null, "forbidden", null]);
+  const refused = [];
+  fi.onRoom((_, ev) => { if (ev.type === "refused") refused.push([ev.code, ev.op.text]); });
+  const say = (id, text) => fi.connection.record({ do: "thread", id, anchor: { point: { x: 1, y: 1 } }, text });
+  const moderate = moderation => { ada.act("board", e => e.setAppState({ moderation }), { settings: true }); };
+  say("c1", "before"); net.settle();
+  moderate({ locked: true, mutedUsers: [] }); say("c2", "locked out"); net.settle();
+  expect(fi.commentProblem().code).toBe("board-locked");
+  expect(ada.commentProblem()).toBe(null);
+  moderate({ locked: false, mutedUsers: ["fi"] }); net.settle();
+  expect([fi.commentProblem().code, cy.commentProblem()]).toEqual(["user-muted", null]);
+  say("c3", "muted"); net.settle();
+  expect(refused).toEqual([["board-locked", "locked out"], ["user-muted", "muted"]]);
+  expect(ada.connection.recordsState().threads.map(t => t.id)).toEqual(["c1"]);
+  expect(fi.may()).toBe(false);                            // S.may() stays the canvas's rule: a commenter draws nothing
+});

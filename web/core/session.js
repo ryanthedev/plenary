@@ -21,6 +21,7 @@ import { Editor, TOOLS } from "../../packages/core/editor.js";
 import { makeElement, isLabel } from "../../packages/core/model.js";
 import { hitTest, shapeAt } from "../../packages/core/geometry.js";
 import { openLink, BLOB_PENDING_MS } from "./sync.js";
+import { commentProblem, moderationOf } from "./collab/gate.js";
 import { uiRole, mayUseTool, streamFor, canEdit, viewKey, clipboardKey, settingsKey, EXTRAS } from "./roles.js";
 
 export const NOTE = { width: 190, height: 96, fill: "#ffec99" };
@@ -271,6 +272,10 @@ export function createSession({ join, fetchSnapshot = null, uploadBlob = null, f
   const may = () => s.online !== false && roleMay();
   const streamOk = stream => (stream === "notes" ? s.effective !== "viewer" : s.effective === "presenter");
   s.may = may;
+  /** The board's audience lock and mutes. */
+  s.moderation = () => moderationOf(eds.board.doc.appState);
+  /** Why this person can't write comments now (a sentence and a code), or null when they can. From the room's role, not `may`. */
+  s.commentProblem = () => commentProblem({ role: s.roleSeen, user: s.roomUser(), moderation: s.moderation() });
   s.canWriteStream = stream => may() && streamOk(stream);
 
   // Is this note element one the user may change? Presenters moderate every note.
@@ -305,6 +310,11 @@ export function createSession({ join, fetchSnapshot = null, uploadBlob = null, f
   s.syncView = (from = s.active) => {
     const a = eds[from], b = eds[from === "board" ? "notes" : "board"];
     if (b.view.x !== a.view.x || b.view.y !== a.view.y || b.view.scale !== a.view.scale) { b.view = { ...a.view }; b.changed(); }
+  };
+  /** Move the one view both Editors share, without a gesture in either. */
+  s.setView = view => {
+    eds.board.cancelCamera(); eds.notes.cancelCamera();
+    eds.board.view = { ...eds.board.view, ...view }; eds.board.changed(); s.syncView("board");
   };
   s.setSize = (w, h) => { for (const e of Object.values(eds)) { e.setSize(w, h); e.changed(); } };
 

@@ -381,6 +381,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     }
     if (!S.setMarkup(next === "markup")) return false;
     if (next === "markup") collab?.dismiss();
+    collab?.setPinsInert(next === "markup");
     tapPan.reset();
     ui.review = next;
     if (next) document.body.setAttribute("data-review", next); else document.body.removeAttribute("data-review");
@@ -1023,20 +1024,36 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
 
   function syncText() {
     const ed = S.textEditor(), box = ed?.textBox();
-    if (!box) { if (ink.style.display !== "none") { ink.style.display = "none"; ink.value = ""; } return; }
+    if (!box) {
+      if (ink.style.display !== "none") {
+        document.body.classList.remove("ink-field");
+        ink.style.display = "none"; ink.value = "";
+      }
+      return;
+    }
+    // Safari needs the first focus in the finger's release event, not an intervening frame.
+    if (lastPointerTouch && ed.pointers.size) return;
+    const oldHeight = ink.style.height;
     const wasHidden = ink.style.display === "none" || !ink.style.display;
     const fontSize = isCoarse() ? Math.max(16, box.size) : box.size;
     Object.assign(ink.style, { display: "block", left: `${box.x}px`, top: `${box.y}px`, width: `${box.w}px`, height: `${box.h}px`, fontSize: `${fontSize}px`, textAlign: box.align });
     if (ink.value !== ed.text.value) ink.value = ed.text.value;
+    // Soft wrapping can add lines beyond the explicit newlines in textBox().
+    if ((isCoarse() || lastPointerTouch) && ink.scrollHeight > box.h) ink.style.height = `${ink.scrollHeight + 4}px`;
     if (document.activeElement !== ink) { ink.focus(); ink.setSelectionRange(ink.value.length, ink.value.length); }
-    if (wasHidden) ensureInkVisible({ forceFocused: true });
+    document.body.classList.toggle("ink-field", document.activeElement === ink);
+    if (wasHidden || oldHeight !== ink.style.height) ensureInkVisible({ forceFocused: true });
   }
-  ink.addEventListener("input", () => { S.textEditor()?.setText(ink.value); ensureInkVisible(); });
+  ink.addEventListener("input", () => { S.textEditor()?.setText(ink.value); syncText(); });
   ink.addEventListener("keydown", e => {
     e.stopPropagation();
     if (e.key === "Escape" || (e.key === "Enter" && (e.metaKey || e.ctrlKey))) { e.preventDefault(); S.textEditor()?.commitText(); canvas.focus(); }
   });
-  ink.addEventListener("blur", () => { const ed = S.textEditor(); if (ed?.text) ed.commitText(); });
+  ink.addEventListener("blur", () => {
+    document.body.classList.remove("ink-field");
+    const ed = S.textEditor();
+    if (ed?.text) ed.commitText();
+  });
 
   new ResizeObserver(() => {
     const r = $("#canvas").getBoundingClientRect(), dpr = cappedDpr(r.width, r.height, devicePixelRatio || 1);
@@ -1247,6 +1264,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     linkPress = null;
     pointLinkHint(e.pointerType === "touch" ? null : e);   // a lifted finger points at nothing
     S.pointerUp(p, pmods(e)); chromeDirty = true;
+    if (e.pointerType === "touch" && S.textEditor()) syncText();
     const link = tapped && canOpenLinks() && visibleLink(p);   // the board may have changed under the press: open only what is still there
     if (link && link.el.id === tapped.id && link.url === tapped.url && !!link.card === tapped.card) {
       if (tapped.card) openSafeLink(link.url);
@@ -1256,7 +1274,11 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   });
   // A finger's tap is followed by a click at the same place, which would land on the sheet the tap has just opened there
   // (its backdrop: the composer would close again). Preventing touchend stops that click.
-  canvas.addEventListener("touchend", e => { if (ui.review && e.cancelable !== false) e.preventDefault(); }, { passive: false });
+  canvas.addEventListener("touchend", e => {
+    const editing = S.textEditor();
+    if (editing) syncText();
+    if ((ui.review || editing) && e.cancelable !== false) e.preventDefault();
+  }, { passive: false });
   canvas.addEventListener("pointercancel", e => {
     tapPan.cancel(e.pointerId ?? 0);
     longPress.onPointerCancel(e);
@@ -1348,9 +1370,12 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
       setWorkspaceMode("draw");
       return;
     }
-    if (e.key === "Escape" && ui.review && !ui.sheet && !ui.moreOpen && !ui.statusOpen) {
+    if (e.key === "Escape" && ui.review && !ui.sheet) {
       e.preventDefault(); e.stopPropagation?.();
-      if (!collab?.dismiss()) setReview(null);
+      if (ui.moreOpen) closeMoreMenuNow();
+      else if (ui.statusOpen) closeStatusPanelNow(true);
+      else if (S.textEditor()) S.textEditor().commitText();
+      else if (!collab?.dismiss()) setReview(null);
       return;
     }
     if (isInteractive(t) && (e.key === "Enter" || e.key === " " || e.code === "Space")) return;   // let focused buttons/links activate
@@ -1797,21 +1822,40 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     const button = (name, glyph, onclick, active = null) => h("button.tb" + (active ? ".on" : ""),
       { "aria-label": name, "aria-pressed": active == null ? null : String(active), onclick },
       h("span.ic", {}, icon(glyph, { size: 20 })), name);
-    const colour = h("input", { type: "color", value: S.eds.notes.style.strokeColor, hidden: true,
-      onchange: e => S.markupColour(e.target.value) });
+    const pick = e => S.markupColour(e.target.value);
+    const colour = h("input", { type: "color", value: S.eds.notes.style.strokeColor, "aria-label": "Colour",
+      onclick: () => S.setMarkupVisible(true), oninput: pick, onchange: pick });
     return [
       ...[["freedraw", "Pen"], ["highlighter", "Highlighter"], ["arrow", "Arrow"], ["text", "Text"], ["eraser", "Eraser"]]
         .map(([id, name]) => button(name, id, () => S.setTool(id), S.tool === id)),
-      colour, h("button.tb", { "aria-label": "Colour", onclick: () => colour.click() },
-        h("span.ic.markup-swatch", { style: { backgroundColor: colour.value } }), "Colour"),
+      h("label.tb.markup-colour", {}, h("span.ic.markup-swatch", { style: { backgroundColor: colour.value } }), "Colour", colour),
       button("Done", "check", toggleMarkup),
     ];
+  }
+  // Never detach the native colour input (or its rail) during a chrome refresh.
+  // Safari would close the picker before it delivers the selected colour.
+  function refreshAround(parent, nodes, className, update) {
+    const keep = [...parent.children].find(el => el.classList.contains(className));
+    if (!keep) return replace(parent, nodes);
+    const index = nodes.findIndex(el => el.classList.contains(className));
+    update(keep, nodes[index]);
+    for (const el of [...parent.children]) if (el !== keep) el.remove();
+    parent.prepend(...nodes.slice(0, index));
+    parent.append(...nodes.slice(index + 1));
+  }
+  function refreshMarkupBar(bar, controls) {
+    refreshAround(bar, controls, "markup-colour", label => {
+      const [swatch, input] = label.children;
+      const colour = S.eds.notes.style.strokeColor;
+      swatch.style.backgroundColor = colour;
+      if (input.value !== colour) input.value = colour;
+    });
   }
   function markupVisibility() {
     const show = !S.markupVisible;
     return h("button.tb.markup-visibility", { "aria-label": show ? "Markup hidden, Show" : "Hide markup",
       onclick: () => S.setMarkupVisible(show) },
-      icon(show ? "eyeOff" : "eye", { size: 18 }), show ? "Markup hidden, Show" : null);
+      icon(show ? "eyeOff" : "eye", { size: 18 }), show ? h("span", {}, isPhone() ? "Show" : "Markup hidden, Show") : null);
   }
 
   /** Comment mode's button, in the toolbar and the dock. While a lock or a mute turns it off, a press says why. */
@@ -2701,7 +2745,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     const may = S.may(), role = S.role;
     dockEl.hidden = role === "presenter" && ui.workspaceMode !== "draw";
     if (dockEl.hidden) { replace(dockEl, []); return; }
-    if (S.markup) { replace(dockEl, markupBar()); return; }
+    if (S.markup) { refreshMarkupBar(dockEl, markupBar()); return; }
     const btn = (icName, label, on, onclick, disabled = false, ariaLabel = label, extra = {}) => h("button.tb" + (on ? ".on" : ""), { onclick, disabled, "aria-label": ariaLabel, title: ariaLabel, ...(label === "More" ? { "data-dock-more": "1" } : {}), ...extra }, h("span.ic", {}, icon(icName, { size: 20 })), label);
     const sheetBtn = (icName, label, id) => btn(icName, label, ui.sheet === id, e => setSheet(ui.sheet === id ? null : id, { opener: e?.currentTarget }), false, label, { "aria-haspopup": "dialog", "aria-expanded": String(ui.sheet === id) });
     const tool = id => btn(id, T(id).name, toolOn(id), () => { pickTool(id); if (id === "image") openPicker(); }, id !== "hand" && !may, phoneToolName(T(id)), { "aria-pressed": String(toolOn(id)) });
@@ -3066,7 +3110,10 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
       title: active.getAttribute?.("title"),
       role: active.getAttribute?.("role"),
     };
-    replace(root, topbar());
+    if (S.markup) {
+      refreshAround(root, topbar().flat(Infinity).filter(Boolean), "markup-bar",
+        (rail, fresh) => refreshMarkupBar(rail, [...fresh.children]));
+    } else replace(root, topbar());
     if (ui.renamingBoard) {
       const inp = /** @type {HTMLInputElement | null} */ (root.querySelector?.("input.board-name-input") ?? root.all?.().find(e => e.tagName === "INPUT" && e.classList?.contains("board-name-input")));
       if (inp) { inp.focus?.(); inp.select?.(); }

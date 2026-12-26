@@ -697,6 +697,7 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
 
   return {
     parts, layer, presence, outbox,
+    setPinsInert(value) { pins.inert = value; },
     records,
     pointer: w => outbox.cursor(w.x, w.y),
     selection: (stream, ids) => outbox.select(stream, ids),

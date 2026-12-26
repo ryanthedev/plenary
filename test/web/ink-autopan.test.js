@@ -241,3 +241,23 @@ describe("Mobile #ink keyboard auto-pan", () => {
     expect(ink.getBoundingClientRect().bottom).toBeLessThanOrEqual(50 + 380 - 24 + 1);
   });
 });
+
+test("growing text keeps its last line above the keyboard after layout", () => {
+  const { S, ink, step } = setupRig({ coarse: true, vvHeight: 420 });
+  S.act("board", e => e.beginText(null, { x: 50, y: 340 }));
+  step(2);
+  ink.value = "first\nsecond\nthird\nfourth";
+  ink.fire("input"); step(20);
+  expect(ink.getBoundingClientRect().bottom).toBeLessThanOrEqual(420 - 24 + 1);
+});
+
+test("soft-wrapped phone text fits inside the focused box above the keyboard", () => {
+  const { S, ink, step } = setupRig({ coarse: true, vvHeight: 420 });
+  S.act("board", e => e.beginText(null, { x: 50, y: 310 }));
+  step(2);
+  ink.value = "long enough to wrap onto several lines";
+  ink.scrollHeight = 125;
+  ink.fire("input"); step(20);
+  expect(ink.getBoundingClientRect().height).toBeGreaterThanOrEqual(125);
+  expect(ink.getBoundingClientRect().bottom).toBeLessThanOrEqual(397);
+});

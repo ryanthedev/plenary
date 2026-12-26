@@ -351,3 +351,37 @@ test("the session cancels markup when audience editing is locked, even during a 
   ann.pointerUp({ x: 14, y: 25 });
   expect(ann.sent_.notes).toBe(0);
 });
+
+test("leaving Markup restores the undo stream even when Select normally targets the board", () => {
+  const net = localRoom({ users: USERS }), s = person(net, "t-ada");
+  net.settle();
+  const a = { x: 20, y: 20 }, b = { x: 180, y: 180 };
+  s.setTool("rectangle"); drag(s, a, b);
+  s.placeNote(b, "sticky"); net.settle();
+  const before = s.eds.notes.doc.live().length;
+  s.setMarkup(true); drag(s, a, b); s.setMarkup(false);
+  s.key("z", { ctrl: true }); net.settle();
+  expect(s.eds.board.doc.live()).toHaveLength(1);
+  expect(s.eds.notes.doc.live().length).toBeLessThan(before + 1);
+});
+
+test("hidden markup stays hidden for pinch but returns for drawing, tools, colour and erasing", () => {
+  const net = localRoom({ users: USERS }), s = person(net, "t-ada");
+  net.settle(); s.setMarkup(true);
+  const a = { x: 20, y: 20 }, b = { x: 120, y: 20 };
+  const one = { pointerId: 1, pointerType: "touch", isPrimary: true }, two = { ...one, pointerId: 2, isPrimary: false };
+  s.setMarkupVisible(false);
+  s.pointerDown(a, one); s.pointerDown(b, two); s.pointerMove({ x: 220, y: 20 }, two);
+  s.pointerUp(b, two); s.pointerUp(a, one);
+  expect(s.markupVisible).toBe(false);
+  s.pointerDown(a, one); s.pointerMove(b, one);
+  expect(s.markupVisible).toBe(true);
+  s.pointerUp(b, one);
+  s.setMarkupVisible(false); s.markupColour("#123456");
+  expect(s.markupVisible).toBe(true);
+  s.setMarkupVisible(false); s.key("e");
+  expect(s.markupVisible).toBe(true);
+  s.setMarkupVisible(false); s.pointerDown(a, one); s.pointerUp(a, one);
+  expect(s.markupVisible).toBe(true);
+  expect(s.ed.doc.live()).toHaveLength(0);
+});

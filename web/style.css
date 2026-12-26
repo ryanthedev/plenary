@@ -821,10 +821,11 @@ body .phone-only { display: none !important; }
   .banner { top: 8px; font-size: 11.5px; white-space: normal; width: calc(100% - 16px); }
 }
 
-/* While a comment is written the field has the page: no dock, no floating controls (app.js, onField). */
+/* While editing text or a comment the field has the page: no dock, no floating controls (app.js, onField). */
 @media (max-width: 1023px) {
-  body.comment-field { --dock-h: 0px; }
-  body.comment-field .dock, body.comment-field .hud-rail { display: none; }
+  body.comment-field, body.ink-field { --dock-h: 0px; }
+  body.comment-field .dock, body.comment-field .hud-rail,
+  body.ink-field .dock, body.ink-field .hud-rail { display: none; }
 }
 .tb[aria-disabled="true"] { opacity: .45; }
 
@@ -2079,4 +2080,33 @@ body[data-workspace-mode="present"] .hud-bc { display: flex !important; }
   padding: 0 8px;
   font-size: 12px;
   white-space: nowrap;
+}
+.markup-colour input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.markup-colour:focus-within { outline: 2px solid var(--accent); outline-offset: -2px; }
+@media (max-width: 640px) {
+  body[data-workspace-mode="present"] .hud-bl { flex: none; }
+  body[data-workspace-mode="present"] .markup-visibility {
+    width: 44px;
+    flex-direction: column;
+    gap: 2px;
+    font-size: 10px;
+    padding: 0;
+  }
+  .presenter-bar { gap: 0; padding: 4px; }
+  .presenter-bar .btn.primary { padding: 0; }
+  .presenter-bar .present-lab-short { display: none; }
+}
+@media (min-width: 641px) and (max-width: 767px) {
+  .presenter-bar .btn { min-height: 44px; padding: 0 5px; }
+  .presenter-bar .sep { display: none; }
+  .presenter-bar .present-lab-long { display: none; }
+  .presenter-bar .present-lab-short { display: inline; }
 }

@@ -329,3 +329,72 @@ test("hiding markup hides only its pins and removes it from selection and pickin
   expect(x.cls("pin")).toHaveLength(2);
   expect(x.sent).not.toContain("board");
 });
+
+test("native Colour controls survive a remote note and apply live and final picks", () => {
+  const x = setup({ phone: true });
+  x.key("x");
+  const inputs = () => x.all(e => e.tagName === "INPUT" && e.getAttribute("aria-label") === "Colour");
+  const controls = inputs();
+  expect(controls).toHaveLength(2);
+  for (const input of controls) {
+    expect(input.getAttribute("type")).toBe("color");
+    expect(input.hidden).toBe(false);
+    input.focus();
+    input.value = "#123456"; input.fire("input");
+    expect(x.S.ed.style.strokeColor).toBe("#123456");
+    x.bo.placeNote({ x: 50, y: 60 }, "review"); x.step(22);
+    expect(inputs().includes(input)).toBe(true);
+    input.value = "#abcdef"; input.fire("change");
+    expect(x.S.ed.style.strokeColor).toBe("#abcdef");
+  }
+});
+
+for (const markup of [false, true]) test(`phone Text focuses inside the tap and commits on blur (markup=${markup})`, () => {
+  const x = setup({ phone: true }), ink = x.page.byId.ink;
+  if (markup) x.key("x");
+  x.S.setTool("text");
+  x.fire("pointerdown", 500, 120); x.fire("pointerup", 500, 120);
+  x.page.board.fire("touchend");
+  expect(x.page.doc.activeElement === ink).toBe(true);
+  expect(x.page.doc.body.classList.contains("ink-field")).toBe(true);
+  ink.value = "keep"; ink.fire("input"); ink.fire("blur"); x.step();
+  expect(x.page.doc.body.classList.contains("ink-field")).toBe(false);
+  expect(x.S.eds[markup ? "notes" : "board"].doc.live().some(e => e.text === "keep")).toBe(true);
+});
+
+for (const menu of ["moreOpen", "statusOpen"]) test(`Escape closes ${menu}, then unfocused Text, then Markup`, () => {
+  const x = setup();
+  x.key("x");
+  x.ui[menu] = true;
+  x.key("Escape");
+  const state = () => [x.ui.review, x.page.doc.body.getAttribute("data-review"), x.S.markup];
+  expect(state()).toEqual(["markup", "markup", true]);
+  expect(x.ui[menu]).toBe(false);
+  x.key("t"); x.fire("pointerdown", 450, 100); x.fire("pointerup", 450, 100);
+  x.S.ed.setText("keep"); x.page.board.focus(); x.key("Escape");
+  expect(x.S.textEditor()).toBeFalsy();
+  expect(x.S.eds.notes.doc.live().some(e => e.text === "keep")).toBe(true);
+  expect(state()).toEqual(["markup", "markup", true]);
+  x.key("Escape");
+  expect(state()).toEqual([null, null, false]);
+});
+
+for (const tool of ["eraser", "freedraw"]) test(`pin hit areas are inert during a two-finger ${tool} gesture`, () => {
+  const x = setup({ phone: true });
+  x.key("j"); x.tap(240, 100); x.send("pin");
+  x.bo.setMarkup(true);
+  x.bo.pointerDown({ x: 30, y: 90 }); x.bo.pointerMove({ x: 100, y: 90 }); x.bo.pointerUp({ x: 100, y: 90 });
+  x.step(20);
+  x.key("x"); x.S.setTool(tool);
+  const pins = x.cls("collab-pins")[0], second = { pointerId: 2, isPrimary: false };
+  expect(x.cls("pin")).toHaveLength(1);
+  expect(pins.inert).toBe(true);
+  x.fire("pointerdown", 50, 90); x.fire("pointermove", 80, 90);
+  x.fire("pointerdown", 250, 90, second); x.fire("pointermove", 350, 90, second);
+  x.fire("pointerup", 350, 90, second); x.fire("pointerup", 80, 90); x.step(20);
+  expect(x.view().scale).toBeGreaterThan(1);
+  expect(x.bo.ed.doc.live()).toHaveLength(1);
+  expect(x.sent).not.toContain("notes");
+  x.key("j");
+  expect(pins.inert).toBe(false);
+});

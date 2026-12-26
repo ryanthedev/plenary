@@ -4,6 +4,7 @@
 export class N {
   constructor(type) { this.nodeType = type; this.parentNode = null; this.childNodes = []; }
   append(...ns) { for (const n of ns) { const x = n instanceof N ? n : new T(String(n)); x.parentNode?.removeChild(x); x.parentNode = this; this.childNodes.push(x); } }
+  prepend(...ns) { for (const n of ns.reverse()) { n.remove(); n.parentNode = this; this.childNodes.unshift(n); } }
   removeChild(n) { const i = this.childNodes.indexOf(n); if (i >= 0) this.childNodes.splice(i, 1); n.parentNode = null; }
   replaceChildren(...ns) { this.replaced = (this.replaced ?? 0) + 1; for (const c of [...this.childNodes]) this.removeChild(c); this.append(...ns); }
   remove() { this.parentNode?.removeChild(this); }

@@ -326,7 +326,7 @@ export function createSession({ join, fetchSnapshot = null, uploadBlob = null, f
   const n = eds.notes;
   // Core's two- and three-finger taps use these stacks directly. Give the review its own
   // pair so a tap, a key and a toolbar press all stop at the same boundary.
-  const saveTools = tool => ({ tool, colour: null, style: { ...n.style }, undo: n.undoStack, redo: n.redoStack });
+  const saveTools = tool => ({ tool, active: s.active, colour: null, style: { ...n.style }, undo: n.undoStack, redo: n.redoStack });
   /** @type {ReturnType<typeof saveTools> | null} */
   let previous = null;
   s.markupProblem = () => {
@@ -356,6 +356,7 @@ export function createSession({ join, fetchSnapshot = null, uploadBlob = null, f
   s.setMarkup = on => {
     if (on === s.markup) return true;
     if (on && (!may() || s.markupProblem())) return false;
+    const restoreStream = previous?.active;
     if (on) eds.board.stopPlay();
     for (const ed of Object.values(eds)) {
       ed.cancelGesture();
@@ -381,11 +382,14 @@ export function createSession({ join, fetchSnapshot = null, uploadBlob = null, f
       previous = null;
     }
     s.markup = n.markup = on;
-    applyTool(); onChange();
+    applyTool();
+    if (!on && restoreStream) s.active = restoreStream;
+    onChange();
     return true;
   };
   s.markupColour = colour => {
     if (!previous) return;
+    s.setMarkupVisible(true);
     previous.colour = colour;
     if (s.penStyle) s.penStyle.style.strokeColor = colour;
     n.setStyle({ strokeColor: colour }); onChange();
@@ -435,6 +439,7 @@ export function createSession({ join, fetchSnapshot = null, uploadBlob = null, f
     if (s.markup && n.text) n.commitText();
     if (!mayUseTool(s.role, id)) return false;
     if (id !== "hand" && !may()) return false;
+    if (s.markup) s.setMarkupVisible(true);
     s.tool = id; applyTool(); onChange(); return true;
   };
   s.toolLock = () => eds.board.toolLock;
@@ -518,6 +523,7 @@ export function createSession({ join, fetchSnapshot = null, uploadBlob = null, f
     if (pan) { s.gesture = s.active; const ed = eds[s.active]; const t = ed.tool; ed.tool = "hand"; ed.pointerDown(p, m); ed.tool = t; return; }
     // A drawing tool has one stream; a menu or a note placed with the tool locked may have left the other one in use.
     if (s.tool !== "select" && s.active !== toolStream()) applyTool();
+    if (s.markup && m.pointerType !== "touch") s.setMarkupVisible(true);
     if (s.tool === "note") { s.gesture = null; s.placeNote(world(p)); return; }
     if (s.tool === "image") { s.gesture = null; return; }
     // Presenters' Select reaches notes too (notes paint on top, so they win the hit).
@@ -541,12 +547,26 @@ export function createSession({ join, fetchSnapshot = null, uploadBlob = null, f
     ed.pointerDown(p, m);
     prune(); s.syncView();
   };
+  // The first contact might still be a pinch. Reveal on a single finger's drag
+  // or tap, including the eraser hit that was hidden at pointerdown.
+  function revealMark(p, m, released) {
+    if (!s.markup || s.markupVisible || s.gesture !== "notes" || n.mt || n.g?.kind === "pan") return;
+    const pt = n.pointers.get(m.pointerId ?? 0);
+    if (!pt || pt.type !== "touch" || (!released && Math.hypot(p.x - pt.x0, p.y - pt.y0) < n.dragSlop("touch"))) return;
+    s.setMarkupVisible(true);
+    if (n.g?.kind === "erase") {
+      const start = n.toWorld({ x: pt.x0, y: pt.y0 });
+      n.eraseAt(start, n.toWorld(p));
+    }
+  }
   s.pointerMove = (p, m = {}) => {
+    revealMark(p, m, false);
     const ed = eds[s.gesture ?? s.active];
     if (s.gesture === "notes" && s.tool === "arrow" && s.effective !== "presenter") m = { ...m, cmd: true };
     ed.pointerMove(p, m); selectNotes(); prune(); s.syncView(s.gesture ?? s.active);
   };
   s.pointerUp = (p, m = {}) => {
+    revealMark(p, m, true);
     const ed = eds[s.gesture ?? s.active];
     if (s.gesture === "notes" && s.tool === "arrow" && s.effective !== "presenter") m = { ...m, cmd: true };
     const tap = !!press && !!s.gesture && ed.pointers.has(m.pointerId ?? 0) && ed.isTap(p), fromBoard = s.gesture === "board" && selecting();
@@ -690,7 +710,6 @@ export function createSession({ join, fetchSnapshot = null, uploadBlob = null, f
     if (ed.text) return ed.key(key, m);
     if (s.markup) {
       const k = String(key).toLowerCase();
-      if (k === "escape") return s.setMarkup(false);
       if (m.ctrl || m.cmd) {
         if (k !== "z" && k !== "y") return false;
         s.markupHistory(k === "y" || m.shift);

@@ -168,11 +168,11 @@ describe("help icon & help-dialog unit behavior", () => {
         expect(txt).toContain(word);
       }
       // 2. Keyboard shortcuts
-      for (const word of ["Keyboard shortcuts", "Home search (Home page)", "Jump to frame / view", "Undo", "Redo", "⌘C", "⌘X", "⌘V", "⌘D", "Space", "⇧Space"]) {
+      for (const word of ["Keyboard shortcuts", "Home search (Home page)", "Jump to frame / view", "Undo", "Redo", "⌘C", "⌘X", "⌘V", "⌘D", "Space", "⇧Space", "Comment mode (tap to add comments)", "In Comment mode: closes the open comment first"]) {
         expect(txt).toContain(word);
       }
       // 3. Touch & trackpad gestures
-      for (const word of ["Touch & trackpad gestures", "Pinch zoom & pan", "Two-finger scroll pan", "Two-finger tap", "Three-finger tap", "Long-press", "Apple Pencil", "300ms", "Swipe-down bottom sheet"]) {
+      for (const word of ["Touch & trackpad gestures", "Pinch zoom & pan", "Two-finger scroll pan", "Two-finger tap", "Three-finger tap", "Long-press", "Long-press empty board — Add comment", "Comment mode — tap, drag, pinch", "Apple Pencil", "300ms", "Swipe-down bottom sheet"]) {
         expect(txt).toContain(word);
       }
       // 4. Layers, frames & views (Local Solo Layer must NOT show <kbd>S</kbd>, since S cycles stroke style)

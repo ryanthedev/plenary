@@ -101,10 +101,10 @@ Plenary separates what you can edit (**Owner**, **Editor**, **Annotator**, **Com
 
 | Access Role | Canvas UI Mode | Capabilities |
 | --- | --- | --- |
-| **Owner** / **Editor** | **Presenter** | Full drawing tools (all 12 core tools + Image, Sticky Note, Highlighter), side panel/ribbon, Draw/Animate/Present modes, timeline, Mermaid/Swimlane/Table/Embed, Export, Grid, Lock Audience, Version History, and comments |
-| **Annotator** | **Annotator** | `Select`, `Hand`, `Arrow`, `Pen`, `Text`, `Eraser`, `Image`, `Sticky Note`, and `Highlighter` writing to the `notes` stream (edit/delete own notes only), plus Properties panel for own notes and comments |
-| **Commenter** | **Viewer** | `Hand` pan, zoom/fit, Frames/Saved Views navigation, reads notes, and can create, reply to, resolve/reopen, and react in comment threads (`records`) |
-| **Viewer** | **Viewer** | `Hand` pan, zoom/fit, Frames/Saved Views navigation, reads notes and comments (read-only across all streams) |
+| **Owner** / **Editor** | **Presenter** | Full drawing tools (all 12 core tools + Image, Sticky Note, Highlighter), side panel/ribbon, Draw/Animate/Present modes, timeline, Mermaid/Swimlane/Table/Embed, Export, Grid, Lock Audience, Version History, comments, and **Comment mode** |
+| **Annotator** | **Annotator** | `Select`, `Hand`, `Arrow`, `Pen`, `Text`, `Eraser`, `Image`, `Sticky Note`, and `Highlighter` writing to the `notes` stream (edit/delete own notes only), plus Properties panel for own notes, comments, and **Comment mode** |
+| **Commenter** | **Viewer** | `Hand` pan, zoom/fit, Frames/Saved Views navigation, reads notes, and can create, reply to, resolve/reopen, and react in comment threads (`records`), with **Comment mode** |
+| **Viewer** | **Viewer** | `Hand` pan, zoom/fit, Frames/Saved Views navigation, reads notes and comments (read-only across all streams; no Comment mode) |
 
 ### Share Dialog (`Share board`)
 
@@ -189,6 +189,7 @@ Double-click any shape or arrow to add or edit an attached text label (or press 
 | Zoom to fit board / fit selection | `⇧1` / `⇧2` |
 | Toggle snap to grid | `⌘'` |
 | Toggle side panel / ribbon | `I` |
+| Comment mode on / off | `J` |
 | Export board | `⌘⇧E` |
 | Settings & keybindings | `⌘,` |
 
@@ -268,9 +269,14 @@ Plenary isolates content into three streams so annotations and discussions never
 1. **`board` stream:** primary diagram elements (edited by `Owner` / `Editor`).
 2. **`notes` stream:** Sticky Notes (`N`) and Highlighter strokes (`M`), editable by Presenters and by `Annotator`s (who can edit/delete their own notes). Open the **Notes** drawer tab (`Board menu → Collaborate → Notes`) to browse up to 200 recent notes, **jump to**, **edit**, **delete**, or compose a note centered in your view (`"Write a note… it lands at the center of your view"`).
 3. **`records` stream:** spatial **Comment** pins and threaded replies (`Owner`, `Editor`, `Annotator`, and `Commenter`):
-   - **Add a comment:** right-click the canvas or an element → **Add comment** (or tap **Comment** in the mobile selection sheet). If you close the box, text you have not sent is there when you next add a comment, until you leave the board or reload the page; **Cancel** (✕) discards it. On a phone, the browser's **Back** closes the comment sheet and stays on the board.
+   - **Comment mode:** tap a spot, write, send, and tap the next one. Turn it on with **Comment** in the toolbar or the phone's dock, with `J`, or with **Add comment** in the **Comments** list. It works in Draw: turning it on from Animate or Present goes to Draw and stops playback.
+     - **While it is on:** a tap on the canvas starts a comment there, also on a link or an embed; a tap on a pin opens its thread; a drag pans and two fingers zoom. Nothing on the board can be selected, drawn, erased, pasted or undone. If a thread is open, a tap on the canvas only closes it.
+     - **Writing:** a temporary pin marks the spot, and the view moves if the box or the keyboard would cover it. After you send, the view is back where it was and the mode stays on.
+     - **Leaving:** press **Comment** or `J` again, choose a tool, or press `Esc` (the first `Esc` closes an open comment). Your earlier tool comes back. The mode also ends, with a message, when a presenter locks the audience or your role no longer lets you comment.
+   - **Add one comment:** right-click the canvas or an element → **Add comment**. On a phone, long-press an empty spot → **Add comment**, or tap **Comment** in the mobile selection sheet.
+   - **Text you have not sent:** if you close the box, the text is there when you next add a comment, until you leave the board or reload the page; **Cancel** (✕) discards it. On a phone, the browser's **Back** closes the comment sheet and stays on the board. If the server refuses a comment, you get a message and the text back.
    - **Anchoring:** a pin on an element stays on the spot you tapped as the element moves, resizes or rotates (threads made before this sit at its top-right corner; both show *"Detached: its element was deleted"* if it is removed); point-anchored pins stay pinned to a canvas coordinate.
-   - **Clustering:** boards cluster dense pins (up to 300 pins / 200 clusters); click a cluster to zoom in or list threads.
+   - **Clustering:** boards cluster dense pins (up to 300 pins / 200 clusters); click a cluster to zoom in or list threads. Pins on the same spot, or too close to tap apart, are set side by side, each with a line to its own spot; a larger crowd becomes one cluster.
    - **Threads & Reactions:** reply (`Enter` sends, `Shift+Enter` adds a newline; on a touch device, and in a phone's comment sheet, `Return` adds a newline, and **Send**, or `Cmd/Ctrl+Enter` on a hardware keyboard, sends), **✓ Resolve** / **Reopen**, delete your own comment (or any comment as Presenter), react with any of the 8 emoji, and filter **Open** vs **Resolved** threads in the **Comments** drawer tab.
 
 *(Note: `@mentions` autocomplete/notifications and Polls/Q&A are not wired into the live web UI.)*
@@ -310,10 +316,10 @@ Presenters can switch modes in the top bar:
 - **Trackpad / Mouse:** two-finger scroll pans; `Ctrl`/`⌘`+scroll or pinch zooms (`0.1×`–`8×`); `Space`+drag or middle-drag pans; mouse wheel scrolls the desktop horizontal control ribbon; right-click opens the context menu.
 - **Touch & Mobile:**
   - Pinch to zoom and pan with momentum.
-  - **2-finger quick tap** = **Undo**; **3-finger quick tap** = **Redo** (alongside persistent Undo/Redo buttons in the mobile bottom bar).
+  - **2-finger quick tap** = **Undo**; **3-finger quick tap** = **Redo** (alongside persistent Undo/Redo buttons in the mobile bottom bar). Not in Comment mode.
   - **Lasso:** with **Select**, drag from an empty spot to draw a loop: it takes everything it encloses or crosses. Drag an element to move it at once. A second finger drops the loop and zooms. A board opens with **Hand**, which pans.
   - **Apple Pencil:** pressure-sensitive Pen strokes with automatic palm rejection (`300 ms` grace window).
-  - **Long-press** an element to open the mobile selection actions sheet; drag a sheet's top grabber downward to dismiss.
+  - **Long-press** an element to open the mobile selection actions sheet, or an empty spot to add a comment there; drag a sheet's top grabber downward to dismiss.
 
 ---
 
@@ -344,7 +350,7 @@ Open **Board menu → Export SVG / PNG / PDF** (shortcut `⌘⇧E`) or mobile **
   - **PDF / Print** (landscape print view, 1 page per frame, with `-print.html` download fallback if popups are blocked)
   - **.excalidraw** (v2 JSON with embedded images; video elements are excluded)
 - **Scope & Background:** export the **Whole board** or a single **Frame** (for SVG/PNG/PDF), with **board color** or **white** background.
-- **Privacy guarantee:** **Notes, selection outlines, live cursors, and comments never appear in any export.** Exports render the `board` stream only.
+- **Privacy guarantee:** **Notes, selection outlines, live cursors, and comments never appear in any export.** Exports render the `board` stream only, so markup made on the notes stream (Highlighter strokes, sticky notes, and everything an Annotator draws) is not in them either.
 
 ---
 

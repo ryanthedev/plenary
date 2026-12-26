@@ -235,7 +235,7 @@ export function createHelpDialog({
       helpRow("Previous / next saved view", null, rawKbd("["), rawKbd("]")),
       helpRow("Help & shortcuts", null, rawKbd("?")),
       helpRow("Home search (Home page)", null, rawKbd("/"), rawKbd(formatCombo("Mod+K", { mac }))),
-      helpRow("Cancel, deselect, or exit Present", null, rawKbd("Esc")),
+      helpRow("Cancel, deselect, or exit Present", "In Comment mode: closes the open comment first, then leaves the mode", rawKbd("Esc")),
     ];
 
     const frameBinds = settings?.frameBinds && typeof settings.frameBinds === "object" ? settings.frameBinds : {};
@@ -284,9 +284,11 @@ export function createHelpDialog({
       helpRow("Pinch zoom & pan", "Two-finger pinch zooms and pans together with release inertia", rawKbd("2-finger pinch")),
       helpRow("Two-finger scroll pan", "Scroll on trackpad (or hold Space + drag) to pan the board", rawKbd("2-finger scroll")),
       helpRow("Zoom at cursor", "Hold modifier while scrolling or trackpad pinch", rawKbd(modScroll)),
-      helpRow("Two-finger tap — Undo", "Tap quickly with two fingers on touch screens to undo", rawKbd("2-finger tap")),
-      helpRow("Three-finger tap — Redo", "Tap quickly with three fingers on touch screens to redo", rawKbd("3-finger tap")),
+      helpRow("Two-finger tap — Undo", "Tap quickly with two fingers on touch screens to undo (not in Comment mode)", rawKbd("2-finger tap")),
+      helpRow("Three-finger tap — Redo", "Tap quickly with three fingers on touch screens to redo (not in Comment mode)", rawKbd("3-finger tap")),
       helpRow("Long-press element — Selection Action Sheet", "Press and hold an element on touch screens for Duplicate, Delete, Group, Tidy, Splice, Order, Lock, Copy link, or Comment", rawKbd("Long-press")),
+      helpRow("Long-press empty board — Add comment", "Press and hold an empty spot on a phone to comment on it (every role but Viewer)", rawKbd("Long-press")),
+      helpRow("Comment mode — tap, drag, pinch", "Tap a spot to comment on it, tap a pin to open its thread; drag to pan and pinch to zoom as usual. Nothing on the board is selected or changed", rawKbd("Tap")),
       helpRow("Apple Pencil & stylus", "Pressure-sensitive strokes with palm rejection and a 300ms palm grace window after pen lift (2-finger pan/zoom stays active)", rawKbd("Stylus")),
       helpRow("Swipe-down bottom sheet", "Drag the sheet handle downward or tap the backdrop to dismiss mobile sheets", rawKbd("Swipe down")),
     ];

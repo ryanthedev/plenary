@@ -312,7 +312,11 @@ test("M2: a compose box left open across a downgrade to viewer sends nothing (th
   await d.setRole("viewer");
   const ta = dom.root.all().find(e => e.tagName === "TEXTAREA");
   ta.value = "too late";
-  dom.root.all().find(e => e.tagName === "BUTTON" && e.textContent === "Comment").click();
+  const send = dom.root.all().find(e => e.tagName === "BUTTON" && e.textContent === "Comment");
+  expect(send.disabled).toBe(true);
+  send.click();
+  expect(d.port.records().pending).toEqual([]);
+  ta.dispatch("keydown", { key: "Enter" });              // the key has no disabled state: it says why
   expect(d.port.records().pending).toEqual([]);
   expect(c.state.toast).toMatch(/viewer/);
   await d.settle();

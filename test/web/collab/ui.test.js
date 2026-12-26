@@ -447,6 +447,8 @@ test("phone sheet: compose, send, then reply, react, resolve, reopen and delete 
   expect(sheet().textContent).not.toContain("sending…");
   const reply = box("Reply");
   reply.value = "with Enter"; reply.dispatch("keydown", { key: "Enter" });
+  expect(reply.value).toBe("with Enter");                                       // Return on a phone is a new line, not Send
+  reply.dispatch("keydown", { key: "Enter", metaKey: true });
   expect(reply.value).toBe("");
   reply.value = "with the button"; button(sheet(), "Send").click();
   button(sheet(), "＋").click(); button(byClass(sheet(), "collab-reactrow")[0], "🔥").click();
@@ -586,4 +588,154 @@ test("the popover's CSS adds no bottom offset of its own: the host already ends 
   const rules = [...css.matchAll(/\.collab-pop\s*\{([^}]*)\}/g)].map(m => m[1]);
   expect(rules.length).toBeGreaterThan(0);
   for (const rule of rules) expect(rule).not.toMatch(/--canvas-bottom|!important|(^|[\s;])(top|bottom|left|right):/);
+});
+
+// ── two reviews of the comment sheet ──
+const type = (name, text) => { const f = box(name); f.value = text; f.dispatch("input"); };
+const closeButton = () => byClass(sheet(), "mp2-sheet-close")[0];
+
+test("a new comment's text survives the backdrop, a drag, Escape and Back; Cancel and sending clear it", () => {
+  const { port, collab } = setup("commenter", {}, phone());
+  const ways = {
+    backdrop: () => byClass(dom.root, "mp2-sheet-backdrop")[0].click(),
+    escape: () => sheet().dispatch("keydown", { key: "Escape" }),
+    drag: () => { const g = byClass(sheet(), "mp2-sheet-grabber")[0]; g.click(); g.setPointerCapture = () => {}; g.dispatch("pointerdown", { clientY: 100 }); g.dispatch("pointerup", { clientY: 300 }); },
+    back: () => expect(collab.closeSheet()).toBe(true),
+  };
+  for (const [way, close] of Object.entries(ways)) {
+    collab.startComment({ x: 5, y: 5 }); type("Comment", `by ${way}`); close();
+    expect([way, collab.state.compose, sheet()]).toEqual([way, null, undefined]);
+    collab.startComment({ x: 50, y: 60 });
+    expect(box("Comment").value).toBe(`by ${way}`);
+    collab.closeSheet();
+  }
+  expect(collab.closeSheet()).toBe(false);                                       // nothing open: Back is the page's
+  collab.startComment({ x: 5, y: 5 }); closeButton().click();                    // "Cancel"
+  collab.startComment({ x: 5, y: 5 });
+  expect(box("Comment").value).toBe("");
+  type("Comment", "sent"); button(sheet(), "Comment").click();
+  collab.startComment({ x: 5, y: 5 });
+  expect(box("Comment").value).toBe("");
+  expect(port.log.map(l => l.op.text)).toEqual(["sent"]);
+  collab.destroy();
+});
+
+test("popover: Escape and opening a thread keep a new comment's text; ✕ Cancel clears it", () => {
+  const { port, collab } = setup("commenter");
+  hello(port);
+  collab.startComment({ x: 5, y: 5 }); type("Comment", "later"); box("Comment").dispatch("keydown", { key: "Escape" });
+  expect(collab.state.compose).toBe(null);
+  collab.startComment({ x: 9, y: 9 }); expect(box("Comment").value).toBe("later");
+  collab.openThread("t"); collab.startComment({ x: 9, y: 9 }); expect(box("Comment").value).toBe("later");
+  dom.root.find(e => e.getAttribute("title") === "Cancel").click();
+  collab.startComment({ x: 9, y: 9 }); expect(box("Comment").value).toBe("");
+  collab.destroy();
+});
+
+test("the page hears of the comment sheet opening and closing, whichever way it closes", () => {
+  const calls = [], { port, collab } = setup("commenter", {}, phone({ onSheet: open => calls.push(open) }));
+  const heard = () => calls.splice(0);
+  hello(port);
+  collab.startComment({ x: 5, y: 5 }); expect(heard()).toEqual([true]);
+  closeButton().click(); expect(heard()).toEqual([false]);
+  collab.openThread("t"); collab.openThread(null); expect(heard()).toEqual([true, false]);
+  collab.startComment({ x: 5, y: 5 }); type("Comment", "x"); button(sheet(), "Comment").click();
+  expect(heard()).toEqual([true, false, true]);                                   // the composer gave way to its thread
+  collab.destroy(); expect(heard()).toEqual([false]);
+  const desk = setup("commenter", {}, { onSheet: open => calls.push(open) });
+  desk.collab.startComment({ x: 5, y: 5 }); desk.collab.destroy();
+  expect(heard()).toEqual([]);
+});
+
+test("popover chosen from the page's own sheet: that closes first, focus goes to the heading, and back when it closes", () => {
+  const f = focusRig(), calls = [];
+  let listOpen = true;
+  const { port, collab } = setup("annotator", {}, { beforeSheet: ({ popover }) => {
+    calls.push([popover, byClass(dom.root, "collab-pop").length]);
+    return listOpen ? { focus: () => calls.push("back") } : null;
+  } });
+  try {
+    hello(port); collab.openThread("t");
+    expect(calls).toEqual([[true, 0]]);
+    expect(f.doc.activeElement.getAttribute("data-fk")).toBe("heading");
+    expect(f.doc.activeElement.textContent).toContain("On a spot on the board");
+    dom.root.find(e => e.getAttribute("title") === "Close").click();
+    expect(calls).toEqual([[true, 0], "back"]);
+    // From a pin, with no sheet open: focus is left where it was, at both ends.
+    listOpen = false; const pin = byClass(dom.root, "pin")[0]; f.doc.activeElement = pin;
+    collab.openThread("t"); expect(f.doc.activeElement).toBe(pin);
+    collab.openThread(null); expect(f.doc.activeElement).toBe(pin);
+    expect(calls).toEqual([[true, 0], "back", [true, 0]]);
+  } finally { f.restore(); collab.destroy(); }
+});
+
+test("popover: placed by its size in the page, and again when its content or the canvas changes size", () => {
+  const seen = [], was = globalThis.ResizeObserver, proto = Object.getPrototypeOf(dom.root);
+  globalThis.ResizeObserver = class { constructor(fn) { this.fn = fn; this.on = []; seen.push(this); } observe(el) { this.on.push(el); } disconnect() { this.on = []; } };
+  let tall = 600;
+  // Like a browser: no size until it is in the page.
+  Object.defineProperty(proto, "offsetHeight", { configurable: true, get() { return dom.root.contains(this) ? tall : 0; } });
+  try {
+    const { port, collab } = setup();
+    port.remote({ do: "thread", id: "low", anchor: { point: { x: 100, y: 780 } }, text: "low" }, "maya", "Maya");
+    collab.openThread("low");
+    const pop = byClass(dom.root, "collab-pop")[0], top = () => Number.parseFloat(pop.style.getPropertyValue("top"));
+    expect(top()).toBe(800 - 600 - 8);
+    expect(seen.length).toBe(1);
+    expect(seen[0].on).toEqual([dom.root, pop]);
+    tall = 700; seen[0].fn(); expect(top()).toBe(800 - 700 - 8);                  // a reply made it taller
+    dom.root.clientHeight = 750; seen[0].fn(); expect(top()).toBe(750 - 700 - 8);  // the window got lower
+    collab.openThread(null); expect(seen[0].on).toEqual([]);
+    tall = 200; collab.startComment({ x: 100, y: 740 });
+    expect(Number.parseFloat(byClass(dom.root, "collab-pop")[0].style.getPropertyValue("top"))).toBe(750 - 200 - 8);
+    collab.destroy(); expect(seen.at(-1).on).toEqual([]);
+  } finally { delete proto.offsetHeight; if (was) globalThis.ResizeObserver = was; else delete globalThis.ResizeObserver; }
+});
+
+test("Enter never sends while an input method is composing, in the sheet or the popover", () => {
+  for (const mobile of [true, false]) {
+    dom = installDom();
+    const { port, collab } = setup("commenter", {}, { isMobile: () => mobile });
+    collab.startComment({ x: 5, y: 5 }); type("Comment", "にほ");
+    const key = o => { let page = false, kept = true; box("Comment").dispatch("keydown", { key: "Enter", stopPropagation: () => { page = true; }, preventDefault: () => { kept = false; }, ...o }); return [page, kept]; };
+    for (const o of [{ isComposing: true }, { keyCode: 229 }, { isComposing: true, metaKey: true }, { isComposing: true, key: "Escape" }]) {
+      expect(key(o)).toEqual([true, true]);                                       // the input method's own key: not the page's, not prevented
+      expect([collab.state.compose !== null, port.log.length]).toEqual([true, 0]);
+    }
+    if (mobile) { key({}); expect(port.log.length).toBe(0); key({ ctrlKey: true }); } else { key({ shiftKey: true }); expect(port.log.length).toBe(0); key({}); }
+    expect(port.log.map(l => l.op.text)).toEqual(["にほ"]);
+    collab.destroy();
+  }
+});
+
+test("a change to viewer while composing disables Send with the reason and keeps the text; a change back enables it", () => {
+  for (const mobile of [true, false]) {
+    dom = installDom();
+    const { port, collab } = setup("annotator", {}, { isMobile: () => mobile });
+    collab.startComment({ x: 5, y: 5 }); type("Comment", "half a thought");
+    const field = box("Comment"), send = byClass(dom.root, "mp2-comment-send")[0], why = byClass(dom.root, "collab-why")[0];
+    expect([send.disabled, why.textContent, why.getAttribute("role")]).toEqual([false, "", "status"]);
+    port.setStatus("live", "viewer");
+    expect(send.disabled).toBe(true);
+    expect(why.textContent).toBe("Viewers read comments; they can't write them.");
+    expect(send.getAttribute("title")).toBe(why.textContent);
+    expect(box("Comment")).toBe(field);
+    expect(field.value).toBe("half a thought");
+    port.setStatus("live", "annotator");
+    expect([send.disabled, why.textContent, field.value]).toEqual([false, "", "half a thought"]);
+    collab.destroy();
+  }
+});
+
+test("phone sheet: the heading says what the thread is on, and has a name, when it gets focus", () => {
+  const { port, collab } = setup("annotator", {}, phone());
+  hello(port);
+  const proto = Object.getPrototypeOf(dom.root), orig = proto.focus, got = [];
+  proto.focus = function () { got.push([this.getAttribute("data-fk"), this.getAttribute("role"), this.getAttribute("aria-label"), this.textContent, sheet()?.textContent.includes("hello")]); };
+  try {
+    collab.openThread("t");
+    expect(got).toEqual([["heading", "group", "Comment thread: On a spot on the board", "On a spot on the board✓ Resolve", true]]);
+    port.remote({ do: "resolve", id: "t" }, "maya", "Maya");
+    expect(dom.root.find(e => e.getAttribute("data-fk") === "heading").getAttribute("aria-label")).toBe("Comment thread: resolved by Maya");
+  } finally { proto.focus = orig; collab.destroy(); }
 });

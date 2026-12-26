@@ -605,3 +605,115 @@ describe("Wave 9A Mounted Phone Integration", () => {
     expect(css).toContain(".mobile-rename-input");
   });
 });
+
+/** History as a browser runs it: back() is asynchronous and fires popstate when it lands; `depth` is how far above the board we are. */
+function asyncHistory() {
+  const stack = [{ page: "board" }];
+  let idx = 0, backs = 0;
+  const land = () => { idx--; fireWin("popstate", { state: stack[idx] }); };
+  return {
+    get state() { return stack[idx]; },
+    pushState(state) { stack.splice(idx + 1); stack.push(state); idx++; },
+    replaceState(state) { stack[idx] = state; },
+    back() { backs++; setTimeout(land, 0); },
+    /** The person's own Back: false when it would leave the board. */
+    press() { if (idx === 0) return false; land(); return true; },
+    get depth() { return idx; },
+    get backs() { return backs; },
+  };
+}
+const landed = () => new Promise(resolve => setTimeout(resolve, 5));
+
+describe("The comment sheet and the browser's Back", () => {
+  const sheetOf = page => find(page.doc.body, e => e.classList.contains("mp2-sheet"));
+  const field = page => find(sheetOf(page), e => e.tagName === "TEXTAREA");
+  const typeIn = (el, text) => { el.value = text; el.fire("input"); };
+  function withThread(opts) {
+    const history = asyncHistory(), x = setupPhone({ collab: true, history, ...opts });
+    x.app.port.thread({ id: "t1", anchor: { point: { x: 40, y: 40 } }, text: "from the list" });
+    x.step(3);
+    const openList = () => {
+      x.app.collab.showDrawer("comments");
+      const tablet = opts?.narrow === false;                 // its dock has Notes and Comments apart
+      find(x.page.byId.dock, e => e.tagName === "BUTTON" && e.textContent.includes(tablet ? "Comments" : "Discuss")).click(); x.step(2);
+      if (!tablet) find(x.page.byId.sheet, e => e.tagName === "BUTTON" && e.textContent.startsWith("Comments")).click(); x.step(2);
+      return find(x.page.byId.sheet, e => e.getAttribute("data-thread") === "t1");
+    };
+    return { ...x, history, openList };
+  }
+
+  test("Back closes the composer, stays on the board and keeps the text", async () => {
+    const { page, app, history, step } = withThread();
+    app.startComment({ x: 100, y: 100 }); step(2);
+    expect([history.depth, history.state]).toEqual([1, { plenarySheet: "comment" }]);
+    typeIn(field(page), "not sent yet");
+    expect(history.press()).toBe(true);
+    await landed(); step(2);
+    expect([app.collab.state.compose, sheetOf(page), history.depth, history.backs]).toEqual([null, undefined, 0, 0]);
+    app.startComment({ x: 100, y: 100 });
+    expect(field(page).value).toBe("not sent yet");
+  });
+
+  test("every other way of closing takes the entry with it: none left over, none too many", async () => {
+    const { page, app, history, step } = withThread();
+    const ways = {
+      button: () => find(sheetOf(page), e => e.classList.contains("mp2-sheet-close")).click(),
+      backdrop: () => find(page.doc.body, e => e.classList.contains("mp2-sheet-backdrop")).click(),
+      escape: () => sheetOf(page).fire("keydown", { key: "Escape" }),
+      state: () => app.collab.openThread(null),
+    };
+    let backs = 0;
+    for (const [way, close] of Object.entries(ways)) for (const kind of ["composer", "thread"]) {
+      if (kind === "composer") app.startComment({ x: 100, y: 100 }); else app.collab.openThread("t1");
+      step(2);
+      expect([way, kind, history.depth]).toEqual([way, kind, 1]);
+      close(); await landed(); step(2);
+      expect([way, kind, sheetOf(page), history.depth, history.backs]).toEqual([way, kind, undefined, 0, ++backs]);
+    }
+    expect(history.press()).toBe(false);
+  });
+
+  test("opened from the Comments list it takes over the list's entry; Back closes it and stays on the board", async () => {
+    const { page, app, history, step, openList } = withThread();
+    const row = openList();
+    expect([app.ui.sheet, history.depth]).toEqual(["comments", 1]);
+    row.click(); await landed(); step(2);
+    expect(app.ui.sheet).toBe(null);
+    expect(sheetOf(page).getAttribute("data-sheet-kind")).toBe("comment-thread");
+    expect([history.depth, history.state, history.backs]).toEqual([1, { plenarySheet: "comment" }, 0]);
+    expect(history.press()).toBe(true);
+    await landed(); step(2);
+    expect([app.collab.state.open, sheetOf(page), app.ui.sheet, history.depth]).toEqual([null, undefined, null, 0]);
+  });
+
+  test("the composer giving way to its thread keeps the one entry; a sheet opened while the last one's entry is leaving gets its own", async () => {
+    const { page, app, history, step } = withThread();
+    app.startComment({ x: 100, y: 100 }); typeIn(field(page), "hello");
+    find(sheetOf(page), e => e.classList.contains("mp2-comment-send")).click(); await landed(); step(2);
+    expect(sheetOf(page).getAttribute("data-sheet-kind")).toBe("comment-thread");
+    expect([history.depth, history.backs]).toEqual([1, 0]);
+    app.collab.openThread(null); await Promise.resolve();                      // back() is out, and has not landed
+    expect(history.backs).toBe(1);
+    app.startComment({ x: 100, y: 100 }); await landed(); step(2);
+    expect(sheetOf(page).getAttribute("data-sheet-kind")).toBe("comment-composer");
+    expect([history.depth, history.state]).toEqual([1, { plenarySheet: "comment" }]);
+    history.press(); step(2);
+    expect([sheetOf(page), history.depth]).toEqual([undefined, 0]);
+  });
+
+  test("a tablet's Comments list closes before the popover opens, and focus comes back to the dock", async () => {
+    const { page, app, history, step, openList } = withThread({ narrow: false });
+    const row = openList();
+    row.focus(); row.click();
+    expect(app.ui.sheet).toBe(null);
+    await landed(); step(2);
+    expect(page.byId.sheet.hidden).toBe(true);
+    expect(page.doc.querySelector("#sheetBackdrop")?.hidden ?? find(page.doc.body, e => e.getAttribute("id") === "sheetBackdrop").hidden).toBe(true);
+    expect(history.depth).toBe(0);
+    const pop = find(page.byId.canvas, e => e.classList.contains("collab-pop"));
+    expect(pop.textContent).toContain("from the list");
+    expect(pop.contains(page.doc.activeElement)).toBe(true);
+    find(pop, e => e.getAttribute("title") === "Close").click(); step(2);
+    expect(page.byId.dock.contains(page.doc.activeElement)).toBe(true);
+  });
+});

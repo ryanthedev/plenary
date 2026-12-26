@@ -87,6 +87,26 @@ test("a drag pans, two fingers pinch: neither leaves a pin, nor does a cancelled
   expect([x.collab.state.compose, x.sent]).toEqual([null, []]);
 });
 
+test("a finger on a pin counts as a finger: with one on the board it leaves no pin, in either order", () => {
+  const x = setup({ phone: true }); x.button().click(); x.step(); x.tap(100, 75); x.send("one");
+  const pin = x.cls("pin")[0], second = { pointerId: 2, isPrimary: false };
+  const onPin = (t, px, py, o) => { const e = { target: pin, pointerType: "touch", pointerId: 1, isPrimary: true, button: 0, clientX: px, clientY: py, ...o }; if (t === "pointerdown") pin.fire(t, e); else x.page.doc.fire(t, e); };
+  x.fire("pointerdown", 300, 200); onPin("pointerdown", 110, 60, second); x.fire("pointerup", 300, 200); onPin("pointerup", 110, 60, second); x.step();
+  expect(x.collab.state.compose).toBe(null);
+  onPin("pointerdown", 110, 60); x.fire("pointerdown", 300, 200, second); x.fire("pointerup", 300, 200, second); onPin("pointerup", 110, 60); x.step();
+  expect(x.collab.state.compose).toBe(null);
+  // They pinch too; the browser taking one back ends it.
+  const was = x.view().scale;
+  x.fire("pointerdown", 300, 60); onPin("pointerdown", 100, 60, second); onPin("pointermove", 200, 60, second); expect(x.view().scale).toBeCloseTo(was / 2, 6);
+  onPin("pointercancel", 200, 60, second); x.fire("pointerup", 300, 60); x.step();
+  expect(x.collab.state.compose).toBe(null);
+  // One finger on a pin is still a press on the pin: it moves nothing and opens the thread.
+  const view = x.view();
+  onPin("pointerdown", 110, 60); onPin("pointermove", 160, 90); onPin("pointerup", 160, 90); pin.click(); x.step();
+  expect([x.view(), x.collab.state.open, x.collab.state.compose]).toEqual([view, pin.getAttribute("data-thread"), null]);
+  x.collab.openThread(null); x.tap(300, 200); expect(x.collab.state.compose).not.toBe(null);   // and the next tap is a tap
+});
+
 test("nothing but records is written: keys, paste, right-click, a long press and a link do nothing to the board", () => {
   const x = setup();
   x.S.act("board", ed => ed.transact(tx => { tx.add(makeElement("rectangle", { id: "mine", x: 20, y: 20, width: 100, height: 60, link: "https://example.com/", backgroundColor: "#ffffff" })); return true; }));

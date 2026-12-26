@@ -69,6 +69,62 @@ test("outside comment mode a refused comment is kept for the next composer", () 
   collab.destroy();
 });
 
+test("a refused comment joins an unrelated draft that holds the same letters, once", () => {
+  const { port, collab } = setup("annotator", { stay: () => true });
+  collab.startComment({ x: 1, y: 1 }); box("Comment").value = "yes"; button(sheet(), "Comment").click();
+  collab.startComment({ x: 500, y: 500 }); box("Comment").value = "yesterday";
+  port.refuseNext("board-locked", ""); expect(box("Comment").value).toBe("yesterday\nyes");
+  port.refuseAgain(); expect(box("Comment").value).toBe("yesterday\nyes");             // the same action, told twice
+  collab.dismiss();
+
+  port.remote({ do: "thread", id: "t", anchor: { point: { x: 1, y: 1 } }, text: "hello" }, "maya", "Maya");
+  collab.openThread("t"); box("Reply").value = "no"; button(sheet(), "Send").click();
+  box("Reply").value = "not now"; port.refuseNext("board-locked", ""); port.refuseAgain();
+  expect(box("Reply").value).toBe("not now\nno");
+  collab.destroy();
+});
+
+test("a refused comment is in sight at once, wherever it was sent from, also while commenting is not allowed", () => {
+  let why = "";
+  const { port, collab } = setup("commenter", { whyNotComment: () => why });
+  collab.startComment({ x: 5, y: 6 }); box("Comment").value = "keep me"; button(sheet(), "Comment").click();
+  expect(collab.state.open).toBe("id1");                                         // not comment mode: its thread opens
+  why = "You can't comment now."; port.refuseNext("board-locked", "");
+  expect([collab.state.open, collab.state.compose]).toEqual([null, { x: 5, y: 6, on: null }]);
+  expect([box("Comment").value, button(sheet(), "Comment").disabled]).toEqual(["keep me", true]);
+  collab.destroy();
+});
+
+test("replies written on a comment that is then refused come back with it: sent ones, and one half typed", () => {
+  const { port, collab } = setup("annotator", { stay: () => true });
+  collab.startComment({ x: 5, y: 6 }); box("Comment").value = "first"; button(sheet(), "Comment").click();
+  const id = collab.records().threads[0].id;
+  collab.openThread(id); box("Reply").value = "sent reply"; button(sheet(), "Send").click();
+  box("Reply").value = "half"; box("Reply").dispatch("input", { currentTarget: box("Reply") });
+  port.refuseNext("board-locked", "");                                           // the comment, while its thread is open
+  expect([collab.state.open, collab.state.compose]).toEqual([null, { x: 5, y: 6, on: null }]);
+  expect(box("Comment").value).toBe("first\nhalf");
+  port.refuseNext("board-locked", "");                                           // then its reply
+  expect(box("Comment").value).toBe("first\nhalf\nsent reply");
+  collab.destroy();
+});
+
+test("a reply refused after the composer of its comment was closed opens it again; another thread's draft stays there", () => {
+  const { port, collab } = setup("annotator", { stay: () => true });
+  port.remote({ do: "thread", id: "t", anchor: { point: { x: 1, y: 1 } }, text: "hello" }, "maya", "Maya");
+  collab.startComment({ x: 5, y: 6 }); box("Comment").value = "first"; button(sheet(), "Comment").click();
+  const id = collab.records().threads.find(t => t.id !== "t").id;
+  collab.openThread(id); box("Reply").value = "sent reply"; button(sheet(), "Send").click();
+  collab.openThread("t"); box("Reply").value = "for t"; box("Reply").dispatch("input", { currentTarget: box("Reply") });
+  port.refuseNext("board-locked", ""); expect(box("Comment").value).toBe("first");
+  button(sheet(), "Cancel")?.click(); collab.dismiss();
+  port.refuseNext("board-locked", "");
+  expect(collab.state.compose).toEqual({ x: 5, y: 6, on: null });
+  expect(box("Comment").value).toContain("sent reply");
+  collab.openThread("t"); expect(box("Reply").value).toBe("for t");
+  collab.destroy();
+});
+
 test("the page's rule stops a new comment, says why, and keeps what was typed", () => {
   let why = "";
   const { port, collab } = setup("commenter", { whyNotComment: () => why });
@@ -131,6 +187,19 @@ test("two pins on one spot, or close together, are set a finger apart; both open
   expect(where[0]).toEqual([300, 172]);                                          // the first keeps its spot
   for (const [i, a] of where.entries()) for (const b of where.slice(i + 1)) expect(Math.max(Math.abs(a[0] - b[0]), Math.abs(a[1] - b[1]))).toBeGreaterThanOrEqual(PIN_HIT_PX);
   for (const p of pins()) { p.click(); expect(collab.state.open).toBe(p.getAttribute("data-thread")); collab.openThread(null); }
+  collab.destroy();
+});
+
+test("many comments on one spot: the open pin and the cluster of the others can both be pressed", () => {
+  const { port, collab } = setup();
+  for (let i = 0; i < 6; i++) port.remote({ do: "thread", id: `t${i}`, anchor: { point: { x: 300, y: 200 } }, text: `n${i}` }, "maya", "Maya");
+  collab.openThread("t3");
+  const place = () => [...pins(), ...byClass(dom.root, "cluster")].map(p => at(p).map(Number.parseFloat));
+  const [open, cluster] = place();
+  expect([place().length, open]).toEqual([2, [300, 172]]);                       // the open one keeps its spot
+  expect(Math.max(Math.abs(open[0] - cluster[0]), Math.abs(open[1] - cluster[1]))).toBeGreaterThanOrEqual(PIN_HIT_PX);
+  collab.openThread(null); expect(place()).toEqual([[300, 172]]);                // on its own the cluster has the spot back
+  expect(byClass(dom.root, "cluster")[0].textContent).toBe("6");
   collab.destroy();
 });
 

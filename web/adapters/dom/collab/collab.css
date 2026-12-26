@@ -4,7 +4,8 @@
 .collab-layer .pin, .collab-layer .pop, .collab-layer .emote-picker, .collab-layer .mp2-sheet, .collab-layer .mp2-sheet-backdrop, .collab-toast { pointer-events: auto; }
 .collab-pins, .collab-floats, .collab-pophost { position: absolute; inset: 0; }
 
-.pin { border: 2px solid var(--surface); box-shadow: var(--shadow-md); }
+/* touch-action: a second finger on a pin is the page's to pinch with, as on the canvas. */
+.pin { border: 2px solid var(--surface); box-shadow: var(--shadow-md); touch-action: none; }
 /* A finger's 44 px round the 30 px pin (ui.js PIN_HIT_PX): 9 px past the inside of its border. */
 .pin::after { content: ""; position: absolute; inset: -9px; }
 /* Set apart from a pin on nearly the same spot (records-model.js spreadPins): round, with a line back to its spot. */

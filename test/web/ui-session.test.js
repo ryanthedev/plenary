@@ -222,3 +222,39 @@ test("a comment refused by the audience lock or a mute is reported, and the rule
   expect(ada.connection.recordsState().threads.map(t => t.id)).toEqual(["c1"]);
   expect(fi.may()).toBe(false);                            // S.may() stays the canvas's rule: a commenter draws nothing
 });
+
+/** fi's comment refused under the lock and one accepted after it, the link gone before either answer. `turn` changes what fi is told. */
+function lostAnswers({ turn = m => m, lock = true } = {}) {
+  const net = localRoom({ users: USERS, clock: true }), ada = person(net, "t-ada");
+  let link = null, deaf = false;
+  const join = () => { const t = link = net.join(), on = t.onMessage; t.onMessage = fn => on(m => { if (!deaf) fn(turn(m)); }); return t; };
+  const fi = createSession({ join, token: "t-fi", board: "b1", client: "fi", user: "fi", clock: net.clock });
+  net.settle();
+  const told = [], deliver = () => { while (net.step()); };     // no timers: fi's answer timeout never runs out
+  fi.onRoom((_, ev) => { if (ev.type === "refused") told.push([ev.code, ev.op.do, ev.op.text, fi.status]); });
+  const moderate = locked => { ada.act("board", e => e.setAppState({ moderation: { locked, mutedUsers: [] } }), { settings: true }); deliver(); };
+  const say = op => { fi.connection.record(op); deliver(); };
+  const thread = (id, text) => say({ do: "thread", id, anchor: { point: { x: 1, y: 1 } }, text });
+  if (lock) {
+    moderate(true); deaf = true;
+    thread("a", "refused"); say({ do: "reply", id: "r", thread: "a", text: "and its reply" });
+    moderate(false); thread("b", "accepted");
+    deaf = false; link.fail();
+  } else { thread("a", "saved"); thread("b", "accepted"); }
+  net.settle();
+  return { told, fi, net, texts: ada.connection.recordsState().threads.map(t => t.comments[0].text) };
+}
+
+test("a refused comment whose answer was lost with the link is reported after the resync, with its reply, once", () => {
+  const { told, texts, fi, net } = lostAnswers();
+  expect(texts).toEqual(["accepted"]);
+  expect(told).toEqual([["stale", "thread", "refused", "live"], ["stale", "reply", "and its reply", "live"]]);
+  fi.reconnect(); net.settle(); expect(told.length).toBe(2);
+});
+
+test("a comment answered `stale` that the board has after the resync is not reported", () => {
+  let n = 0;
+  const { told, texts, fi } = lostAnswers({ lock: false, turn: m => (m.t === "ack" && !n++ ? { t: "error", id: m.id, code: "stale", message: "" } : m) });
+  expect([n > 0, texts, told]).toEqual([true, ["saved", "accepted"], []]);
+  expect(fi.connection.recordsState().threads.length).toBe(2);
+});

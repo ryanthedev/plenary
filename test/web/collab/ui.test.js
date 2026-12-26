@@ -185,8 +185,12 @@ test("a refused comment leaves the overlay and says why; an empty one is never s
   dom.root.find(e => e.tagName === "TEXTAREA").value = "hi";
   button(dom.root, "Comment").click();
   expect(byClass(dom.root, "pin").length).toBe(1);
+  expect(byClass(dom.root, "draft").length).toBe(0);
   port.refuseNext("limit", "the board's comments are full");
-  expect(byClass(dom.root, "pin").length).toBe(0);
+  expect(collab.records().threads).toEqual([]);
+  // The one pin left is the temporary one of the composer, which holds the text again.
+  expect(byClass(dom.root, "pin").map(p => [p.hasClass("draft"), p.getAttribute("data-thread") ?? null])).toEqual([[true, null]]);
+  expect(dom.root.find(e => e.tagName === "TEXTAREA").value).toBe("hi");
   expect(collab.state.toast).toBe("Not saved: the board's comments are full");
   collab.destroy();
 });
@@ -540,7 +544,11 @@ test("phone sheet: a refusal shows inside the sheet, and outlives it", () => {
   expect(toast().textContent).toBe("write something first");
   expect(sheet().contains(toast())).toBe(true);
   box("Comment").value = "hi"; button(sheet(), "Comment").click();
+  const thread = sheet();
   port.refuseNext("limit", "the board's comments are full");                     // the thread, and its sheet, are gone
+  expect(sheet()).not.toBe(thread);
+  expect([box("Comment").value, sheet().contains(toast())]).toEqual(["hi", true]);   // the composer is back, with the text
+  collab.dismiss();
   expect(sheet()).toBeUndefined();
   expect([toast().hidden, toast().textContent]).toEqual([false, "Not saved: the board's comments are full"]);
   collab.destroy();

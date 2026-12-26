@@ -154,11 +154,11 @@
 .mp2-sheet.short .mp2-sheet-footer { padding-block: 6px; }
 .mp2-sheet.short .mp2-comment-composer textarea { height: 44px; min-height: 44px; }
 
-/* A new comment has nothing above its field, so the field takes the sheet's height. */
+/* A new comment has nothing above its field. The field's height is the compact sheet's, below: 66px, or 44px when short. */
 .mp2-sheet[data-sheet-kind="comment-composer"] .mp2-sheet-body:empty { display: none; }
 .mp2-sheet[data-sheet-kind="comment-composer"] .mp2-sheet-body:empty + .mp2-sheet-footer { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; border-top: 0; }
 .mp2-sheet[data-sheet-kind="comment-composer"] .mp2-sheet-body:empty + .mp2-sheet-footer .mp2-comment-composer { flex: 1; min-width: 0; min-height: 0; }
-.mp2-sheet[data-sheet-kind="comment-composer"] .mp2-sheet-body:empty + .mp2-sheet-footer textarea { align-self: stretch; height: auto; }
+.mp2-sheet[data-sheet-kind="comment-composer"] .mp2-sheet-body:empty + .mp2-sheet-footer textarea { align-self: stretch; }
 
 /* The compact sheet (the new comment): only its field and Send, so the board and the spot stay in sight above it. */
 .mp2-sheet.compact { height: auto; transition: none; }

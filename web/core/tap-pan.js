@@ -16,7 +16,7 @@
 export function createTapPan({ getView, setView, slop, minScale, maxScale, onTap }) {
   /** @type {Map<number, Point>} */
   const at = new Map();
-  /** @type {{ id: number, p: Point, view: View, type: string, tap: boolean, moved: boolean } | null} */
+  /** @type {{ id: number, p: Point, view: View, type: string, tap: boolean, still: boolean, moved: boolean } | null} */
   let press = null;
   /** @type {{ a: number, b: number, far: number, world: Point, scale: number } | null} */
   let pinch = null;
@@ -29,7 +29,7 @@ export function createTapPan({ getView, setView, slop, minScale, maxScale, onTap
     const [one, two] = [...at.keys()];
     if (one === undefined) return;
     const p = /** @type {Point} */ (at.get(one)), view = { ...getView() };
-    if (two === undefined) { press = { id: one, p, view, type: "touch", tap: false, moved: true }; return; }
+    if (two === undefined) { press = { id: one, p, view, type: "touch", tap: false, still: false, moved: true }; return; }
     const q = /** @type {Point} */ (at.get(two)), c = mid(p, q);
     pinch = { a: one, b: two, far: Math.max(1, far(p, q)), world: { x: c.x / view.scale - view.x, y: c.y / view.scale - view.y }, scale: view.scale };
   }
@@ -37,14 +37,15 @@ export function createTapPan({ getView, setView, slop, minScale, maxScale, onTap
   return {
     /**
      * @param {number} id @param {Point} p
-     * @param {{ type?: string, tap?: boolean, primary?: boolean }} [o] tap: false for a press that only pans (the middle
+     * @param {{ type?: string, tap?: boolean, primary?: boolean, still?: boolean }} [o] tap: false for a press that only pans (the middle
      *   button, Space held). primary: the browser's isPrimary; a new first pointer means an earlier release was missed.
+     *   still: a press on something with a press of its own (a pin): alone it does nothing here, but it is a finger.
      */
-    down(id, p, { type = "mouse", tap = true, primary = false } = {}) {
+    down(id, p, { type = "mouse", tap = true, primary = false, still = false } = {}) {
       if (primary) at.clear();
       at.set(id, p);
       if (at.size > 1) regroup();
-      else { pinch = null; press = { id, p, view: { ...getView() }, type, tap, moved: false }; }
+      else { pinch = null; press = { id, p, view: { ...getView() }, type, tap: tap && !still, still, moved: false }; }
     },
     move(id, p) {
       if (!at.has(id)) return;
@@ -53,7 +54,7 @@ export function createTapPan({ getView, setView, slop, minScale, maxScale, onTap
         const a = /** @type {Point} */ (at.get(pinch.a)), b = /** @type {Point} */ (at.get(pinch.b)), c = mid(a, b);
         const scale = Math.max(minScale, Math.min(maxScale, pinch.scale * far(a, b) / pinch.far));
         setView({ scale, x: c.x / scale - pinch.world.x, y: c.y / scale - pinch.world.y });
-      } else if (press?.id === id) {
+      } else if (press?.id === id && !press.still) {
         if (!press.moved && far(p, press.p) < slop(press.type)) return;
         press.moved = true;
         const { view } = press;

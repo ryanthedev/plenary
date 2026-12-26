@@ -293,6 +293,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     swapSheets: fn => sheetHistory.handover(fn), isTouch: isCoarse,
     whyNotComment: () => S.commentProblem()?.message ?? "",
     stay: () => ui.review === "comment",
+    onPinPress: e => pressPin(e),
     onAdd: () => {
       if (ui.sheet) setSheet(null, { restore: false });
       ui.drawer = null; chromeDirty = true;
@@ -383,6 +384,8 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     linkHintDirty = chromeDirty = dirty = true;
     return true;
   }
+  /** A press on a pin: the pin's own, but a finger there is one of two when another is on the board. */
+  const pressPin = e => { if (ui.review) tapPan.down(e.pointerId ?? 0, at(e), { type: e.pointerType || "mouse", still: true, primary: e.isPrimary === true }); };
   const toggleComment = () => { if (setReview(ui.review === "comment" ? null : "comment")) canvas.focus(); };
   /** Choose a tool; that leaves comment mode. */
   function pickTool(id) {
@@ -1201,6 +1204,10 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     longPress.onPointerDown(e, p);
     if (collab && S.tool === "laser" && e.button === 0 && S.ed.pointers.size <= 1) collab.laser(worldAt(p));
   });
+  // A finger on a pin never reaches the canvas, and it counts in comment mode all the same (pressPin): from there it is
+  // followed on the document, as a zoom may take the pin away under it.
+  for (const [type, next] of /** @type {const} */ ([["pointermove", "move"], ["pointerup", "up"], ["pointercancel", "cancel"]]))
+    document.addEventListener(type, e => { if (ui.review && e.target !== canvas) tapPan[next](e.pointerId ?? 0, at(e)); });
   canvas.addEventListener("pointerleave", () => pointLinkHint(null));
   canvas.addEventListener("pointermove", e => {
     if (ui.review) { const p = at(e); tapPan.move(e.pointerId ?? 0, p); collab?.pointer(worldAt(p)); return; }

@@ -813,6 +813,27 @@ describe("Mobile Phase 2 — Area 4: First-class accessibility & CSS", () => {
     nav.destroy();
   });
 
+  test("the new comment's field keeps its compact and its short height: no rule outweighs them", () => {
+    const css = readFileSync(new URL("../../web/styles/mobile-phase2.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+    /** The height the cascade gives a textarea in the composer's sheet with these classes: the heaviest rule, then the last. */
+    const heightIn = classes => {
+      let won = { weight: -1, height: "" };
+      for (const [, selectors, body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+        const height = /(?:^|[;\s])height:\s*([^;]+)/.exec(body)?.[1].trim();
+        if (height) for (const sel of selectors.split(",").map(s => s.trim())) {
+          if (!/textarea(\.field)?$/.test(sel) || sel.includes("comment-thread")) continue;
+          const known = ["mp2-sheet", "mp2-comment-composer", "mp2-sheet-body", "mp2-sheet-footer", "field", ...classes], not = [...sel.matchAll(/:not\(\.([\w-]+)\)/g)].map(m => m[1]);
+          const has = [...sel.replace(/:not\([^)]*\)/g, "").matchAll(/\.([\w-]+)/g)].map(m => m[1]);
+          if (!has.every(c => known.includes(c)) || not.some(c => known.includes(c))) continue;
+          const weight = 100 * ((sel.match(/\.[\w-]+|\[[^\]]+\]|:empty/g) ?? []).length) + 1;
+          if (weight >= won.weight) won = { weight, height };
+        }
+      }
+      return won.height;
+    };
+    expect([heightIn(["compact", "kb-open"]), heightIn(["compact", "kb-open", "short"])]).toEqual(["66px", "44px"]);
+  });
+
   test("web/styles/mobile-phase2.css covers detents, 2-col index, safe-area + keyboard inset, 44px touch targets, 16px inputs", () => {
     const css = readFileSync(join(process.cwd(), "web/styles/mobile-phase2.css"), "utf8");
     expect(css).toContain('[data-detent="half"]');

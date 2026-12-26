@@ -89,6 +89,7 @@ export function createFakePort(o = {}) {
   for (const n of o.notes ?? []) elements.notes.set(n.id, n);
   const noteAuthors = new Map(Object.entries(o.noteAuthors ?? {}));
   const previews = { board: [], notes: [] };
+  let lastRefused = null;
   let lastHere = { writers: [], writerCount: 0, viewers: 0 };
 
   const port = {
@@ -142,7 +143,9 @@ export function createFakePort(o = {}) {
     },
     ackAll() { port.ack(pending.length); },
     /** The room refuses the oldest pending action with `code`. */
-    refuseNext(code = "forbidden", message = "refused") { const p = pending.shift(); if (p) { fire("refused", { op: p.op, code, message }); changed(); } },
+    refuseNext(code = "forbidden", message = "refused") { const p = pending.shift(); if (p) { lastRefused = { op: p.op, code, message }; fire("refused", lastRefused); changed(); } },
+    /** The last refusal is told once more. */
+    refuseAgain() { if (lastRefused) fire("refused", lastRefused); },
     /** Someone else's action reaches the room. */
     remote(op, by, name, role = "editor") {
       if (refusal(confirmed, op, by, role)) return false;

@@ -284,6 +284,7 @@ export function openLink({ transport, fetchSnapshot = null, token: firstToken, b
       ? { op: clone(was.op), code, message: typeof msg.message === "string" ? msg.message : "" } : null;
     const wasWelcomed = replica.welcomed;
     const did = replica.receive(msg);
+    if (code === "stale" && was?.stream === "records" && (was.op.do === "thread" || was.op.do === "reply") && did.dropped.includes(msg.id)) unsure.push({ op: clone(was.op), user: replica.user });
     if (!wasWelcomed && replica.welcomed) welcomeCount++;
     noteSequenced(did);
     // Who and what the room says this link is, before any status change reports it (the session reads them then).
@@ -308,10 +309,23 @@ export function openLink({ transport, fetchSnapshot = null, token: firstToken, b
     afterReceive(msg, did, refusedRecord);
   });
 
+  // A comment or reply answered `stale` was saved, or it was refused and that answer was lost with the connection.
+  // The resync that follows tells which: one the board doesn't have is reported like a refusal, so its text goes back.
+  /** @type {{ op: any, user: string | null }[]} */
+  let unsure = [];
+  function settleUnsure() {
+    if (!unsure.length || status !== "live" || replica.resync || replica.staleSeen) return;
+    const asked = unsure, saved = new Set(replica.recordsState().threads.flatMap(t => t.comments.map(c => c.id)));
+    unsure = [];
+    // Rule 13: what one user wrote never goes to the next one signed in.
+    for (const { op, user } of asked) if (user === replica.user && !saved.has(op.id)) onRoom({ type: "refused", op, code: "stale", message: "the connection was lost before the board took it" });
+  }
+
   // What the collab port and the app hear from this link, after the Replica took the message.
   function afterReceive(msg, did, refusedRecord) {
     if (msg?.t === "presence" && Array.isArray(msg.batch)) onRoom({ type: "presence", batch: msg.batch });
     if (refusedRecord && did.dropped.includes(msg.id)) onRoom({ type: "refused", ...refusedRecord });
+    settleUnsure();
     if (roleSeen && (roleSeen !== roleTold || shareSeen !== shareTold || moveSeen !== moveTold)) { roleTold = roleSeen; shareTold = shareSeen; moveTold = moveSeen; onRoom({ type: "role", role: roleSeen, share: shareSeen, move: moveSeen }); }
     if (did.refusedSettings.length || did.retryReady.length) {
       const touched = new Set();

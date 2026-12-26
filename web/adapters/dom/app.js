@@ -391,6 +391,19 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     return true;
   }
   const toolOn = id => !ui.review && S.tool === id;
+  /** May this page change the board or the notes now? In comment mode it writes comments only, whichever control is pressed. */
+  const mayEdit = () => S.may() && !ui.review;
+  /** Say why nothing is `done` ("pasted", "added"); true when that stops it. */
+  function editStopped(done) {
+    if (mayEdit()) return false;
+    toast(`${S.may() ? "Comment mode" : "View only"}: nothing is ${done}`);
+    return true;
+  }
+  /** The session as the panel, the timeline and the dialogs get it: they write through it, so comment mode holds there too. */
+  const editSession = Object.create(S, {
+    may: { value: mayEdit },
+    act: { value: (...args) => (ui.review ? false : S.act(...args)) },
+  });
   /** The mode ends when its right does (a lock, a mute, another role), and when the timeline takes the board. */
   function checkReview() {
     if (!ui.review) return;
@@ -502,7 +515,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     return activateView(next.id, opts);
   }
   function saveCurrentView(name = "") {
-    if (S.role !== "presenter" || !S.may()) return null;
+    if (S.role !== "presenter" || !mayEdit()) return null;
     const B = S.eds.board;
     const selFrames = B.selected().filter(e => e.type === "frame");
     const frameId = selFrames.length === 1 ? selFrames[0].id : (B.frameAt ?? null);
@@ -515,7 +528,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     return view;
   }
   function deleteSavedView(viewId) {
-    if (S.role !== "presenter" || !S.may()) return false;
+    if (S.role !== "presenter" || !mayEdit()) return false;
     const ok = S.act("board", e => e.setAppState({ views: deleteView(e.doc, viewId) }), { settings: true });
     if (!ok) return false;
     if (ui.localView.activeViewId === viewId) ui.localView = { ...ui.localView, activeViewId: null };
@@ -530,7 +543,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
       views: viewsOf(S.eds.board.doc),
       activeFrameId: S.eds.board.frameAt ?? null,
       localView: resolvedLocalView(),
-      canSave: S.role === "presenter" && S.may(),
+      canSave: S.role === "presenter" && mayEdit(),
     }),
     onJumpFrame: id => { jumpToFrame(id); },
     onSelectView: id => { activateView(id); },
@@ -685,15 +698,15 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     return ok;
   }
   function pasteAtPoint(worldPoint) {
-    if (!S.may()) { toast("View only: nothing is pasted"); return; }
+    if (editStopped("pasted")) return;
     const clip = globalThis.navigator?.clipboard;
     if (typeof clip?.readText === "function") {
       clip.readText().then(text => {
-        if (!S.may()) return;
+        if (editStopped("pasted")) return;
         if (text) pasteText(text, worldPoint);
         else { S.paste(undefined, worldPoint); chromeDirty = true; }
       }).catch(() => {
-        if (!S.may()) return;
+        if (editStopped("pasted")) return;
         S.paste(undefined, worldPoint);
         chromeDirty = true;
       });
@@ -1405,8 +1418,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   document.addEventListener("paste", e => {
     if (!onCanvas(e)) return;
     e.preventDefault();
-    if (!S.may()) return toast("View only: nothing is pasted");
-    if (ui.review) return toast("Comment mode: nothing is pasted");
+    if (editStopped("pasted")) return;
     const files = [...(e.clipboardData?.files ?? [])].filter(f => f.type.startsWith("image/") || f.type.startsWith("video/"));
     if (files.length) return files.forEach(f => (f.type.startsWith("video/") ? addVideoFile(f) : addPicture(f)));
     const text = e.clipboardData?.getData("text/plain");
@@ -1418,7 +1430,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   let pasting = false;
   async function pasteFromClipboard() {
     if (pasting) return false;
-    if (!S.may()) { toast("View only: nothing is pasted"); return false; }
+    if (editStopped("pasted")) return false;
     const clip = globalThis.navigator?.clipboard;
     pasting = true;
     try {
@@ -1432,7 +1444,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
           else toast("Couldn't read clipboard — try Photo / Video");
           return false;
         }
-        if (!S.may()) { toast("View only: nothing is pasted"); return false; }
+        if (editStopped("pasted")) return false;
         const list = Array.isArray(items) ? items : [...(items ?? [])];
         if (!list.length) { toast("Nothing to paste from clipboard"); return false; }
         try {
@@ -1464,7 +1476,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
             const blob = await item.getType("text/plain");
             const text = blob ? await blob.text() : "";
             if (text) {
-              if (!S.may()) { toast("View only: nothing is pasted"); return false; }
+              if (editStopped("pasted")) return false;
               await pasteText(text);
               return true;
             }
@@ -1481,7 +1493,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
         try {
           const text = await clip.readText();
           if (text) {
-            if (!S.may()) { toast("View only: nothing is pasted"); return false; }
+            if (editStopped("pasted")) return false;
             await pasteText(text);
             return true;
           }
@@ -1511,12 +1523,12 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     onDirty: () => { chromeDirty = true; },
   });
   const picker = $("#picker");
-  function openPicker() { if (S.may()) picker.click(); }
-  picker.addEventListener("change", () => { takeFiles([...picker.files]); picker.value = ""; if (S.tool === "image") S.setTool("select"); });
+  function openPicker() { if (!editStopped("added")) picker.click(); }
+  picker.addEventListener("change", () => { if (!editStopped("added")) takeFiles([...picker.files]); picker.value = ""; if (S.tool === "image") S.setTool("select"); });
   $("#canvas").addEventListener("dragover", e => { e.preventDefault(); });
   $("#canvas").addEventListener("drop", e => {
     e.preventDefault();
-    if (!S.may()) return toast("View only: nothing is added");
+    if (editStopped("added")) return;
     takeFiles([...(e.dataTransfer?.files ?? [])], S.eds.board.toWorld(at(e)));
   });
 
@@ -1739,7 +1751,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   const activeStream = () => (S.role === "annotator" ? "notes" : S.active);
   const activeEditor = () => S.eds[activeStream()];
   const undoRedoState = () => {
-    const may = S.may() && !ui.review, ed = activeEditor();
+    const may = mayEdit(), ed = activeEditor();
     return { canUndo: may && (ed?.undoStack?.length ?? 0) > 0, canRedo: may && (ed?.redoStack?.length ?? 0) > 0 };
   };
 
@@ -1873,11 +1885,10 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     });
   }
   function openExcalidrawImport() {
-    if (!S.may()) return;
-    picker.click();
+    openPicker();
   }
   function insertSwimlane() {
-    if (S.role !== "presenter" || !S.may()) return;
+    if (S.role !== "presenter" || editStopped("added")) return;
     /** @type {string[]} */
     let ids = [];
     const acted = S.act("board", ed => {
@@ -1892,7 +1903,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     }
   }
   function insertTable() {
-    if (S.role !== "presenter" || !S.may()) return;
+    if (S.role !== "presenter" || editStopped("added")) return;
     /** @type {string[]} */
     let ids = [];
     const acted = S.act("board", ed => {
@@ -1958,7 +1969,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
       setTheme(next);
       applyUserSettings({ ...userSettings, defaultTheme: next });
     };
-    const toggleGrid = () => { S.act("board", e => e.setAppState({ grid: e.grid ? 0 : 20 }), { settings: true }); chromeDirty = true; };
+    const toggleGrid = () => { editSession.act("board", e => e.setAppState({ grid: e.grid ? 0 : 20 }), { settings: true }); chromeDirty = true; };
     const togglePanel = () => {
       if (S.role === "annotator" && !isPhone()) {
         if (!ui.panel.open) {
@@ -2019,18 +2030,18 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     const boardSection = menuSection("Board", [
       canRenameBoard() ? boardMenuItem("edit", "Rename board", "Rename board", () => startBoardRename()) : null,
       role === "presenter" ? boardMenuItem("export", "Export", "Export SVG / PNG / PDF", toggleExport, { kbd: "⌘⇧E" }) : null,
-      role === "presenter" ? boardMenuItem("importFile", "Import .excalidraw", "Import .excalidraw", openExcalidrawImport, { disabled: !may }) : null,
-      role === "presenter" ? boardMenuItem("mermaid", "Mermaid", "Insert Mermaid", () => openDialog("mermaid", more), { disabled: !may }) : null,
-      role === "presenter" ? boardMenuItem("frame", "Insert swimlane", "Insert swimlane", insertSwimlane, { disabled: !may }) : null,
-      role === "presenter" ? boardMenuItem("grid", "Insert table", "Insert table", insertTable, { disabled: !may }) : null,
-      role === "presenter" ? boardMenuItem("play", "Embed URL", "Embed URL…", () => openDialog("embed", more), { disabled: !may }) : null,
+      role === "presenter" ? boardMenuItem("importFile", "Import .excalidraw", "Import .excalidraw", openExcalidrawImport, { disabled: !mayEdit() }) : null,
+      role === "presenter" ? boardMenuItem("mermaid", "Mermaid", "Insert Mermaid", () => openDialog("mermaid", more), { disabled: !mayEdit() }) : null,
+      role === "presenter" ? boardMenuItem("frame", "Insert swimlane", "Insert swimlane", insertSwimlane, { disabled: !mayEdit() }) : null,
+      role === "presenter" ? boardMenuItem("grid", "Insert table", "Insert table", insertTable, { disabled: !mayEdit() }) : null,
+      role === "presenter" ? boardMenuItem("play", "Embed URL", "Embed URL…", () => openDialog("embed", more), { disabled: !mayEdit() }) : null,
       versions ? boardMenuItem("history", "Version history", "Version history…", () => openVersionsDialog()) : null,
     ]);
     const effKeys = effectiveKeybinds(userSettings);
     const viewSection = menuSection("View", [
       boardMenuItem("frame", "Jump to frame or view", "Jump to frame / view", () => openViewsMenu(), { kbd: formatCombo(effKeys["action.views"]), badge: viewsOf(S.eds.board.doc).length ? String(viewsOf(S.eds.board.doc).length) : "" }),
       boardMenuItem(ui.theme === "dark" ? "sun" : "moon", "Light / dark", ui.theme === "dark" ? "Light theme" : "Dark theme", toggleTheme),
-      role === "presenter" ? boardMenuItem("grid", "Toggle grid", "Snap to grid", toggleGrid, { disabled: !may, kbd: formatCombo(effKeys["action.grid"]), badge: gridOn ? "On" : "", on: gridOn }) : null,
+      role === "presenter" ? boardMenuItem("grid", "Toggle grid", "Snap to grid", toggleGrid, { disabled: !mayEdit(), kbd: formatCombo(effKeys["action.grid"]), badge: gridOn ? "On" : "", on: gridOn }) : null,
       role !== "viewer" ? boardMenuItem("panel", "Side panel", "Side panel", togglePanel, { kbd: formatCombo(effKeys["action.panel"]), badge: ui.panel.open ? "On" : "", on: ui.panel.open }) : null,
       boardMenuItem("settings", "Settings & keybindings", "Settings & keybindings…", () => openSettingsDialog(), { kbd: formatCombo(effKeys["action.settings"]) }),
       boardMenuItem("help", "Help & shortcuts", "Help & shortcuts…", () => openHelp(), { kbd: "?" }),
@@ -2124,7 +2135,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
         : (admin ? h("button.btn.primary.desk-only.header-extra", { "aria-haspopup": "dialog", title: "Share board", "aria-label": "Share board", onclick: () => openAdminShare() }, icon("share", { size: 15 }), "Share") : null),
       role === "annotator" ? h("button.tb.desk-only.header-extra" + (ui.panel.open && isRibbonExpanded() ? ".on" : ""), { title: "Side panel (I)", "aria-label": "Inspector panel", "aria-expanded": String(ui.panel.open && isRibbonExpanded()), onclick: togglePanel }, h("span.ic", {}, icon("panel", { size: 17 })), h("span.k", {}, "I")) : null,
       role === "viewer" ? h("button.tb.header-extra", { title: "Light / dark", "aria-label": "Toggle color theme", "aria-pressed": String(ui.theme === "dark"), onclick: toggleTheme }, h("span.ic", {}, icon(ui.theme === "dark" ? "sun" : "moon", { size: 17 }))) : null,
-      role !== "viewer" ? h("button.tb.phone-only.paste-btn", { title: "Paste from clipboard", "aria-label": "Paste from clipboard", "data-action": "paste", disabled: !may, onclick: () => { pasteFromClipboard(); } }, h("span.ic", {}, icon("paste", { size: 18 }))) : null,
+      role !== "viewer" ? h("button.tb.phone-only.paste-btn", { title: "Paste from clipboard", "aria-label": "Paste from clipboard", "data-action": "paste", disabled: !mayEdit(), onclick: () => { pasteFromClipboard(); } }, h("span.ic", {}, icon("paste", { size: 18 }))) : null,
       h("button.tb.phone-only.overflow-btn", { title: "Board menu", "aria-label": "More options", "aria-haspopup": "dialog", "aria-expanded": String(ui.sheet === "tools"), onclick: e => { setSheet(ui.sheet === "tools" ? null : "tools", { opener: e?.currentTarget }); } }, h("span.ic", {}, icon("menu", { size: 18 }))),
       more, statusPanel, menu);
     closeMoreMenu = e => { if (ui.moreOpen && !actions.contains(e.target)) setMore(false); };
@@ -2299,9 +2310,9 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
         ? h("div.tools.desk-only.island.tool-rail", { "aria-label": "Drawing tools" }, core.map(t => toolButton(t)), extras.length ? h("span.sep") : null, extras.map(t => toolButton(t, ".new")),
             commenter() ? commentButton([h("span.ic", {}, icon("comments", { size: 18 })), h("span.k", {}, formatCombo(effKeys["action.comment"]))]) : null,
             role !== "viewer" ? [h("span.sep"),
-              h("button.tb" + (S.toolLock() ? ".on" : ""), { title: "Keep the tool after drawing (Q)", "aria-label": "Lock tool", "aria-pressed": String(S.toolLock()), disabled: !may, onclick: () => { S.toggleLock(); chromeDirty = true; } }, h("span.ic", {}, icon(S.toolLock() ? "lock" : "unlock", { size: 17 })), h("span.k", {}, "Q")),
-              h("button.tb", { title: "Undo (⌘Z)", "aria-label": "Undo", disabled: !may || !!ui.review, onclick: () => { S.act(activeStream(), e => e.undo()); } }, h("span.ic", {}, icon("undo", { size: 17 }))),
-              h("button.tb", { title: "Redo (⌘⇧Z)", "aria-label": "Redo", disabled: !may || !!ui.review, onclick: () => { S.act(activeStream(), e => e.redo()); } }, h("span.ic", {}, icon("redo", { size: 17 })))] : null)
+              h("button.tb" + (S.toolLock() ? ".on" : ""), { title: "Keep the tool after drawing (Q)", "aria-label": "Lock tool", "aria-pressed": String(S.toolLock()), disabled: !mayEdit(), onclick: () => { S.toggleLock(); chromeDirty = true; } }, h("span.ic", {}, icon(S.toolLock() ? "lock" : "unlock", { size: 17 })), h("span.k", {}, "Q")),
+              h("button.tb", { title: "Undo (⌘Z)", "aria-label": "Undo", disabled: !mayEdit(), onclick: () => { S.act(activeStream(), e => e.undo()); } }, h("span.ic", {}, icon("undo", { size: 17 }))),
+              h("button.tb", { title: "Redo (⌘⇧Z)", "aria-label": "Redo", disabled: !mayEdit(), onclick: () => { S.act(activeStream(), e => e.redo()); } }, h("span.ic", {}, icon("redo", { size: 17 })))] : null)
         : null,
       h("span.spacer"),
       actions,
@@ -2562,9 +2573,9 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
       compactOnly: false,
       phoneDrawer: isCompactPhone(),
       showAuthoring: ui.workspaceMode === "animate" && !isNarrowPhone(),
-      canEdit: S.may(),
-      act: fn => S.act("board", fn),
-      actSettings: fn => S.act("board", fn, { settings: true }),
+      canEdit: mayEdit(),
+      act: fn => editSession.act("board", fn),
+      actSettings: fn => editSession.act("board", fn, { settings: true }),
       onToggleExpand: next => {
         if (ui.workspaceMode === "draw" && next) {
           setWorkspaceMode("animate");
@@ -2591,7 +2602,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   // The notes drawer's list element (kept so rows can be refreshed while the compose box is being typed in).
   const notesRefs = { list: null };
   function notesList(rowsOnly = false) {
-    const N = S.eds.notes, may = S.may();
+    const N = S.eds.notes, may = mayEdit();
     const { notes, labels } = notesInfo(N.doc);
     const label = e => (e.type === "text" ? e.text : labels.get(e.id)?.text) || { freedraw: "Highlight / drawing", image: "Picture", arrow: "Arrow", line: "Line" }[e.type] || "Note";
     const rows = notes.slice(0, 200).map(e => {
@@ -2609,10 +2620,10 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     if (rowsOnly) return list;
     notesRefs.list = list;
     const compose = !may || S.effective === "viewer"
-      ? h("div.hint.compose", {}, S.role === "viewer" ? "Viewers read notes; only annotators and presenters add them." : "Read-only: you can't add or change notes.")
+      ? h("div.hint.compose", {}, S.role === "viewer" ? "Viewers read notes; only annotators and presenters add them." : ui.review ? "Comment mode: leave it to add or change notes." : "Read-only: you can't add or change notes.")
       : h("div.compose", {}, h("textarea.field", { placeholder: "Write a note… it lands at the center of your view", rows: 2, onkeydown: e => {
         e.stopPropagation();
-        if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); const v = e.currentTarget.value.trim(); if (!v) return; const b = S.eds.board; S.placeNote(b.toWorld({ x: b.size.w / 2, y: b.size.h / 2 }), v); e.currentTarget.value = ""; chromeDirty = true; }
+        if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); const v = e.currentTarget.value.trim(); if (!v || editStopped("added")) return; const b = S.eds.board; S.placeNote(b.toWorld({ x: b.size.w / 2, y: b.size.h / 2 }), v); e.currentTarget.value = ""; chromeDirty = true; }
       } }));
     return [list, compose];
   }
@@ -2727,24 +2738,24 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     let initialFocus = null;
     if (ui.sheet === "tools") {
       // Every write here passes S.setTool / S.may: read-only greys and refuses it (p6-mockv round 2, MEDIUM).
-      const may = S.may();
+      const may = S.may(), edits = mayEdit();
       const quickActions = S.role !== "viewer"
         ? h("div.sheet-actions", {},
-            h("button.btn.sheet-action", { disabled: !may, "data-action": "paste", "aria-label": "Paste from clipboard", onclick: () => { pasteFromClipboard().then(ok => { if (ok && ui.sheet === "tools") setSheet(null, { restore: false }); }); } }, icon("paste", { size: 18 }), "Paste"),
-            h("button.btn.sheet-action", { disabled: !may, "data-action": "media", "aria-label": "Insert photo or video", onclick: () => { openPicker(); setSheet(null, { restore: false }); } }, icon("image", { size: 18 }), "Photo / Video"))
+            h("button.btn.sheet-action", { disabled: !edits, "data-action": "paste", "aria-label": "Paste from clipboard", onclick: () => { pasteFromClipboard().then(ok => { if (ok && ui.sheet === "tools") setSheet(null, { restore: false }); }); } }, icon("paste", { size: 18 }), "Paste"),
+            h("button.btn.sheet-action", { disabled: !edits, "data-action": "media", "aria-label": "Insert photo or video", onclick: () => { openPicker(); setSheet(null, { restore: false }); } }, icon("image", { size: 18 }), "Photo / Video"))
         : null;
       const gridOn = Boolean(S.eds.board.grid);
       body = h("div.scroll", {}, quickActions, h("div.tool-grid", {}, [...TOP_OF_MORE[S.role] ?? [], ...toolsFor(S.role).map(t => t.id)].filter((id, i, all) => all.indexOf(id) === i).map(T).map(t => h("button.tb" + (toolOn(t.id) ? ".on" : ""), { disabled: t.id !== "hand" && !may, "data-tool": t.id, "aria-label": phoneToolName(t), "aria-pressed": String(toolOn(t.id)), onclick: () => { pickTool(t.id); if (t.id === "image") openPicker(); setSheet(null, { restore: false }); } }, h("span.ic", {}, icon(t.id, { size: 20 })), t.name)),
         S.role === "annotator" ? h("button.tb", { "aria-haspopup": "dialog", "aria-label": "Style and properties", onclick: () => setSheet("panel") }, h("span.ic", {}, icon("panel", { size: 20 })), "Style") : null,
         canRenameBoard() ? h("button.tb", { "aria-label": "Rename board", onclick: e => { startBoardRename(e?.currentTarget ?? null); } }, h("span.ic", {}, icon("edit", { size: 20 })), "Rename") : null,
         S.role === "presenter" ? [
-          h("button.tb", { disabled: !may, "aria-haspopup": "dialog", onclick: () => openDialog("mermaid") }, h("span.ic", {}, icon("mermaid", { size: 20 })), "Mermaid"),
-          h("button.tb", { disabled: !may, "aria-label": "Insert swimlane", title: "Insert swimlane", onclick: () => { insertSwimlane(); setSheet(null, { restore: false }); } }, h("span.ic", {}, icon("frame", { size: 20 })), "Swimlane"),
-          h("button.tb", { disabled: !may, "aria-label": "Insert table", title: "Insert table", onclick: () => { insertTable(); setSheet(null, { restore: false }); } }, h("span.ic", {}, icon("grid", { size: 20 })), "Table"),
-          h("button.tb", { disabled: !may, "aria-haspopup": "dialog", "aria-label": "Embed URL", title: "Embed / Link URL…", onclick: () => openDialog("embed") }, h("span.ic", {}, icon("play", { size: 20 })), "Embed / URL"),
+          h("button.tb", { disabled: !edits, "aria-haspopup": "dialog", onclick: () => openDialog("mermaid") }, h("span.ic", {}, icon("mermaid", { size: 20 })), "Mermaid"),
+          h("button.tb", { disabled: !edits, "aria-label": "Insert swimlane", title: "Insert swimlane", onclick: () => { insertSwimlane(); setSheet(null, { restore: false }); } }, h("span.ic", {}, icon("frame", { size: 20 })), "Swimlane"),
+          h("button.tb", { disabled: !edits, "aria-label": "Insert table", title: "Insert table", onclick: () => { insertTable(); setSheet(null, { restore: false }); } }, h("span.ic", {}, icon("grid", { size: 20 })), "Table"),
+          h("button.tb", { disabled: !edits, "aria-haspopup": "dialog", "aria-label": "Embed URL", title: "Embed / Link URL…", onclick: () => openDialog("embed") }, h("span.ic", {}, icon("play", { size: 20 })), "Embed / URL"),
           h("button.tb", { "aria-haspopup": "dialog", onclick: () => openDialog("export") }, h("span.ic", {}, icon("export", { size: 20 })), "Export"),
-          h("button.tb", { disabled: !may, "aria-label": "Import .excalidraw", title: "Import .excalidraw / .drawio", onclick: () => { openExcalidrawImport(); setSheet(null, { restore: false }); } }, h("span.ic", {}, icon("importFile", { size: 20 })), "Import"),
-          h("button.tb" + (gridOn ? ".on" : ""), { disabled: !may, "aria-label": "Toggle grid", "aria-pressed": String(gridOn), onclick: () => { S.act("board", e => e.setAppState({ grid: e.grid ? 0 : 20 }), { settings: true }); chromeDirty = true; } }, h("span.ic", {}, icon("grid", { size: 20 })), "Grid"),
+          h("button.tb", { disabled: !edits, "aria-label": "Import .excalidraw", title: "Import .excalidraw / .drawio", onclick: () => { openExcalidrawImport(); setSheet(null, { restore: false }); } }, h("span.ic", {}, icon("importFile", { size: 20 })), "Import"),
+          h("button.tb" + (gridOn ? ".on" : ""), { disabled: !edits, "aria-label": "Toggle grid", "aria-pressed": String(gridOn), onclick: () => { editSession.act("board", e => e.setAppState({ grid: e.grid ? 0 : 20 }), { settings: true }); chromeDirty = true; } }, h("span.ic", {}, icon("grid", { size: 20 })), "Grid"),
         ] : null,
         share && S.canShare
           ? h("button.tb", { "aria-haspopup": "dialog", onclick: () => { setSheet(null, { restore: false }); openShareDialog(); } }, h("span.ic", {}, icon("share", { size: 20 })), "Share")
@@ -2754,7 +2765,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
         h("button.tb", { "aria-haspopup": "dialog", "aria-label": "Jump to frame or view", onclick: () => { setSheet(null, { restore: false }); openViewsMenu(); } }, h("span.ic", {}, icon("frame", { size: 20 })), "Views"),
         h("button.tb", { "aria-haspopup": "dialog", "aria-label": "Settings & keybindings", onclick: () => { setSheet(null, { restore: false }); openSettingsDialog(); } }, h("span.ic", {}, icon("settings", { size: 20 })), "Settings"),
         h("button.tb", { "aria-haspopup": "dialog", "aria-label": "Help & shortcuts", onclick: () => { setSheet(null, { restore: false }); openHelp(); } }, h("span.ic", {}, icon("help", { size: 20 })), "Help"),
-        S.role !== "viewer" ? h("button.tb" + (S.toolLock() ? ".on" : ""), { disabled: !may, "aria-pressed": String(S.toolLock()), onclick: () => { S.toggleLock(); chromeDirty = true; } }, h("span.ic", {}, icon(S.toolLock() ? "lock" : "unlock", { size: 20 })), "Lock tool") : null,
+        S.role !== "viewer" ? h("button.tb" + (S.toolLock() ? ".on" : ""), { disabled: !edits, "aria-pressed": String(S.toolLock()), onclick: () => { S.toggleLock(); chromeDirty = true; } }, h("span.ic", {}, icon(S.toolLock() ? "lock" : "unlock", { size: 20 })), "Lock tool") : null,
         h("button.tb", { "aria-label": "Toggle color theme", title: "Light / dark", "aria-pressed": String(ui.theme === "dark"), onclick: () => { const next = ui.theme === "dark" ? "light" : "dark"; setTheme(next); applyUserSettings({ ...userSettings, defaultTheme: next }); } }, h("span.ic", {}, icon(ui.theme === "dark" ? "sun" : "moon", { size: 20 })), ui.theme === "dark" ? "Light" : "Dark"),
         onLogout ? h("button.tb", { "aria-label": "Sign out", title: "Sign out", "data-action": "logout", onclick: () => { setSheet(null, { restore: false }); onLogout(); } }, h("span.ic", {}, icon("logout", { size: 20 })), "Sign out") : null));
     } else if (ui.sheet === "actions") {
@@ -2884,7 +2895,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     chromeDirty = true;
   };
   const panelNodes = (inSheet = false) => renderPanel(null, {
-    session: S, state: ui.panel, h, inSheet, workspaceMode: ui.workspaceMode, library: ui.library, setLibrary, setState: setPanel,
+    session: editSession, state: ui.panel, h, inSheet, workspaceMode: ui.workspaceMode, library: ui.library, setLibrary, setState: setPanel,
     prefs, canvas, clock, colorPicker: ui.colorPicker, colorPickerState: ui.colorPickerState,
     setColorPicker: prop => { cancelActiveSampler(); ui.colorPicker = prop; chromeDirty = true; },
     ribbonExpanded: inSheet ? true : isRibbonExpanded(),
@@ -2904,7 +2915,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   // `help-dialog.js`, `views-menu.js`, `settings-dialog.js`, `versions-dialog.js`, and `move.js`;
   // `dismissOverlays()` + `hasOpenDialog()` coordinate both via `a11y.js` without collision.
   const boardDialogs = createBoardDialogs({
-    S,
+    S: editSession,
     ui,
     board,
     canvas,
@@ -3083,7 +3094,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     } });
     const top = panel.scrollTop;
     replace(panel, edge, panelNodes());
-    panel.classList.toggle("ro", !S.may());
+    panel.classList.toggle("ro", !mayEdit());
     panel.scrollTop = top;
     return true;
   }

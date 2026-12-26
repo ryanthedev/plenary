@@ -111,6 +111,49 @@ test("nothing but records is written: keys, paste, right-click, a long press and
   } finally { globalThis.open = open; }
 });
 
+test("no button pastes or inserts either: the More sheet, the top bar, the panel, the notes list and the dialogs", async () => {
+  const x = setup({ phone: true }), had = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  let reads = 0, picked = 0;
+  Object.defineProperty(globalThis, "navigator", { value: { clipboard: { readText: async () => { reads++; return "hello"; } } }, configurable: true, writable: true });
+  x.page.byId.picker.click = () => { picked++; };
+  const settle = async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); x.step(); };
+  const more = () => { if (x.ui.sheet !== "tools") { x.page.byId.dock.all().find(e => e.getAttribute("data-dock-more")).click(); x.step(); } return x.page.byId.sheet; };
+  const by = (root, k, v) => root().all().find(e => e.tagName === "BUTTON" && e.getAttribute(k) === v), top = () => x.page.byId.topbar;
+  const routes = [
+    [more, "data-action", "paste"], [more, "data-action", "media"], [more, "aria-label", "Insert swimlane"], [more, "aria-label", "Insert table"],
+    [more, "aria-label", "Embed URL"], [more, "aria-label", "Import .excalidraw"], [more, "aria-label", "Toggle grid"],
+    [top, "data-action", "paste"], [top, "aria-label", "Import .excalidraw"], [top, "aria-label", "Mermaid"], [top, "aria-label", "Insert swimlane"],
+    [top, "aria-label", "Insert table"], [top, "aria-label", "Embed URL"], [top, "aria-label", "Toggle grid"],
+  ];
+  try {
+    for (const [root, k, v] of routes) expect([v, by(root, k, v).disabled]).toEqual([v, false]);
+    x.ui.sheet = null; x.button().click(); x.step(); x.sent.length = 0;
+    const doc = JSON.stringify(x.S.eds.board.doc.live());
+    for (const [root, k, v] of routes) {
+      const b = by(root, k, v);
+      expect([v, b.disabled]).toEqual([v, true]);
+      if (v !== "Embed URL" && v !== "Mermaid") { b.disabled = false; b.click(); await settle(); }          // pressed all the same (a press that was under way)
+    }
+    expect(x.page.byId.toast.textContent).toMatch(/^Comment mode: nothing is /);
+    x.page.byId.picker.files = [{ name: "a.png", type: "image/png" }]; x.page.byId.picker.fire("change");
+    x.page.byId.canvas.fire("drop", { dataTransfer: { files: [{ name: "a.png", type: "image/png" }] }, clientX: 5, clientY: 5 });
+    // A dialog that was open already.
+    x.app.openDialog("mermaid"); x.step();
+    expect(x.page.byId.dialogs.all().find(e => e.classList.contains("primary")).disabled).toBe(true);
+    x.key("Escape"); x.ui.dialog = null; x.ui.sheet = "panel"; x.ui.library = [{ id: "i", name: "Box", elements: [makeElement("rectangle", { id: "b", width: 10, height: 10 })] }]; x.app.setPanel({ type: "tab", id: "library" }); x.step();
+    const lib = x.page.byId.sheet.all().filter(e => /^Insert Box/.test(e.getAttribute("title") ?? ""));
+    expect(lib.length).toBeGreaterThan(0);
+    for (const b of lib) { expect(b.disabled).toBe(true); b.disabled = false; b.click(); }
+    x.ui.sheet = "notes"; x.app.setPanel({ type: "open" }); x.step();
+    expect(x.page.byId.sheet.all().some(e => e.tagName === "TEXTAREA")).toBe(false);
+    expect([reads, picked, JSON.stringify(x.S.eds.board.doc.live()), x.S.eds.notes.doc.live().length, Boolean(x.S.eds.board.grid), x.sent]).toEqual([0, 0, doc, 0, false, []]);
+    // Out of the mode they work again.
+    x.ui.sheet = null; x.ui.review = "comment"; x.button().click(); x.step();
+    by(more, "data-action", "media").click(); x.step(); expect(picked).toBe(1);
+    by(more, "aria-label", "Insert table").click(); x.step(); expect(x.sent).toContain("board");
+  } finally { if (had) Object.defineProperty(globalThis, "navigator", had); }
+});
+
 test("with a thread open a tap only closes it; Escape closes the composer first, then leaves", () => {
   const x = setup(); x.key("j");
   x.tap(100, 75); x.send("one");

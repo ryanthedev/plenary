@@ -183,6 +183,56 @@ export function hitTest(doc, p, tol = 6, opts) {
   return best;
 }
 
+// ── loops (freehand selection) ──
+// Points are [x, y]; a polygon's last point joins its first.
+
+// Is `p` inside the polygon `loop`? By winding, so a loop that overlaps itself (an end drawn past the start, a second
+// turn round the same things) has no holes where it was drawn over twice.
+export function insideLoop(p, loop) {
+  const x = p[0], y = p[1];
+  let turns = 0;
+  for (let i = 0, j = loop.length - 1; i < loop.length; j = i++) {
+    const a = loop[j], b = loop[i], side = (b[0] - a[0]) * (y - a[1]) - (x - a[0]) * (b[1] - a[1]);
+    if (a[1] <= y) { if (b[1] > y && side > 0) turns++; }
+    else if (b[1] <= y && side < 0) turns--;
+  }
+  return turns !== 0;
+}
+
+// Does the segment a–b cross or touch the polyline `pts`?
+export function crossesPolyline(a, b, pts) {
+  for (let i = 1; i < pts.length; i++) if (segmentsIntersect(a, b, pts[i - 1], pts[i])) return true;
+  return false;
+}
+
+// Does the polygon `loop` enclose or cross the polyline `pts`?
+export function loopTouches(loop, pts) {
+  if (!pts.length || !loop.length) return false;
+  for (let i = 0, j = loop.length - 1; i < loop.length; j = i++) if (crossesPolyline(loop[j], loop[i], pts)) return true;
+  return insideLoop(pts[0], loop);
+}
+
+// The element's outline as drawn, as a polyline (a closed shape repeats its first point): a line's own path, a shape's
+// rotated sides, a label's text box where it is painted. Null for a label without a host or without text.
+const ELLIPSE_STEPS = 32;
+export function outlinePoints(doc, el) {
+  if (isLinear(el)) return drawnPoints(doc, el);
+  let b, c, a;
+  if (isLabel(el)) {
+    const host = doc.get(el.containerId), box = host && el.text ? labelBox(doc, el, host) : null;
+    if (!box) return null;
+    b = { x: box.x, y: box.y, w: box.width, h: box.height }; a = angleOf(host);
+  } else { b = bbox(el); a = angleOf(el); }
+  c = center(b);
+  const rx = b.w / 2, ry = b.h / 2, out = [];
+  const add = (x, y) => { const p = rotate({ x: c.x + x, y: c.y + y }, c, a); out.push([p.x, p.y]); };
+  if (el.type === "ellipse") for (let i = 0; i < ELLIPSE_STEPS; i++) { const t = i / ELLIPSE_STEPS * Math.PI * 2; add(Math.cos(t) * rx, Math.sin(t) * ry); }
+  else if (el.type === "diamond") { add(0, -ry); add(rx, 0); add(0, ry); add(-rx, 0); }
+  else { add(-rx, -ry); add(rx, -ry); add(rx, ry); add(-rx, ry); }
+  out.push(out[0]);
+  return out;
+}
+
 // The topmost shape whose box contains p (arrow binding targets).
 export function shapeAt(doc, p, except) {
   const els = spatialIndex(doc).queryPoint(p.x, p.y, 20);

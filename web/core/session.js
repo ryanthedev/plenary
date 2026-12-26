@@ -25,6 +25,7 @@ import { uiRole, mayUseTool, streamFor, canEdit, viewKey, clipboardKey, settings
 
 export const NOTE = { width: 190, height: 96, fill: "#ffec99" };
 export const HIGHLIGHT = { strokeColor: "#fab005", strokeWidth: 16, opacity: 40, roughness: 0, strokeStyle: "solid" };
+const LOCKED = "That note is someone else's: locked";
 const ORDER = { viewer: 0, annotator: 1, presenter: 2 };
 
 /**
@@ -340,10 +341,54 @@ export function createSession({ join, fetchSnapshot = null, uploadBlob = null, f
 
   // ── pointer ──
   const world = p => eds.board.toWorld(p);
-  function noteHit(p) {
+  // The kind of pointer is the press's own: the other stream's Editor may not have seen a finger yet.
+  function noteHit(p, m) {
     const w = world(p), n = eds.notes;
-    return hitTest(n.doc, w, n.tol()) ?? shapeAt(n.doc, w);
+    return hitTest(n.doc, w, n.tol(m.pointerType ?? "mouse")) ?? shapeAt(n.doc, w);
   }
+  // What a press with Select set aside until its release: the selection from before it (for a cancel), and what a tap
+  // does that a drag from the same spot does not: select the note around it, or say that it is someone else's.
+  /** @type {{ active: string, sel: Record<string, Set<string>>, tapNote: string | null, locked: boolean } | null} */
+  let press = null;
+  const selecting = () => !!s.gesture && eds[s.gesture].selecting();
+  /** Is a selection box or loop being drawn? */
+  s.selecting = selecting;
+  // A cancelled box or loop leaves both streams' selections as they were before the press.
+  function restoreSelection() {
+    if (!press) return;
+    for (const st of ["board", "notes"]) { const ed = eds[st]; ed.sel = new Set(press.sel[st]); ed.pruneSel(); ed.changed(); }
+    s.active = press.active; press = null;
+    prune();
+  }
+  /** Runs an Editor call that may cancel the box or loop being drawn; returns whether it did. */
+  function mayCancel(fn) {
+    const was = selecting();
+    fn();
+    const cancelled = was && !selecting();
+    if (cancelled) restoreSelection();
+    return cancelled;
+  }
+  /** Escape while a selection box or loop is being drawn: drop it, keep the earlier selection. False if there is none. */
+  s.cancelSelect = () => mayCancel(() => { if (selecting()) eds[s.gesture].cancelGesture(); });
+
+  // Which stream a presenter's press with Select goes to. Notes paint on top, so a note there wins; the empty middle
+  // of an unfilled one is only a tap's (see tapNote), as within one stream.
+  function routeSelect(p, m) {
+    const b = eds.board, n = eds.notes, w = world(p), type = m.pointerType ?? "mouse";
+    if (n.sel.size && n.handleAt(p, type)) return "notes";
+    if (n.grabsAt(w, type)) return "notes";
+    if (b.grabsAt(w, type)) return "board";
+    if (m.clickCount >= 2) return noteHit(p, m) ? "notes" : "board";
+    return n.sel.size && (m.shift || n.inSelBox(w, type)) ? "notes" : "board";   // move the selected notes, or add to them
+  }
+  // A presenter's box or loop starts on the board; where it takes nothing there, it takes notes.
+  function selectNotes() {
+    const b = eds.board, n = eds.notes;
+    if (s.role !== "presenter" || s.gesture !== "board" || !b.selecting() || !b.g.dragged) return;
+    const ids = b.sel.size || !s.paintedEditors().includes(n) ? [] : n.pickIn(b.g);
+    n.sel = new Set(ids); n.changed();
+  }
+
   s.pointerDown = (p, m = {}) => {
     const ro = !may();
     eds.board.readOnly = ro; eds.notes.readOnly = ro;
@@ -352,23 +397,30 @@ export function createSession({ join, fetchSnapshot = null, uploadBlob = null, f
       const ed = eds[s.gesture];
       eds.board.cancelCamera(); eds.notes.cancelCamera();
       if (s.gesture === "notes" && s.tool === "arrow" && s.effective !== "presenter") m = { ...m, cmd: true };
-      ed.pointerDown(p, m); prune(); s.syncView(s.gesture);
+      mayCancel(() => ed.pointerDown(p, m)); prune(); s.syncView(s.gesture);
       return;
     }
+    press = null;
     eds.board.cancelCamera(); eds.notes.cancelCamera();
     const pan = m.button === "middle" || m.space || s.tool === "hand" || ro;
     if (pan) { s.gesture = s.active; const ed = eds[s.active]; const t = ed.tool; ed.tool = "hand"; ed.pointerDown(p, m); ed.tool = t; return; }
     if (s.tool === "note") { s.gesture = null; s.placeNote(world(p)); return; }
     if (s.tool === "image") { s.gesture = null; return; }
     // Presenters' Select reaches notes too (notes paint on top, so they win the hit).
+    if (s.tool === "select") press = { active: s.active, sel: { board: new Set(eds.board.sel), notes: new Set(eds.notes.sel) }, tapNote: null, locked: false };
     if (s.role === "presenter" && s.tool === "select" && !eds.notes.text && !eds.board.text) {
-      const into = eds.notes.sel.size && eds.notes.handleAt(p, m.pointerType) ? "notes" : noteHit(p) ? "notes" : "board";
+      const into = routeSelect(p, m);
+      if (into === "board" && !eds.board.grabsAt(world(p), m.pointerType ?? "mouse")) press.tapNote = noteHit(p, m)?.id ?? null;
       if (into !== s.active) { eds[s.active].select([]); s.active = into; }
     }
     const ed = eds[s.active];
     if (s.active === "notes" && s.effective !== "presenter") {
-      const hit = noteHit(p);
-      if (hit && (s.tool === "select" || s.tool === "text") && !s.isMine(isLabel(hit) && hit.containerId ? hit.containerId : hit.id) && !s.isMine(hit.id)) { s.flash = "That note is someone else's: locked"; s.gesture = null; onChange(); return; }
+      const hit = noteHit(p, m);
+      if (hit && (s.tool === "select" || s.tool === "text") && !s.isMine(isLabel(hit) && hit.containerId ? hit.containerId : hit.id) && !s.isMine(hit.id)) {
+        // In the empty middle of someone else's shape a drag selects as from any empty spot; only a tap is refused.
+        if (press && !(m.clickCount >= 2) && !eds.notes.grabsAt(world(p), m.pointerType ?? "mouse")) press.locked = true;
+        else { s.flash = LOCKED; s.gesture = null; press = null; onChange(); return; }
+      }
       if (s.tool === "arrow") m = { ...m, cmd: true };             // never bind: binding writes the target's boundElements
     }
     s.gesture = s.active;
@@ -378,18 +430,25 @@ export function createSession({ join, fetchSnapshot = null, uploadBlob = null, f
   s.pointerMove = (p, m = {}) => {
     const ed = eds[s.gesture ?? s.active];
     if (s.gesture === "notes" && s.tool === "arrow" && s.effective !== "presenter") m = { ...m, cmd: true };
-    ed.pointerMove(p, m); prune(); s.syncView(s.gesture ?? s.active);
+    ed.pointerMove(p, m); selectNotes(); prune(); s.syncView(s.gesture ?? s.active);
   };
   s.pointerUp = (p, m = {}) => {
     const ed = eds[s.gesture ?? s.active];
     if (s.gesture === "notes" && s.tool === "arrow" && s.effective !== "presenter") m = { ...m, cmd: true };
+    const tap = !!press && !!s.gesture && ed.pointers.has(m.pointerId ?? 0) && ed.isTap(p), fromBoard = s.gesture === "board" && selecting();
     prune(); ed.pointerUp(p, m); prune(); s.syncView(s.gesture ?? s.active);
+    if (tap && press.locked) { restoreSelection(); s.flash = LOCKED; onChange(); }
+    else if (tap && press.tapNote) {
+      const n = eds.notes, note = n.doc.get(press.tapNote);
+      if (note) { eds.board.select([]); s.active = "notes"; n.pick(note); }
+    } else if (fromBoard && eds.notes.sel.size && !eds.board.sel.size) s.active = "notes";   // the box or loop took notes
+    if (!ed.g) press = null;
     if (ed.pointers.size === 0) s.gesture = null;
     if (ed.tool === "select" && s.tool !== "select" && s.tool !== "highlighter" && !ed.toolLock && !["note", "image", "hand"].includes(s.tool)) { s.tool = "select"; onChange(); }
   };
   s.pointerCancel = (p, m = {}) => {
     const ed = eds[s.gesture ?? s.active];
-    ed.pointerCancel(p, m); prune(); s.syncView(s.gesture ?? s.active);
+    mayCancel(() => ed.pointerCancel(p, m)); prune(); s.syncView(s.gesture ?? s.active);
     if (ed.pointers.size === 0) s.gesture = null;
   };
   s.wheel = (d, p, m = {}) => { eds.board.cancelCamera(); eds.notes.cancelCamera(); eds[s.active].wheel(d, p, m); s.syncView(); };
@@ -514,6 +573,7 @@ export function createSession({ join, fetchSnapshot = null, uploadBlob = null, f
     if (ed.text) return ed.key(key, m);
     if (clipboardKey(key, m)) return false;
     const k = String(key).toLowerCase();
+    if (k === "escape" && s.cancelSelect()) return true;
     if (!may()) {
       if (!viewKey(k, m)) return k === "escape";                     // swallowed: nothing a viewer presses writes
       if (k === "h") return s.setTool("hand");

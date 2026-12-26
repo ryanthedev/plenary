@@ -253,6 +253,7 @@ export function createHelpDialog({
       helpRow("Undo / Redo", null, rawKbd(formatCombo("Mod+Z", { mac })), rawKbd(formatCombo("Mod+Shift+Z", { mac }))),
       helpRow("Copy / Cut / Paste / Duplicate", null, rawKbd(formatCombo("Mod+C", { mac })), rawKbd(formatCombo("Mod+X", { mac })), rawKbd(formatCombo("Mod+V", { mac })), rawKbd(formatCombo("Mod+D", { mac }))),
       helpRow("Alt-drag duplicate", "Hold Option/Alt while dragging selection", rawKbd(mac ? "⌥+Drag" : "Alt+Drag")),
+      helpRow("Lasso select", "Hold Option/Alt while dragging from an empty spot; on a phone, Select always draws a loop", rawKbd(mac ? "⌥+Drag" : "Alt+Drag")),
       helpRow("Select all / Delete", null, rawKbd(formatCombo("Mod+A", { mac })), rawKbd("⌫ / Del")),
       helpRow("Edit label / Commit text", null, rawKbd("Enter"), rawKbd(formatCombo("Mod+Enter", { mac }))),
       helpRow("Nudge 2px / 20px", null, rawKbd("Arrows"), rawKbd("⇧+Arrows")),

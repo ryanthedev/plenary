@@ -189,14 +189,16 @@ export function hitTest(doc, p, tol = 6, opts) {
 // Is `p` inside the polygon `loop`? By winding, so a loop that overlaps itself (an end drawn past the start, a second
 // turn round the same things) has no holes where it was drawn over twice.
 export function insideLoop(p, loop) {
-  const x = p[0], y = p[1];
   let turns = 0;
-  for (let i = 0, j = loop.length - 1; i < loop.length; j = i++) {
-    const a = loop[j], b = loop[i], side = (b[0] - a[0]) * (y - a[1]) - (x - a[0]) * (b[1] - a[1]);
-    if (a[1] <= y) { if (b[1] > y && side > 0) turns++; }
-    else if (b[1] <= y && side < 0) turns--;
-  }
+  for (let i = 0, j = loop.length - 1; i < loop.length; j = i++) turns += turnAround(p, loop[j], loop[i]);
   return turns !== 0;
+}
+// What the edge a–b adds to the winding number of a polygon around `p`: 1, -1 or 0. `p` is inside when they don't add up to 0.
+export function turnAround(p, a, b) {
+  const y = p[1];
+  if (a[1] <= y === b[1] <= y) return 0;
+  const side = (b[0] - a[0]) * (y - a[1]) - (p[0] - a[0]) * (b[1] - a[1]);
+  return a[1] <= y ? (side > 0 ? 1 : 0) : side < 0 ? -1 : 0;
 }
 
 // Does the segment a–b cross or touch the polyline `pts`?

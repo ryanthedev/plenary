@@ -92,7 +92,7 @@ export class Editor {
     this.g = null;               // the gesture in progress
     /** @type {{ g: any, pick: RegionPick } | null} */
     this.region = null;          // what the selection gesture in progress picks (see pickIn)
-    this.pointers = new Map();   // M5: active pointers: pointerId → { x, y, type, pressure, t }
+    this.pointers = new Map();   // M5: active pointers: pointerId → { x, y, x0, y0, far, type, pressure, t }; far: how far it got from x0, y0
     this.mt = null;              // M5: multi-touch tap/pinch session state
     this.lastPointerType = "mouse";
     this.lastPenUpAt = -Infinity;
@@ -245,11 +245,11 @@ export class Editor {
     for (const id of ids) this.sel.add(id);
     this.changed();
   }
-  // Clicking one member of a group picks the whole (outermost) group.
-  withGroup(el) {
-    const g = el.groupIds?.[el.groupIds.length - 1];
-    return g ? this.doc.live().filter(e => e.groupIds?.includes(g)).map(e => e.id) : [el.id];
-  }
+  // Clicking one member of a group picks what shows of the whole (outermost) group.
+  withGroup(el) { return this.doc.pickedWith(el); }
+  // Of these ids, those that are still there and on a layer that shows: what an earlier selection may bring back.
+  stillSeen(ids) { return [...ids].filter(id => { const el = this.doc.get(id); return el && this.doc.isLayerVisible(layerOf(el)); }); }
+  restoreSel(ids) { this.sel = new Set(this.stillSeen(ids)); this.changed(); }
   selBox() { const els = this.selected().filter(e => !isLabel(e)); return els.length ? unionBox(els.map(e => bounds(e, this.doc))) : null; }
 
   // One rotated shape is resized and outlined in its own frame; anything else uses the axis-aligned box.
@@ -373,7 +373,7 @@ export class Editor {
         this.onOp({ elements: [], transient: true });
       }
     }
-    if (g.kind === "marquee") { this.sel = new Set(g.prior); this.region = null; }
+    if (g.kind === "marquee") { this.restoreSel(g.prior); this.region = null; }
     if (g.kind === "erase") this.erasing.clear();
     if (g.kind === "laser" && g.laserStart != null) this.laser.length = Math.min(this.laser.length, g.laserStart);
     this.pruneSel();
@@ -412,7 +412,7 @@ export class Editor {
     // so they never interrupt, cancel, or zoom an active pen stroke.
     if (type === "touch" && this.isPenActive()) return;
 
-    this.pointers.set(pid, { x: p.x, y: p.y, type, pressure, t: now, lastT: now });
+    this.pointers.set(pid, { x: p.x, y: p.y, x0: p.x, y0: p.y, far: 0, type, pressure, t: now, lastT: now });
 
     // Palm rejection (grace window): for 300 ms after pen up, suppress single-finger touch
     // while still allowing 2-finger touch pan/zoom.
@@ -423,13 +423,14 @@ export class Editor {
     if (mtPointers) {
       this.cancelCamera();
       if (this.text) this.commitText();
-      let committedPrev = false;
+      // A finger that had already gone past a tap's reach was panning, selecting or drawing: these fingers are no tap.
+      let committedPrev = !this.mt && mtPointers.some(([, pt]) => pt.far >= this.dragSlop(pt.type));
       if (this.g && this.g.kind !== "pinch" && this.g.kind !== "pinch-tail") {
         const dt = now - (this.downAt?.t ?? 0);
         const moved = this.g.maxMove ?? Math.hypot((this.g.last?.x ?? p.x) - (this.downAt?.p.x ?? p.x), (this.g.last?.y ?? p.y) - (this.downAt?.p.y ?? p.y));
-        if (this.g.kind === "pan") { this.g = null; this.clearSnapPreview(); if (moved >= MT_TAP_SLOP) committedPrev = true; }
+        if (this.g.kind === "pan") { this.g = null; this.clearSnapPreview(); }
         // Two fingers pan and zoom: a box or loop begun by the first one was not meant.
-        else if (this.g.kind === "marquee") { this.cancelGesture(); if (moved >= MT_TAP_SLOP) committedPrev = true; }
+        else if (this.g.kind === "marquee") { this.cancelGesture(); }
         else if (dt < STRAY_DOT_MS && moved < STRAY_DOT_PX) { this.cancelGesture(); }
         else if (this.g.kind !== "poly") { const prev = this.g; this.g = null; this.guides = []; this.clearSnapPreview(); this.finishSingleGesture(prev, prev.last ?? p, {}); committedPrev = true; }
       }
@@ -606,7 +607,7 @@ export class Editor {
     if (m.lasso) g.lasso = true;   // from here on: letting go of the key first must not undo the loop
     const last = g.path[g.path.length - 1];
     if (Math.hypot(w.x - last[0], w.y - last[1]) * this.view.scale >= LOOP_STEP) g.path.push([w.x, w.y]);
-    this.sel = new Set([...g.base, ...this.pickIn(g)]);
+    this.sel = new Set([...this.stillSeen(g.base), ...this.pickIn(g)]);
     this.changed();
   }
 
@@ -648,7 +649,7 @@ export class Editor {
     const type = m.pointerType ?? tracked?.type ?? this.lastPointerType;
     if (type === "touch" && this.isPenActive()) return;
     const pressure = typeof m.pressure === "number" && Number.isFinite(m.pressure) ? m.pressure : null;
-    if (tracked) { tracked.x = p.x; tracked.y = p.y; tracked.lastT = now; if (pressure != null) tracked.pressure = pressure; }
+    if (tracked) { tracked.x = p.x; tracked.y = p.y; tracked.far = Math.max(tracked.far, Math.hypot(p.x - tracked.x0, p.y - tracked.y0)); tracked.lastT = now; if (pressure != null) tracked.pressure = pressure; }
 
     if (this.mt) {
       const st = this.mt.starts.get(pid);

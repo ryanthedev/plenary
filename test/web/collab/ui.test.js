@@ -739,3 +739,24 @@ test("phone sheet: the heading says what the thread is on, and has a name, when 
     expect(dom.root.find(e => e.getAttribute("data-fk") === "heading").getAttribute("aria-label")).toBe("Comment thread: resolved by Maya");
   } finally { proto.focus = orig; collab.destroy(); }
 });
+
+test("popover: Return is a new line where the primary pointer is a finger, and sends with a mouse", () => {
+  const was = Object.getOwnPropertyDescriptor(globalThis, "matchMedia");
+  let coarse = true;
+  globalThis.matchMedia = /** @type {any} */ (q => ({ matches: q === "(pointer: coarse)" && coarse }));
+  try {
+    const { port, collab } = setup("commenter", {}, { isMobile: () => false });
+    const press = (name, o = {}) => { let kept = true; box(name).dispatch("keydown", { key: "Enter", preventDefault: () => { kept = false; }, ...o }); return kept; };
+    const sent = () => port.log.map(l => l.op.text);
+    collab.startComment({ x: 5, y: 5 }); type("Comment", "one");
+    expect([press("Comment"), sent()]).toEqual([true, []]);                        // the browser's own: a new line
+    expect([press("Comment", { ctrlKey: true }), sent()]).toEqual([false, ["one"]]);
+    type("Reply", "two");
+    expect([press("Reply"), sent()]).toEqual([true, ["one"]]);
+    button(dom.root, "Send").click(); expect(sent()).toEqual(["one", "two"]);
+    coarse = false; type("Reply", "three");                                        // a mouse now (a tablet in its dock)
+    expect([press("Reply", { shiftKey: true }), sent().length]).toEqual([true, 2]);
+    expect([press("Reply"), sent()]).toEqual([false, ["one", "two", "three"]]);
+    collab.destroy();
+  } finally { if (was) Object.defineProperty(globalThis, "matchMedia", was); else delete globalThis.matchMedia; }
+});

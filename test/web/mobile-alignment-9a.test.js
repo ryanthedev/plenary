@@ -82,6 +82,7 @@ function setupPhone({
   narrow = true,
   history = makeHistory(),
   clipboard = null,
+  onLogout = null,
 } = {}) {
   const page = installPage();
   page.media.set("(max-width: 1023px)", { matches: true, listeners: [] });
@@ -108,6 +109,7 @@ function setupPhone({
     boardTitle,
     renameBoard,
     versions,
+    onLogout,
     me: { user: USERS[token].user, name: USERS[token].user, role: null },
     prefs: memoryStore(),
     theme: "light",
@@ -699,6 +701,55 @@ describe("The comment sheet and the browser's Back", () => {
     expect([history.depth, history.state]).toEqual([1, { plenarySheet: "comment" }]);
     history.press(); step(2);
     expect([sheetOf(page), history.depth]).toEqual([undefined, 0]);
+  });
+
+  test("leaving the page right after a sheet closes: the entry's back() is already out, and none follows to cancel it", async () => {
+    const calls = [], history = asyncHistory(), back = history.back;
+    history.back = () => { calls.push("back"); back(); };
+    const { page, app, step } = setupPhone({ collab: true, history, onLogout: () => calls.push("leave") });
+    find(page.byId.dock, e => e.hasAttribute("data-dock-more")).click(); step(2);
+    expect(history.state).toEqual({ plenarySheet: "tools" });
+    find(page.byId.sheet, e => e.getAttribute("data-action") === "logout").click();
+    expect(calls).toEqual(["back", "leave"]);
+    await landed(); step(3);
+    expect(calls).toEqual(["back", "leave"]);
+    // The comment sheet too, whatever comes after it.
+    app.startComment({ x: 100, y: 100 }); step(2); calls.length = 0;
+    app.collab.openThread(null); calls.push("leave");
+    await landed(); step(3);
+    expect([calls, history.depth]).toEqual([["back", "leave"], 0]);
+  });
+
+  test("Comment in the selection sheet: the composer takes over that sheet's entry", async () => {
+    const { page, app, S, history, step } = withThread();
+    S.act("board", ed => {
+      ed.transact(tx => { tx.add(makeElement("rectangle", { id: "r1", x: 10, y: 10, width: 80, height: 60 })); return true; });
+      ed.select(["r1"]);
+    });
+    step(2);
+    find(page.byId.hudBL, e => e.getAttribute("data-action") === "actions").click(); step(2);
+    expect([app.ui.sheet, history.depth]).toEqual(["actions", 1]);
+    find(page.byId.sheet, e => e.getAttribute("data-sheet-action") === "comment").click(); await landed(); step(2);
+    expect(sheetOf(page).getAttribute("data-sheet-kind")).toBe("comment-composer");
+    expect([history.depth, history.state, history.backs]).toEqual([1, { plenarySheet: "comment" }, 0]);
+  });
+
+  test("a tablet's Comments list also closes when the thread chosen has its popover up already", async () => {
+    const { page, app, history, step, openList } = withThread({ narrow: false });
+    app.collab.openThread("t1"); step(2);
+    const pop = find(page.byId.canvas, e => e.classList.contains("collab-pop"));
+    const row = openList();
+    expect([app.ui.sheet, history.depth]).toEqual(["comments", 1]);
+    row.focus(); row.click();
+    expect(app.ui.sheet).toBe(null);
+    await landed(); step(2);
+    expect(page.byId.sheet.hidden).toBe(true);
+    expect(find(page.doc.body, e => e.getAttribute("id") === "sheetBackdrop").hidden).toBe(true);
+    expect(history.depth).toBe(0);
+    expect(find(page.byId.canvas, e => e.classList.contains("collab-pop"))).toBe(pop);
+    expect(page.doc.activeElement.getAttribute("data-fk")).toBe("heading");
+    find(pop, e => e.getAttribute("title") === "Close").click(); step(2);
+    expect(page.byId.dock.contains(page.doc.activeElement)).toBe(true);
   });
 
   test("a tablet's Comments list closes before the popover opens, and focus comes back to the dock", async () => {

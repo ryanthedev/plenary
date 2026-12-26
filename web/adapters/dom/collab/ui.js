@@ -24,6 +24,10 @@
 //                  page puts its own sheet away and returns what gets focus when the comment closes ({ focus() };
 //                  default: for the sheet what had it; the popover then takes no focus and gives none back)
 //   onSheet        optional fn(open): the comment sheet opened or closed, however it closed (the page's history entry)
+//   swapSheets     optional fn(run): calls run() and returns its result; in it one sheet closes and the next may open
+//                  (the page hands its history entry from one to the other)
+//   isTouch        fn(): whether the primary pointer is a finger, read at each key: Return is then a new line in the
+//                  popover too (default: the media query `pointer: coarse`)
 //   collab.parts   { avatars, emotes, emoteButton, drawer }: elements for the top bar, the bottom bar (desktop),
 //                  the bottom-right corner (phones: one 👏 that opens the picker) and the drawer
 //   collab.pointer(world) · collab.selection(stream, ids) · collab.laser(world)   → presence out (paced)
@@ -66,7 +70,7 @@ function clockPort(clock) {
   return { now: clock.now, mono: clock.mono ?? clock.now, set: clock.set ?? clock.setTimer, clear: clock.clear ?? clock.clearTimer, random: clock.random ?? dom.random };
 }
 
-export function mountCollab({ root, canvasOverlay = null, port, view, theme = "light", clock = null, frame = null, flags = FLAGS, idGen = null, maxAvatars = 5, pinCap = PIN_CAP, onList = null, isMobile = () => isPhoneViewport(), sheetHost = null, beforeSheet = null, onSheet = null }) {
+export function mountCollab({ root, canvasOverlay = null, port, view, theme = "light", clock = null, frame = null, flags = FLAGS, idGen = null, maxAvatars = 5, pinCap = PIN_CAP, onList = null, isMobile = () => isPhoneViewport(), sheetHost = null, beforeSheet = null, onSheet = null, swapSheets = run => run(), isTouch = () => Boolean(globalThis.matchMedia?.("(pointer: coarse)")?.matches) }) {
   const missing = missingFromPort(port);
   if (missing.length) throw new Error(`collab port lacks ${missing.join(", ")}`);
   const C = clockPort(clock);
@@ -319,14 +323,22 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
   function dropSheet() { if (router.isOpen()) { router.close(); onSheet?.(false); } }
   /** Open through the router: a sheet already open goes first, so focus is back on the page before the next one takes it. */
   function present(open, what) {
-    dropSheet();
-    const mobile = isMobile();
-    if (mobile) unmount({ refocus: false });
-    const back = beforeSheet?.({ popover: !mobile });
-    if (!mobile && back) popBack = back;
-    const opened = open(what, { returnFocusTo: mobile ? back : undefined });
-    if (router.isOpen()) onSheet?.(true);
-    return opened;
+    return swapSheets(() => {
+      dropSheet();
+      const mobile = isMobile();
+      if (mobile) unmount({ refocus: false });
+      const back = mobile ? beforeSheet?.({ popover: false }) : undefined;
+      if (!mobile) uncover();
+      const opened = open(what, { returnFocusTo: back });
+      if (router.isOpen()) onSheet?.(true);
+      return opened;
+    });
+  }
+  /** The page's own sheet would cover the popover: put it away. True when there was one, so focus has to move on. */
+  function uncover() {
+    const back = beforeSheet?.({ popover: true });
+    if (back) popBack = back;
+    return Boolean(back);
   }
   /** Messages show over whichever is on top: inside the open sheet (it covers the layer), else in the layer. */
   function placeToast() {
@@ -335,15 +347,15 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
   }
   /**
    * Keys in a text field. The page never sees them, but the sheet gets its own (Escape closes, Tab stays inside). In the
-   * popover Enter sends and Shift+Enter is a new line; in the sheet, beside its Send button, Return is a new line and
-   * Cmd/Ctrl+Enter sends. A key an input method is using (picking a candidate; 229 is Safari's) is neither.
+   * popover Enter sends and Shift+Enter is a new line; in the sheet, and in the popover on a touch device, Return is a
+   * new line and Send or Cmd/Ctrl+Enter sends. A key an input method is using (picking a candidate; 229 is Safari's) is neither.
    */
   const fieldKeys = (send, escape = null) => e => {
     const sheet = router.isOpen(), composing = e.isComposing || e.keyCode === 229;
     if (sheet && !composing && (e.key === "Escape" || e.key === "Tab")) return;
     e.stopPropagation?.();
     if (composing) return;
-    if (e.key === "Enter" && (sheet ? e.metaKey || e.ctrlKey : !e.shiftKey)) { e.preventDefault(); send(); }
+    if (e.key === "Enter" && (sheet || isTouch() ? e.metaKey || e.ctrlKey : !e.shiftKey)) { e.preventDefault(); send(); }
     if (e.key === "Escape") escape?.();
   };
 
@@ -537,7 +549,11 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
     const rv = records();
     renderAvatars(); renderEmotes(); renderPins(rv); renderPopover(rv); renderDrawer(rv); renderFloats(); paint();
   }
-  function openThread(id) { S.open = id; S.compose = null; S.reactFor = null; renderAll(); }
+  function openThread(id) {
+    const chosenAgain = Boolean(id && pop?.el && pop.id === id) && uncover();   // its popover is up: present() won't run
+    S.open = id; S.compose = null; S.reactFor = null; renderAll();
+    if (chosenAgain) pop?.head.focus?.();
+  }
   function showDrawer(which) { if (which === "notes" || which === "comments") S.drawer = which; renderDrawer(); }
   /** List these threads (a cluster zoom can't split) in the comments drawer, and ask the host to show it. */
   function listThreads(ids) { S.only = new Set(ids); S.drawer = "comments"; renderDrawer(); onList?.("comments"); }

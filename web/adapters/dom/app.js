@@ -287,6 +287,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     // goes back through the restorer (to the control's twin), not to the old element.
     isMobile: isCompactPhone, sheetHost: document.body,
     onSheet: open => { if (open) sheetHistory.open("comment"); else sheetHistory.close(); },
+    swapSheets: fn => sheetHistory.handover(fn), isTouch: isCoarse,
     beforeSheet: ({ popover = false } = {}) => {
       if (popover && !(ui.sheet && isPhone())) return null;
       if (ui.sheet) setSheet(null);
@@ -2579,7 +2580,6 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     if (!ui.sheet || !isPhone()) {
       if (isPhone()) cancelActiveSampler();
       if (ui.sheet) sheetHistory.close();                   // the page is too wide for it now; a comment sheet keeps its own entry
-      sheetHistory.settle();
       if (sheetTrap) { sheetTrap.deactivate({ restoreFocus: false }); sheetTrap = null; sheetTrapKind = null; }
       if (bd) bd.hidden = true;
       el.hidden = true;
@@ -2662,8 +2662,8 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
         items,
         count: selected.length,
         onRun: item => {
-          setSheet(null, { restore: false });
-          item.action?.();
+          const run = () => { setSheet(null, { restore: false }); item.action?.(); };
+          if (item.id === "comment") sheetHistory.handover(run); else run();   // the comment's sheet takes this one's place
         },
       });
     } else if (ui.sheet === "rename") {

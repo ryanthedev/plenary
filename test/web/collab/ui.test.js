@@ -1,22 +1,25 @@
 // The collab UI over the fake port, in a fake DOM where every HTML sink throws.
-import { test, expect, beforeEach } from "bun:test";
+import { test, expect, beforeEach, afterAll } from "bun:test";
 import { installDom, byClass, button } from "./fake-dom.js";
 import { mountCollab } from "../../../web/adapters/dom/collab/ui.js";
 import { createFakePort } from "../../../web/adapters/collab/fake.js";
 import { announced } from "../../../web/adapters/dom/focus.js";
 import { fakeClock } from "./clock.js";
+import { bottomOverlap } from "../../../web/adapters/dom/collab/inset.js";
 
 const EVIL = `<img src=x onerror="alert(1)">`, EVIL2 = `</p><script>alert(2)</script>`;
 const ALLOWED = new Set(["DIV", "SPAN", "BUTTON", "B", "P", "HEADER", "H3", "TEXTAREA"]);
 const view = { toScreen: p => ({ x: p.x, y: p.y }), toWorld: p => p, scale: 1 };
 let dom;
 beforeEach(() => { dom = installDom(); });
+const nodeWas = Object.getOwnPropertyDescriptor(globalThis, "Node");
+afterAll(() => { if (nodeWas) Object.defineProperty(globalThis, "Node", nodeWas); else delete globalThis.Node; });
 
-function setup(role = "annotator", o = {}) {
+function setup(role = "annotator", o = {}, ui = {}) {
   const clock = fakeClock();
   const port = createFakePort({ role, me: { user: "me", name: "Jordan P.", client: "me-1" }, now: clock.now, elements: { "board:ship": { x: 100, y: 100, width: 80, height: 40 } }, ...o });
   let n = 0;
-  const collab = mountCollab({ root: dom.root, port, view, clock: { ...clock, raf: fn => clock.setTimer(fn, 16) }, idGen: () => `id${++n}` });
+  const collab = mountCollab({ root: dom.root, port, view, clock: { ...clock, raf: fn => clock.setTimer(fn, 16) }, idGen: () => `id${++n}`, ...ui });
   return { clock, port, collab };
 }
 
@@ -412,4 +415,167 @@ test("live controls survive events: same buttons, same textareas with their text
   expect(byClass(dom.root, "pin").find(p => p.getAttribute("data-thread") === "t")).toBe(pin);
   expect(pin.textContent).toBe("4");
   collab.destroy();
+});
+
+// ── phones: the composer and the thread in the bottom sheet (mobile/sheet.js's router) ──
+const phone = (o = {}) => ({ isMobile: () => true, ...o });
+const sheet = () => byClass(dom.root, "mp2-sheet")[0];
+const box = name => dom.root.find(e => e.tagName === "TEXTAREA" && e.getAttribute("aria-label") === name);
+const hello = port => port.remote({ do: "thread", id: "t", anchor: { point: { x: 1, y: 1 } }, text: "hello" }, "maya", "Maya");
+
+test("phone sheet: compose, send, then reply, react, resolve, reopen and delete through the port", () => {
+  const { port, collab } = setup("commenter", {}, phone());
+  collab.startComment({ x: 5, y: 6 });
+  expect(sheet().getAttribute("data-sheet-kind")).toBe("comment-composer");
+  expect(byClass(dom.root, "collab-pop")).toEqual([]);                          // one or the other, never both
+  box("Comment").value = "Is this locked?";
+  button(sheet(), "Comment").click();
+  expect(collab.state.compose).toBe(null);
+  expect(collab.state.open).toBe("id1");
+  expect(byClass(dom.root, "mp2-sheet").length).toBe(1);                        // the composer's sheet gave way to the thread's
+  expect(sheet().getAttribute("data-sheet-kind")).toBe("comment-thread");
+  expect(sheet().textContent).toContain("sending…");
+  port.ackAll();
+  expect(sheet().textContent).not.toContain("sending…");
+  const reply = box("Reply");
+  reply.value = "with Enter"; reply.dispatch("keydown", { key: "Enter" });
+  expect(reply.value).toBe("");
+  reply.value = "with the button"; button(sheet(), "Send").click();
+  button(sheet(), "＋").click(); button(byClass(sheet(), "collab-reactrow")[0], "🔥").click();
+  port.ackAll();
+  button(sheet(), "✓ Resolve").click(); port.ackAll();
+  expect(sheet().textContent).toContain("Resolved by");
+  button(sheet(), "Reopen").click(); port.ackAll();
+  sheet().find(e => e.getAttribute("data-fk") === "msg:id2:delete").click(); port.ackAll();
+  expect(sheet().textContent).toContain("Comment deleted");
+  expect(port.log.map(l => l.op)).toEqual([
+    { do: "thread", id: "id1", anchor: { point: { x: 5, y: 6 } }, text: "Is this locked?" },
+    { do: "reply", id: "id2", thread: "id1", text: "with Enter" },
+    { do: "reply", id: "id3", thread: "id1", text: "with the button" },
+    { do: "react", id: "id1", emoji: "🔥", on: true },
+    { do: "resolve", id: "id1" }, { do: "reopen", id: "id1" }, { do: "delete", id: "id2" },
+  ]);
+  collab.destroy();
+  expect(sheet()).toBeUndefined();
+});
+
+test("phone sheet: every way of closing it cancels the composer or closes the thread", () => {
+  const { port, collab } = setup("commenter", {}, phone());
+  hello(port);
+  const ways = {
+    button: () => byClass(sheet(), "mp2-sheet-close")[0].click(),
+    backdrop: () => byClass(dom.root, "mp2-sheet-backdrop")[0].click(),
+    escape: () => sheet().dispatch("keydown", { key: "Escape" }),
+    drag: () => { const g = byClass(sheet(), "mp2-sheet-grabber")[0]; g.click(); g.setPointerCapture = () => {}; g.dispatch("pointerdown", { clientY: 100 }); g.dispatch("pointerup", { clientY: 300 }); },
+  };
+  for (const [way, close] of Object.entries(ways)) {
+    collab.startComment({ x: 5, y: 5 });
+    expect(byClass(sheet(), "mp2-sheet-close")[0].getAttribute("aria-label")).toBe("Cancel");
+    close();
+    expect([way, collab.state.compose, sheet()]).toEqual([way, null, undefined]);
+    collab.openThread("t"); close();
+    expect([way, collab.state.open, sheet()]).toEqual([way, null, undefined]);
+  }
+  // And the other way round: the state closing closes the sheet.
+  collab.openThread("t"); collab.openThread(null);
+  expect(sheet()).toBeUndefined();
+  expect(port.log).toEqual([]);
+  collab.destroy();
+});
+
+test("phone sheet: a field keeps its keys from the page but leaves Escape and Tab to the sheet", () => {
+  const { port, collab } = setup("commenter", {}, phone());
+  hello(port); collab.openThread("t");
+  const stopped = key => { let s = false; box("Reply").dispatch("keydown", { key, stopPropagation: () => { s = true; } }); return s; };
+  expect(["v", "Enter", "Escape", "Tab"].map(stopped)).toEqual([true, true, false, false]);
+  collab.destroy();
+});
+
+test("phone sheet: live updates keep the reply box, its text and the draft across a close; so does the composer", () => {
+  const { port, collab } = setup("annotator", {}, phone());
+  hello(port); collab.openThread("t");
+  const el = sheet(), reply = box("Reply");
+  reply.value = "half typed"; reply.dispatch("input");
+  port.remote({ do: "reply", id: "r", thread: "t", text: "someone else" }, "dev", "Dev");
+  collab.layout(); collab.setBottomInset(120);
+  expect(sheet()).toBe(el);
+  expect(box("Reply")).toBe(reply);
+  expect(reply.value).toBe("half typed");
+  expect(el.textContent).toContain("someone else");
+  collab.openThread(null); collab.openThread("t");
+  expect(box("Reply").value).toBe("half typed");
+  collab.startComment({ x: 3, y: 3 });
+  const compose = box("Comment"); compose.value = "drafting";
+  port.remote({ do: "reply", id: "r2", thread: "t", text: "more" }, "dev", "Dev"); collab.layout();
+  expect(box("Comment")).toBe(compose);
+  expect(compose.value).toBe("drafting");
+  collab.destroy();
+});
+
+test("phone sheet: read-only roles read why instead of a reply box", () => {
+  const { port, collab } = setup("viewer", {}, phone());
+  hello(port); collab.openThread("t");
+  expect(sheet().textContent).toContain("hello");
+  expect(byClass(sheet(), "mp2-comment-composer")[0].hidden).toBe(true);
+  expect(byClass(sheet(), "hint").find(e => !e.hidden).textContent).toBe("Viewers read comments; they can't reply or react.");
+  expect(button(sheet(), "✓ Resolve")).toBeUndefined();
+  collab.destroy();
+});
+
+test("phone sheet: a refusal shows inside the sheet, and outlives it", () => {
+  const { port, collab } = setup("annotator", {}, phone());
+  collab.startComment({ x: 5, y: 5 });
+  button(sheet(), "Comment").click();
+  const toast = () => byClass(dom.root, "collab-toast")[0];
+  expect(toast().textContent).toBe("write something first");
+  expect(sheet().contains(toast())).toBe(true);
+  box("Comment").value = "hi"; button(sheet(), "Comment").click();
+  port.refuseNext("limit", "the board's comments are full");                     // the thread, and its sheet, are gone
+  expect(sheet()).toBeUndefined();
+  expect([toast().hidden, toast().textContent]).toEqual([false, "Not saved: the board's comments are full"]);
+  collab.destroy();
+});
+
+test("phone sheet: focus starts in the composer's field; the page puts its own sheet away first and gets focus back", () => {
+  const f = focusRig(), calls = [];
+  const { port, collab } = setup("annotator", {}, phone({ beforeSheet: () => { calls.push(sheet() ? "over" : "before"); return { focus: () => calls.push("back") }; } }));
+  try {
+    collab.startComment({ x: 5, y: 5 });
+    expect(f.doc.activeElement).toBe(box("Comment"));
+    expect(calls).toEqual(["before"]);
+    byClass(sheet(), "mp2-sheet-close")[0].click();
+    expect(calls).toEqual(["before", "back"]);
+    hello(port); collab.openThread("t");
+    expect(f.doc.activeElement.getAttribute("data-fk")).toBe("heading");         // not the reply box: that would raise the keyboard
+  } finally { f.restore(); collab.destroy(); }
+});
+
+test("what opened as a sheet or a popover stays one until it closes (a keyboard may resize the page)", () => {
+  let mobile = false;
+  const { collab } = setup("annotator", {}, { isMobile: () => mobile });
+  collab.startComment({ x: 5, y: 5 });
+  const field = box("Comment"); mobile = true; collab.layout();
+  expect(box("Comment")).toBe(field);
+  expect(sheet()).toBeUndefined();
+  collab.startComment({ x: 6, y: 6 });
+  expect(byClass(dom.root, "collab-pop")).toEqual([]);
+  mobile = false; collab.layout();
+  expect(sheet().contains(box("Comment"))).toBe(true);
+  collab.destroy();
+});
+
+test("bottom inset: a dock or sheet across the bottom counts, a side-rail dock does not", () => {
+  const r = (left, top, right, bottom) => ({ left, top, right, bottom });
+  const hidden = r(0, 0, 0, 0);
+  expect(bottomOverlap(r(0, 50, 386, 257), [hidden, r(8, 191, 378, 247)])).toBe(66);              // portrait dock
+  expect(bottomOverlap(r(0, 50, 386, 532), [r(0, 200, 386, 532), r(8, 466, 378, 522)])).toBe(332); // the sheet over it
+  expect(bottomOverlap(r(52, 0, 844, 390), [hidden, r(784, 8, 836, 382)])).toBe(0);               // landscape rail
+  expect(bottomOverlap(r(0, 50, 386, 532), [hidden, hidden])).toBe(0);
+});
+
+test("the popover's CSS adds no bottom offset of its own: the host already ends above the dock", async () => {
+  const css = await Bun.file(new URL("../../../web/adapters/dom/collab/collab.css", import.meta.url)).text();
+  const rules = [...css.matchAll(/\.collab-pop\s*\{([^}]*)\}/g)].map(m => m[1]);
+  expect(rules.length).toBeGreaterThan(0);
+  for (const rule of rules) expect(rule).not.toMatch(/--canvas-bottom|!important|(^|[\s;])(top|bottom|left|right):/);
 });

@@ -28,6 +28,15 @@ test("header ellipsis rules cover 1024, 1279, and 1280 pixel desktop widths", ()
   expect(css).toMatch(/\.panel\s*\{[^}]*position:\s*absolute[^}]*top:\s*0[^}]*left:\s*0[^}]*right:\s*0/s);
 });
 
+test("the danger box is scoped to section.danger, so no button or row with the class picks up its margin and border", () => {
+  const css = readFileSync(new URL("../../web/style.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const selectors = [...css.matchAll(/([^{};]+)\{/g)].flatMap(m => m[1].split(",")).map(s => s.trim());
+  expect(selectors.filter(s => /(^|[\s>+~])\.danger(?![\w-])/.test(s))).toEqual([]);
+  expect(css).toMatch(/section\.danger\s*\{[^}]*margin-top:\s*24px[^}]*border:/s);
+  expect(css).toMatch(/section\.danger p\s*\{/);
+  expect(css).toMatch(/\.admin-compliance-card\.danger\s*\{[^}]*border-color:[^}]*background:/s);   // the erasure card keeps its red tint
+});
+
 test("canvas page has a page heading", () => {
   const html = readFileSync(new URL("../../web/index.html", import.meta.url), "utf8");
   expect(html).toMatch(/<h1\b[^>]*>\s*Plenary\s*<\/h1>/);

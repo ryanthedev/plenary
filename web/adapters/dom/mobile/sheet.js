@@ -1,10 +1,10 @@
 // @ts-check
-// Standardized 2-detent mobile bottom sheets ("half" / "full") + <640px comment sheet router.
+// Standardized 2-detent mobile bottom sheets ("half" / "full") + phone comment sheet router.
 // Part of the dom adapter group:
 // - Grabber drag to resize between "half" and "full" detents or swipe down to dismiss
 // - Keyboard-safe sticky footer that tracks visualViewport height/offset
 // - Focus capture, Tab/Shift+Tab trapping, Escape/backdrop dismissal, and focus restoration via ../a11y.js
-// - Helper to route <640px comment thread views & composers into a Full Sheet.
+// - Helper to route phone (portrait and landscape) comment thread views & composers into a Full Sheet.
 
 import { h, replace } from "../dom.js";
 import { icon } from "../icons.js";
@@ -37,6 +37,20 @@ export function isMobileViewport(win = globalThis.window ?? globalThis) {
   }
   if (typeof win?.innerWidth === "number") return win.innerWidth < MOBILE_BREAKPOINT_PX;
   return false;
+}
+
+/** A phone on its side: the side-rail layout's own media query (web/style.css, "phone landscape side-rail layout"). */
+export const PHONE_LANDSCAPE_QUERY = "(orientation: landscape) and (max-height: 520px) and (max-width: 1023px)";
+
+/**
+ * Return true on a phone in either orientation: `<= 640px` wide (style.css's phone breakpoint), or the landscape side-rail layout.
+ * @param {any} [win]
+ * @returns {boolean}
+ */
+export function isPhoneViewport(win = globalThis.window ?? globalThis) {
+  if (isMobileViewport(win)) return true;
+  if (typeof win?.matchMedia !== "function") return false;
+  return Boolean(win.matchMedia(`(max-width: ${MOBILE_BREAKPOINT_PX}px)`)?.matches || win.matchMedia(PHONE_LANDSCAPE_QUERY)?.matches);
 }
 
 /**
@@ -186,6 +200,8 @@ export function createBottomSheet({
     const offsetTop = typeof vv.offsetTop === "number" ? vv.offsetTop : 0;
     const inset = Math.max(0, Math.round(layoutH - vv.height - offsetTop));
     el.style.setProperty("--kb-inset", `${inset}px`);
+    // What is visible above the keyboard: the sheet never grows past it, so its header stays on screen.
+    el.style.setProperty("--sheet-visible-h", `${Math.round(vv.height)}px`);
     el.classList.toggle("kb-open", inset > 80);
   }
 
@@ -300,17 +316,24 @@ export function createBottomSheet({
 }
 
 /**
- * Route `<640px` comment thread views & composers into a standardized Full Sheet (`data-detent="full"`),
+ * What a renderer hands the router. `initialFocus`: the control that takes focus when the sheet opens (default: its
+ * first one); `closeLabel`: the close button's name when "Close <title>" is not what it does.
+ * @typedef {{ title?: string, subtitle?: string | null, body: any, footer?: any, initialFocus?: any, closeLabel?: string }} CommentSheetView
+ */
+
+/**
+ * Route phone comment thread views & composers into a standardized Full Sheet (`data-detent="full"`),
  * with the reply/new-comment composer pinned in the keyboard-safe footer.
- * On `>=640px` viewports, delegates directly to the desktop handlers.
+ * On larger viewports, delegates directly to the desktop handlers. Opening either closes the sheet already open.
+ * `onClose` fires when the person closed the sheet (button, backdrop, Escape, drag), never for the caller's `close()`.
  *
  * @param {{
  *   host: HTMLElement,
  *   isMobile?: () => boolean,
  *   openDesktopThread?: (thread: any, opts?: any) => any,
  *   openDesktopComposer?: (anchor: any, opts?: any) => any,
- *   renderThread?: (thread: any, ctx: { close: () => void }) => { title?: string, subtitle?: string, body: any, footer?: any },
- *   renderComposer?: (anchor: any, ctx: { close: () => void }) => { title?: string, subtitle?: string, body: any, footer?: any },
+ *   renderThread?: (thread: any, ctx: { close: () => void }) => CommentSheetView,
+ *   renderComposer?: (anchor: any, ctx: { close: () => void }) => CommentSheetView,
  *   onClose?: (info: { reason: string, kind: "comment-thread" | "comment-composer" }) => void,
  *   doc?: Document | null,
  *   win?: any,
@@ -318,7 +341,7 @@ export function createBottomSheet({
  */
 export function createMobileCommentSheetRouter({
   host,
-  isMobile = () => isMobileViewport(win),
+  isMobile = () => isPhoneViewport(win),
   openDesktopThread = () => null,
   openDesktopComposer = () => null,
   renderThread = null,
@@ -384,24 +407,20 @@ export function createMobileCommentSheetRouter({
   }
 
   /**
-   * @param {any} thread
-   * @param {{ returnFocusTo?: any }} [opts]
+   * @param {"comment-thread" | "comment-composer"} kind
+   * @param {CommentSheetView} view
+   * @param {{ returnFocusTo?: any }} opts
    */
-  function openThread(thread, opts = {}) {
-    if (!isMobile()) return openDesktopThread(thread, opts);
-    close();
-    const kind = "comment-thread";
-    const view = renderThread ? renderThread(thread, { close }) : defaultThreadView(thread);
+  function present(kind, view, opts) {
     const sheet = createBottomSheet({
       host,
-      title: view.title ?? "Comment thread",
+      title: view.title ?? (kind === "comment-thread" ? "Comment thread" : "New comment"),
       subtitle: view.subtitle ?? null,
       kind,
       initialDetent: "full",
       allowDetents: ["half", "full"],
       body: view.body,
       footer: view.footer ?? null,
-      returnFocusTo: opts.returnFocusTo,
       doc,
       win,
       onClose: info => {
@@ -415,10 +434,21 @@ export function createMobileCommentSheetRouter({
         }
       },
     });
+    if (view.closeLabel) sheet.closeBtn.setAttribute("aria-label", view.closeLabel);
     activeSheet = sheet;
     activeKind = kind;
-    sheet.open({ detent: "full", returnFocusTo: opts.returnFocusTo });
+    sheet.open({ detent: "full", returnFocusTo: opts.returnFocusTo, initialFocus: view.initialFocus ?? null });
     return sheet;
+  }
+
+  /**
+   * @param {any} thread
+   * @param {{ returnFocusTo?: any }} [opts]
+   */
+  function openThread(thread, opts = {}) {
+    close();
+    if (!isMobile()) return openDesktopThread(thread, opts);
+    return present("comment-thread", renderThread ? renderThread(thread, { close }) : defaultThreadView(thread), opts);
   }
 
   /**
@@ -426,37 +456,9 @@ export function createMobileCommentSheetRouter({
    * @param {{ returnFocusTo?: any }} [opts]
    */
   function openComposer(anchor, opts = {}) {
-    if (!isMobile()) return openDesktopComposer(anchor, opts);
     close();
-    const kind = "comment-composer";
-    const view = renderComposer ? renderComposer(anchor, { close }) : defaultComposerView(anchor);
-    const sheet = createBottomSheet({
-      host,
-      title: view.title ?? "New comment",
-      subtitle: view.subtitle ?? null,
-      kind,
-      initialDetent: "full",
-      allowDetents: ["half", "full"],
-      body: view.body,
-      footer: view.footer ?? null,
-      returnFocusTo: opts.returnFocusTo,
-      doc,
-      win,
-      onClose: info => {
-        if (activeSheet === sheet) {
-          activeSheet = null;
-          activeKind = null;
-        }
-        if (info.reason !== "destroy") {
-          sheet.destroy();
-          onClose?.({ reason: info.reason, kind });
-        }
-      },
-    });
-    activeSheet = sheet;
-    activeKind = kind;
-    sheet.open({ detent: "full", returnFocusTo: opts.returnFocusTo });
-    return sheet;
+    if (!isMobile()) return openDesktopComposer(anchor, opts);
+    return present("comment-composer", renderComposer ? renderComposer(anchor, { close }) : defaultComposerView(anchor), opts);
   }
 
   return {

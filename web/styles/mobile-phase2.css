@@ -31,14 +31,15 @@
   position: fixed;
   left: 0;
   right: 0;
-  bottom: 0;
+  bottom: var(--kb-inset, 0px);
   z-index: 910;
   display: flex;
   flex-direction: column;
   height: var(--sheet-height, 50vh);
   height: var(--sheet-height, 50dvh);
   max-height: 94vh;
-  max-height: 94dvh;
+  max-height: min(94dvh, var(--sheet-visible-h, 100dvh));
+  padding: 0 env(safe-area-inset-right, 0px) 0 env(safe-area-inset-left, 0px);
   background: var(--surface, #ffffff);
   color: var(--ink, #111827);
   border-top-left-radius: 16px;
@@ -134,10 +135,21 @@
 
 .mp2-sheet-footer {
   flex: 0 0 auto;
-  padding: 10px 16px calc(12px + env(safe-area-inset-bottom, 0px) + var(--kb-inset, 0px));
+  padding: 10px 16px calc(12px + env(safe-area-inset-bottom, 0px));
   border-top: 1px solid var(--border, rgba(148, 163, 184, 0.25));
   background: var(--surface, #ffffff);
 }
+
+/* Above the keyboard there is little height: the bars shrink so the text and its field keep theirs. */
+.mp2-sheet.kb-open .mp2-sheet-grabber { min-height: 16px; padding: 6px 0 0; }
+.mp2-sheet.kb-open .mp2-sheet-header { padding: 0 16px; }
+.mp2-sheet.kb-open .mp2-sheet-footer { padding-bottom: 10px; }
+
+/* A new comment has nothing above its field, so the field takes the sheet's height. */
+.mp2-sheet[data-sheet-kind="comment-composer"] .mp2-sheet-body:empty { display: none; }
+.mp2-sheet[data-sheet-kind="comment-composer"] .mp2-sheet-body:empty + .mp2-sheet-footer { flex: 1 1 auto; min-height: 0; display: flex; border-top: 0; }
+.mp2-sheet[data-sheet-kind="comment-composer"] .mp2-sheet-body:empty + .mp2-sheet-footer .mp2-comment-composer { flex: 1; min-width: 0; }
+.mp2-sheet[data-sheet-kind="comment-composer"] .mp2-sheet-body:empty + .mp2-sheet-footer textarea { align-self: stretch; }
 
 .mp2-comment-composer {
   display: flex;
@@ -145,7 +157,7 @@
   gap: 8px;
 }
 
-.mp2-comment-input {
+.mp2-comment-input, .mp2-comment-composer textarea.field {
   flex: 1 1 auto;
   min-height: 44px;
   padding: 10px 12px;
@@ -156,7 +168,7 @@
   resize: none;
 }
 
-.mp2-comment-send {
+.mp2-comment-composer .mp2-comment-send {
   min-width: 44px;
   min-height: 44px;
   padding: 0 16px;

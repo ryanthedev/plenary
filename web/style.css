@@ -1132,8 +1132,8 @@ body.stale .watching { opacity: .45; }
 .picker .matches .btn small { color: var(--fg-muted); font-weight: 400; }
 .picker .matches [aria-pressed="true"] { border-color: var(--accent-soft-border); background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 .btn[aria-disabled="true"] { opacity: .48; cursor: not-allowed; }
-.danger { margin-top: 24px; padding: 16px 18px; border-radius: 12px; border: 1px solid color-mix(in srgb, var(--bad) 26%, var(--border)); background: color-mix(in srgb, var(--bad-bg) 52%, var(--surface)); }
-.danger p { margin: 0 0 10px; color: var(--fg); font-size: 13.5px; }
+section.danger { margin-top: 24px; padding: 16px 18px; border-radius: 12px; border: 1px solid color-mix(in srgb, var(--bad) 26%, var(--border)); background: color-mix(in srgb, var(--bad-bg) 52%, var(--surface)); }
+section.danger p { margin: 0 0 10px; color: var(--fg); font-size: 13.5px; }
 @media (max-width: 480px) { .row { padding: 10px 12px; } .picker { max-width: none; } }
 
 /* Roles (#50): left-aligned structured role cards and detail panel; the permission matrix scrolls inside its own region. */
@@ -1692,6 +1692,11 @@ body[data-workspace-mode="present"] .hud-bc { display: flex !important; }
 
 .admin-compliance-card {
   margin: 0;
+}
+
+.admin-compliance-card.danger {
+  border-color: color-mix(in srgb, var(--bad) 26%, var(--border));
+  background: color-mix(in srgb, var(--bad-bg) 52%, var(--surface));
 }
 
 .admin-compliance-card h2 {

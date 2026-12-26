@@ -28,7 +28,7 @@ import {
   moveSwipe,
   endSwipe,
 } from "../../web/core/mobile/slides.js";
-import { createBottomSheet, createMobileCommentSheetRouter, isMobileViewport } from "../../web/adapters/dom/mobile/sheet.js";
+import { createBottomSheet, createMobileCommentSheetRouter, isMobileViewport, isPhoneViewport } from "../../web/adapters/dom/mobile/sheet.js";
 import { createSlideReader } from "../../web/adapters/dom/mobile/slides.js";
 import { createParticipantsController } from "../../web/adapters/dom/mobile/participants.js";
 import { createAccessibleBoardNavigator, describeElement } from "../../web/adapters/dom/mobile/a11y-nav.js";
@@ -430,6 +430,46 @@ describe("Mobile Phase 2 — Area 1: Standardized 2-detent bottom sheets", () =>
     expect(router.openComposer({ label: "Canvas" })).toBe("desktop-composer");
     expect(desktopThreads).toBe(1);
     expect(desktopComposers).toBe(1);
+  });
+
+  test("phone landscape (844×390) gets the sheet too; tablets do not", () => {
+    const media = (w, h) => ({ innerWidth: w, innerHeight: h, matchMedia: q => ({
+      matches: [...q.matchAll(/\((max-width|max-height|orientation):\s*(\w+)\)/g)].every(([, k, v]) =>
+        k === "orientation" ? v === (w > h ? "landscape" : "portrait") : (k === "max-width" ? w : h) <= parseInt(v, 10)) }) });
+    const sizes = [[386, 532], [640, 900], [844, 390], [768, 1024], [1023, 700], [1280, 500]];
+    expect(sizes.map(([w, h]) => isPhoneViewport(media(w, h)))).toEqual([true, true, true, false, false, false]);
+    const router = createMobileCommentSheetRouter({ host: env.host, doc: env.doc, win: media(844, 390), openDesktopComposer: () => "desktop" });
+    expect(router.openComposer({}).getDetent()).toBe("full");
+    router.close();
+  });
+
+  test("the caller's views drive the sheet: initial focus, close label, and onClose only for the person's own close", () => {
+    const field = env.doc.createElement("textarea"), closes = [];
+    const router = createMobileCommentSheetRouter({
+      host: env.host, doc: env.doc, win: env.win, onClose: i => closes.push(i),
+      renderComposer: () => ({ title: "New comment", closeLabel: "Cancel", body: null, footer: field, initialFocus: field }),
+    });
+    const sheet = router.openComposer({});
+    expect(env.doc.activeElement).toBe(field);
+    expect(sheet.closeBtn.getAttribute("aria-label")).toBe("Cancel");
+    router.openComposer({}); router.close();
+    expect(closes).toEqual([]);
+    router.openComposer({}).closeBtn.click();
+    expect(closes).toEqual([{ reason: "close-button", kind: "comment-composer" }]);
+    expect(router.isOpen()).toBe(false);
+  });
+
+  test("with the keyboard open the sheet sits on it and is never taller than what is visible", () => {
+    const sheet = createBottomSheet({ host: env.host, title: "x", doc: env.doc, win: env.win });
+    sheet.open();
+    env.visualViewport.setKeyboardHeight(400);
+    expect(sheet.el.style.getPropertyValue("--kb-inset")).toBe("400px");
+    expect(sheet.el.style.getPropertyValue("--sheet-visible-h")).toBe("267px");
+    sheet.destroy();
+    const css = readFileSync(join(import.meta.dir, "../../web/styles/mobile-phase2.css"), "utf8");
+    const rule = css.match(/\n\.mp2-sheet \{([^}]*)\}/)[1];
+    expect(rule).toContain("bottom: var(--kb-inset, 0px)");
+    expect(rule).toContain("max-height: min(94dvh, var(--sheet-visible-h, 100dvh))");
   });
 });
 

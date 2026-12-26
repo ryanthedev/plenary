@@ -1,7 +1,7 @@
 /* web/collab: styles the collaboration UI adds on top of web/style.css (which already has .av, .pin, .pop,
    .msg, .chip-r, .emote, .emote-picker, .note-row, .seg from the approved mock). Tokens only, both themes. */
 .collab-layer { position: absolute; inset: 0; pointer-events: none; z-index: 15; }
-.collab-layer .pin, .collab-layer .pop, .collab-layer .emote-picker, .collab-toast { pointer-events: auto; }
+.collab-layer .pin, .collab-layer .pop, .collab-layer .emote-picker, .collab-layer .mp2-sheet, .collab-layer .mp2-sheet-backdrop, .collab-toast { pointer-events: auto; }
 .collab-pins, .collab-floats, .collab-pophost { position: absolute; inset: 0; }
 
 .pin { border: 2px solid var(--surface); box-shadow: var(--shadow-md); }
@@ -63,7 +63,8 @@
   .collab-avatars .stack .av:nth-child(n+3):not(.more) { display: none; }
   .collab-avatars .wtxt { display: none; }
   .collab-pins { clip-path: inset(0 0 var(--canvas-bottom, 68px) 0); }
-  .collab-pop { left: calc(8px + env(safe-area-inset-left)) !important; right: calc(8px + env(safe-area-inset-right)); width: auto; top: auto !important; bottom: calc(var(--canvas-bottom, calc(74px + env(safe-area-inset-bottom))) + 2px); }
+  /* ui.js place() sets left and top; the host already ends above the dock or sheet (setBottomInset), so no bottom offset here. */
+  .collab-pop { max-width: calc(100% - 16px - env(safe-area-inset-left) - env(safe-area-inset-right)); max-height: calc(100% - 16px - env(safe-area-inset-bottom)); }
 }
 @media (max-width: 640px) {
   .collab-emotes .tb:nth-child(n+4):not(:last-child) { display: none; }
@@ -74,6 +75,18 @@
   .collab-pop textarea.field, .collab-pop input.field { font-size: 16px; }
   .collab-emotes .tb, .collab-emotebtn .tb, .collab-picker button, .collab-reactrow button { min-width: 44px; min-height: 44px; }
 }
+
+/* The phone's comment sheet (mobile/sheet.js, styles/mobile-phase2.css): the thread's parts outside the popover. */
+.collab-sheet-thread { display: flex; flex-direction: column; gap: 12px; }
+.collab-sheet-thread > header { display: flex; align-items: center; gap: 8px; min-height: 44px; font-size: 13px; outline: none; }
+.collab-sheet-thread > header .anchor, .collab-sheet-thread > .body > .anchor { color: var(--fg-muted); }
+.collab-sheet-thread .spacer { flex: 1; }
+.collab-sheet-thread .btn { min-height: 44px; }
+.collab-sheet-thread > .body { display: flex; flex-direction: column; gap: 14px; }
+.collab-sheet-thread .msg p { font-size: 14px; }
+.collab-sheet-thread .chip-r, .collab-sheet-thread .msg .who .del { min-height: 32px; min-width: 32px; }
+.mp2-sheet-footer .reply.hint { margin: 0; }
+.mp2-sheet .collab-toast { z-index: 1; pointer-events: none; max-width: calc(100% - 128px); }
 
 /* Mounted in the canvas page (web/adapters/dom/app.js): presence paints on its own canvas over the board; the
    collab drawer sits inside the page's drawer and phone sheet, whose own header switches tabs. */

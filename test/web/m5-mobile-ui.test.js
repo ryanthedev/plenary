@@ -450,3 +450,21 @@ test("Wave 9B mobile shell integration: Settings hides Keybindings on phone, Vie
   expect(parseFloat(blendSel.style.fontSize)).toBeGreaterThanOrEqual(16);
   expect(parseFloat(blendSel.style.minHeight)).toBeGreaterThanOrEqual(44);
 });
+
+test("commenting on a phone: the page's own #sheet closes and the comment sheet opens over the page, in <body>", () => {
+  const { app, byId, doc, step } = setupMobile({ token: "t-ada", phone: true, collab: true });
+  const commentSheets = () => doc.body.children.filter(e => e.classList.contains("mp2-sheet"));
+  find(byId.dock, e => e.tagName === "BUTTON" && e.textContent.includes("Discuss")).click();
+  step(2);
+  expect(app.ui.sheet).toBe("notes");
+  app.startComment({ x: 100, y: 100 });
+  step(2);
+  expect(app.ui.sheet).toBe(null);
+  expect(byId.sheet.hidden).toBe(true);
+  expect(commentSheets().map(e => e.getAttribute("data-sheet-kind"))).toEqual(["comment-composer"]);
+  find(commentSheets()[0], e => e.classList.contains("mp2-sheet-close")).click();
+  step(2);
+  expect(app.collab.state.compose).toBe(null);
+  expect(commentSheets()).toEqual([]);
+  expect(app.ui.sheet).toBe(null);
+});

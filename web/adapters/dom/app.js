@@ -53,6 +53,7 @@ import { startMove } from "./move.js";
 import { probeMove } from "../../core/move.js";
 import { mountCollab } from "./collab/ui.js";
 import { collabFrame } from "./collab/frame.js";
+import { bottomOverlap } from "./collab/inset.js";
 import { createVideoOverlay } from "./video-overlay.js";
 import { createEmbedOverlay } from "./embed-overlay.js";
 import { consumePendingTemplate } from "./home.js";
@@ -276,7 +277,15 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   const collab = port ? mountCollab({ root: $("#canvas"), canvasOverlay: overlay, port, theme: ui.theme, clock, frame: fn => requestAnimationFrame(fn),
     view: { toScreen: p => S.eds.board.toScreen(p), toWorld: p => S.eds.board.toWorld(p), get scale() { return S.eds.board.view.scale; }, maxScale: ZOOM_MAX },
     // A cluster that can't zoom apart lists its threads in the comments drawer (the phone's sheet): show it.
-    onList: which => { if (isPhone()) setSheet(which); else { ui.drawer = which; chromeDirty = true; } } }) : null;
+    onList: which => { if (isPhone()) setSheet(which); else { ui.drawer = which; chromeDirty = true; } },
+    // A phone's comment sheet sits over the page's chrome, and is the only sheet open: ours closes first. The chrome may
+    // be rebuilt meanwhile, so focus goes back through the restorer (to the control's twin), not to the old element.
+    isMobile: isCompactPhone, sheetHost: document.body,
+    beforeSheet: () => {
+      if (ui.sheet) setSheet(null);
+      const opener = captureOpener();
+      return { focus: () => restoreOpener(opener, canvas) };
+    } }) : null;
   if (collab) collab.showDrawer("comments");
   const worldAt = p => S.eds.board.toWorld(p);
   // Selection presence and pin layout, once per frame (./collab/frame.js).
@@ -3005,14 +3014,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     }
     restoreFocus(held);
     if (collab && isPhone()) {
-      const canvasRect = canvas.getBoundingClientRect();
-      const overlays = [$("#sheet"), $("#dock")];
-      const inset = overlays.reduce((max, el) => {
-        const rect = el.getBoundingClientRect();
-        return rect.height > 0 && rect.bottom > canvasRect.top && rect.top < canvasRect.bottom
-          ? Math.max(max, canvasRect.bottom - rect.top) : max;
-      }, 0);
-      collab.setBottomInset(inset);
+      collab.setBottomInset(bottomOverlap(canvas.getBoundingClientRect(), [$("#sheet"), $("#dock")].map(el => el.getBoundingClientRect())));
     } else collab?.setBottomInset(0);
   }
 

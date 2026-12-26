@@ -16,6 +16,8 @@ export class FakeElement extends FakeNode {
     const styles = new Map(); this.style = { setProperty: (k, v) => styles.set(k, v), getPropertyValue: k => styles.get(k) ?? "", _map: styles };
     this.classList = {
       contains: c => this.className.split(/\s+/).includes(c),
+      add: c => this.classList.toggle(c, true),
+      remove: c => this.classList.toggle(c, false),
       toggle: (c, on) => { const s = new Set(this.className.split(/\s+/).filter(Boolean)); if (on ?? !s.has(c)) s.add(c); else s.delete(c); this.className = [...s].join(" "); },
     };
     this.clientWidth = 1200; this.clientHeight = 800; this.hidden = false; this.disabled = false; this.value = "";
@@ -23,6 +25,7 @@ export class FakeElement extends FakeNode {
   setAttribute(k, v) { if (/^on/i.test(k)) throw new Error(`event attribute ${k}`); this.attributes.set(k, String(v)); }
   getAttribute(k) { return this.attributes.get(k) ?? null; }
   addEventListener(type, fn) { (this.listeners[type] ??= []).push(fn); }
+  removeEventListener(type, fn) { this.listeners[type] = (this.listeners[type] ?? []).filter(f => f !== fn); }
   dispatch(type, ev = {}) { const e = { currentTarget: this, target: this, preventDefault() {}, stopPropagation() {}, ...ev }; for (const fn of this.listeners[type] ?? []) fn(e); }
   click() { if (!this.disabled) this.dispatch("click"); }
   focus() {}
@@ -44,8 +47,10 @@ FakeElement.prototype.insertAdjacentHTML = () => { throw new Error("insertAdjace
 
 export function installDom() {
   const created = [];
+  globalThis.Node = FakeNode;   // web/adapters/dom/dom.js tells nodes from text with it
   globalThis.document = {
     createElement: tag => { const el = new FakeElement(tag); created.push(el.tagName); return el; },
+    createElementNS: (_ns, tag) => new FakeElement(tag),
     createTextNode: t => new FakeText(t),
   };
   return { created, root: new FakeElement("div") };

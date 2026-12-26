@@ -150,7 +150,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     theme: initialTheme,
     settings: userSettings,
     workspaceMode: /** @type {"draw" | "animate" | "present"} */ ("draw"),
-    review: /** @type {"comment" | null} */ (null),   // a review state inside Draw (setReview): its own input path, one at a time
+    review: /** @type {"comment" | "markup" | null} */ (null),   // a review state inside Draw (setReview): its own input path, one at a time
     modeMenuOpen: false,
     statusOpen: false,
     timelineExpanded: false,
@@ -291,6 +291,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     isMobile: isCompactPhone, sheetHost: document.body,
     onSheet: open => { if (open) sheetHistory.open("comment"); else sheetHistory.close(); },
     swapSheets: fn => sheetHistory.handover(fn), isTouch: isCoarse,
+    hiddenMarkup: () => S.markupVisible ? null : S.eds.notes.doc,
     whyNotComment: () => S.commentProblem()?.message ?? "",
     stay: () => ui.review === "comment",
     onPinPress: e => pressPin(e),
@@ -364,12 +365,12 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   });
   /**
    * Turn a review state on (it goes to Draw, and stops the timeline: notes aren't painted while it shows a time) or off (null).
-   * @param {"comment" | null} next @returns {boolean} false when this person may not
+   * @param {"comment" | "markup" | null} next @returns {boolean} false when this person may not
    */
   function setReview(next) {
     if (next === ui.review) return true;
     if (next) {
-      const no = whyNotComment();
+      const no = next === "markup" ? S.markupProblem() || (!S.online && "Reconnect to mark up.") : whyNotComment();
       if (no) { toast(no, 4000); return false; }
       if (S.role === "presenter") setWorkspaceMode("draw");
       S.eds.board.stopPlay();
@@ -378,6 +379,8 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
       for (const ed of Object.values(S.eds)) if (ed.sel.size) ed.select([]);
       longPress.cancel(); linkPress = null; pointLinkHint(null);
     }
+    if (!S.setMarkup(next === "markup")) return false;
+    if (next === "markup") collab?.dismiss();
     tapPan.reset();
     ui.review = next;
     if (next) document.body.setAttribute("data-review", next); else document.body.removeAttribute("data-review");
@@ -385,11 +388,11 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     return true;
   }
   /** A press on a pin: the pin's own, but a finger there is one of two when another is on the board. */
-  const pressPin = e => { if (ui.review) tapPan.down(e.pointerId ?? 0, at(e), { type: e.pointerType || "mouse", still: true, primary: e.isPrimary === true }); };
+  const pressPin = e => { if (ui.review === "comment") tapPan.down(e.pointerId ?? 0, at(e), { type: e.pointerType || "mouse", still: true, primary: e.isPrimary === true }); };
   const toggleComment = () => { if (setReview(ui.review === "comment" ? null : "comment")) canvas.focus(); };
   /** Choose a tool; that leaves comment mode. */
   function pickTool(id) {
-    if (!S.setTool(id)) return false;
+    if (S.markup || !S.setTool(id)) return false;
     setReview(null); chromeDirty = true;
     return true;
   }
@@ -399,7 +402,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   /** Say why nothing is `done` ("pasted", "added"); true when that stops it. */
   function editStopped(done) {
     if (mayEdit()) return false;
-    toast(`${S.may() ? "Comment mode" : "View only"}: nothing is ${done}`);
+    toast(`${S.markup ? "Markup" : S.may() ? "Comment mode" : "View only"}: nothing is ${done}`);
     return true;
   }
   /** The session as the panel, the timeline and the dialogs get it: they write through it, so comment mode holds there too. */
@@ -410,10 +413,11 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   /** The mode ends when its right does (a lock, a mute, another role), and when the timeline takes the board. */
   function checkReview() {
     if (!ui.review) return;
-    const no = whyNotComment();
+    const label = ui.review === "markup" ? "Markup" : "Comment mode";
+    const no = ui.review === "markup" ? S.markupProblem() : whyNotComment();
     if (!no && S.eds.board.time() == null) return;
     setReview(null);
-    toast(no ? `Comment mode is off. ${no}` : "Comment mode is off while the timeline shows.", 5000);
+    toast(no ? `${label} is off. ${no}` : `${label} is off while the timeline shows.`, 5000);
   }
   const contextMenu = createContextMenu({ host: document.body, doc: document });
 
@@ -667,7 +671,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
       const nEl = !bEl || bEl.isDeleted ? S.eds.notes.doc.get(target.id) : null;
       const hit = (bEl && !bEl.isDeleted)
         ? { stream: /** @type {const} */ ("board"), el: bEl }
-        : (nEl && !nEl.isDeleted)
+        : (nEl && !nEl.isDeleted && S.eds.notes.doc.shows(nEl))
           ? { stream: /** @type {const} */ ("notes"), el: nEl }
           : null;
       if (!hit) return false;
@@ -677,7 +681,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
       const canSelect = hit.stream === "board"
         ? S.role === "presenter"
         : (S.effective === "presenter" || (S.effective !== "viewer" && S.isMine(hit.el.id)));
-      if (canSelect) {
+      if (canSelect && !ui.review) {
         const ed = S.eds[hit.stream];
         const other = S.eds[hit.stream === "board" ? "notes" : "board"];
         other.select([]);
@@ -1171,7 +1175,8 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     if (ui.colorPicker && !isPhone()) { cancelActiveSampler(); ui.colorPicker = null; chromeDirty = true; }
     clicks = Math.max(e.detail || 0, countClick(e));
     const p = at(e);
-    if (ui.review) {
+    if (ui.review === "markup" && e.button === 2) return;
+    if (ui.review === "comment") {
       const button = e.button ?? 0;
       if (button === 0 || button === 1) tapPan.down(e.pointerId ?? 0, p, { type: e.pointerType || "mouse", tap: button === 0 && !space, primary: e.isPrimary === true });
       return;
@@ -1201,16 +1206,16 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     if (pending && (pending.action || ui.workspaceMode === "present")) input.space = true;
     S.pointerDown(p, input);
     if (pending) armLinkPress(e, p, pending);
-    longPress.onPointerDown(e, p);
+    if (!ui.review) longPress.onPointerDown(e, p);
     if (collab && S.tool === "laser" && e.button === 0 && S.ed.pointers.size <= 1) collab.laser(worldAt(p));
   });
   // A finger on a pin never reaches the canvas, and it counts in comment mode all the same (pressPin): from there it is
   // followed on the document, as a zoom may take the pin away under it.
   for (const [type, next] of /** @type {const} */ ([["pointermove", "move"], ["pointerup", "up"], ["pointercancel", "cancel"]]))
-    document.addEventListener(type, e => { if (ui.review && e.target !== canvas) tapPan[next](e.pointerId ?? 0, at(e)); });
+    document.addEventListener(type, e => { if (ui.review === "comment" && e.target !== canvas) tapPan[next](e.pointerId ?? 0, at(e)); });
   canvas.addEventListener("pointerleave", () => pointLinkHint(null));
   canvas.addEventListener("pointermove", e => {
-    if (ui.review) { const p = at(e); tapPan.move(e.pointerId ?? 0, p); collab?.pointer(worldAt(p)); return; }
+    if (ui.review === "comment") { const p = at(e); tapPan.move(e.pointerId ?? 0, p); collab?.pointer(worldAt(p)); return; }
     if (linkPress && (e.pointerId ?? 0) === linkPress.pointerId && !isLinkTap(e, at(e))) linkPress = null;
     pointLinkHint(e.pointerType === "touch" && !linkPress ? null : e);
     const highRate = S.gesture && (S.tool === "freedraw" || S.tool === "highlighter" || S.tool === "laser");
@@ -1236,7 +1241,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     }
   });
   canvas.addEventListener("pointerup", e => {
-    if (ui.review) { tapPan.up(e.pointerId ?? 0, at(e)); collabTick(); return; }
+    if (ui.review === "comment") { tapPan.up(e.pointerId ?? 0, at(e)); collabTick(); return; }
     longPress.onPointerUp(e);
     const p = at(e), tapped = isLinkTap(e, p) ? linkPress : null;
     linkPress = null;
@@ -1352,6 +1357,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     if (e.key === " " || e.code === "Space") { space = true; linkHintDirty = true; linkPress = null; }
     const k = k0, m = m0;
 
+    if (S.markup && S.key(k, m)) { e.preventDefault(); e.stopPropagation?.(); chromeDirty = true; return; }
     if (resolved?.kind === "frameBind") {
       e.preventDefault(); e.stopPropagation?.();
       activateFrameBindTarget(resolved.target);
@@ -1359,7 +1365,9 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     }
     if (resolved?.kind === "action") {
       const act = resolved.action;
+      if (act === "action.markup") { e.preventDefault(); e.stopPropagation?.(); toggleMarkup(); return; }
       if (act.startsWith("tool.")) {
+        if (S.markup) { e.preventDefault(); return; }
         const toolId = act.slice(5);
         if (pickTool(toolId)) { e.preventDefault(); e.stopPropagation?.(); chromeDirty = true; }
         else if (!S.may() && toolId !== "hand") { e.preventDefault(); e.stopPropagation?.(); }
@@ -1404,7 +1412,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
         return;
       }
     }
-    if (ui.review && (!viewKey(k, m) || k === "h")) return;   // comment mode: the session's keys that only look
+    if (ui.review && (!viewKey(k, m) || k === "h")) return;   // Only navigation remains in review.
     if (S.key(k, m)) { e.preventDefault(); e.stopPropagation?.(); chromeDirty = true; }
   });
   document.addEventListener("keyup", e => { if (e.key === " " || e.code === "Space") { space = false; linkHintDirty = true; } });
@@ -1545,7 +1553,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   const perRev = fn => { let d = null, r = -1, v; return doc => (doc === d && doc.rev === r ? v : ((d = doc), (r = doc.rev), (v = fn(doc)))); };
   const notesInfo = perRev(doc => {
     const labels = new Map(), notes = [];
-    for (const e of doc.live()) { if (!isLabel(e)) notes.push(e); else if (e.containerId && !labels.has(e.containerId)) labels.set(e.containerId, e); }
+    for (const e of doc.live()) { if (e.customData?.markup === true) continue; if (!isLabel(e)) notes.push(e); else if (e.containerId && !labels.has(e.containerId)) labels.set(e.containerId, e); }
     notes.sort((a, b) => (b.updated ?? 0) - (a.updated ?? 0));
     return { notes, labels };
   });
@@ -1758,7 +1766,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   const activeStream = () => (S.role === "annotator" ? "notes" : S.active);
   const activeEditor = () => S.eds[activeStream()];
   const undoRedoState = () => {
-    const may = mayEdit(), ed = activeEditor();
+    const may = S.markup ? S.may() : mayEdit(), ed = activeEditor();
     return { canUndo: may && (ed?.undoStack?.length ?? 0) > 0, canRedo: may && (ed?.redoStack?.length ?? 0) > 0 };
   };
 
@@ -1773,6 +1781,37 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     return h(`button.tb${toolOn(t.id) ? ".on" : ""}${extra}`, { title: `${t.name}${kd ? " — " + kd : ""}${t.id === "select" ? " (Alt+drag: lasso)" : ""}`, "aria-label": t.name, "aria-pressed": String(toolOn(t.id)), disabled, "data-tool": t.id,
       onclick: () => { pickTool(t.id); if (t.id === "image") openPicker(); canvas.focus(); chromeDirty = true; } },
     h("span.ic", {}, icon(t.id, { size: 18 })), kd ? h("span.k", {}, kd) : null);
+  }
+
+  function toggleMarkup() {
+    if (setReview(S.markup ? null : "markup")) canvas.focus();
+  }
+  function markupButton(phone) {
+    const key = effectiveKeybinds(userSettings)["action.markup"];
+    const no = S.markupProblem();
+    return h("button.tb", { "aria-label": "Markup", "data-review-toggle": "markup", "aria-disabled": no ? "true" : null,
+      title: phone ? "Markup" : no || `Markup${key ? " — " + formatCombo(key) : ""}`, onclick: toggleMarkup },
+      h("span.ic", {}, icon("edit", { size: 20 })), phone ? "Markup" : h("span.k", {}, formatCombo(key)));
+  }
+  function markupBar() {
+    const button = (name, glyph, onclick, active = null) => h("button.tb" + (active ? ".on" : ""),
+      { "aria-label": name, "aria-pressed": active == null ? null : String(active), onclick },
+      h("span.ic", {}, icon(glyph, { size: 20 })), name);
+    const colour = h("input", { type: "color", value: S.eds.notes.style.strokeColor, hidden: true,
+      onchange: e => S.markupColour(e.target.value) });
+    return [
+      ...[["freedraw", "Pen"], ["highlighter", "Highlighter"], ["arrow", "Arrow"], ["text", "Text"], ["eraser", "Eraser"]]
+        .map(([id, name]) => button(name, id, () => S.setTool(id), S.tool === id)),
+      colour, h("button.tb", { "aria-label": "Colour", onclick: () => colour.click() },
+        h("span.ic.markup-swatch", { style: { backgroundColor: colour.value } }), "Colour"),
+      button("Done", "check", toggleMarkup),
+    ];
+  }
+  function markupVisibility() {
+    const show = !S.markupVisible;
+    return h("button.tb.markup-visibility", { "aria-label": show ? "Markup hidden, Show" : "Hide markup",
+      onclick: () => S.setMarkupVisible(show) },
+      icon(show ? "eyeOff" : "eye", { size: 18 }), show ? "Markup hidden, Show" : null);
   }
 
   /** Comment mode's button, in the toolbar and the dock. While a lock or a mute turns it off, a press says why. */
@@ -2313,9 +2352,11 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
         viewsPill),
       modeSwitcher,
       ribbonTabs,
+      S.markup ? h("div.tools.desk-only.island.tool-rail.markup-bar", { "aria-label": "Markup tools" }, markupBar()) :
       showToolRail
         ? h("div.tools.desk-only.island.tool-rail", { "aria-label": "Drawing tools" }, core.map(t => toolButton(t)), extras.length ? h("span.sep") : null, extras.map(t => toolButton(t, ".new")),
             commenter() ? commentButton([h("span.ic", {}, icon("comments", { size: 18 })), h("span.k", {}, formatCombo(effKeys["action.comment"]))]) : null,
+            role !== "viewer" ? markupButton(false) : null,
             role !== "viewer" ? [h("span.sep"),
               h("button.tb" + (S.toolLock() ? ".on" : ""), { title: "Keep the tool after drawing (Q)", "aria-label": "Lock tool", "aria-pressed": String(S.toolLock()), disabled: !mayEdit(), onclick: () => { S.toggleLock(); chromeDirty = true; } }, h("span.ic", {}, icon(S.toolLock() ? "lock" : "unlock", { size: 17 })), h("span.k", {}, "Q")),
               h("button.tb", { title: "Undo (⌘Z)", "aria-label": "Undo", disabled: !mayEdit(), onclick: () => { S.act(activeStream(), e => e.undo()); } }, h("span.ic", {}, icon("undo", { size: 17 }))),
@@ -2419,7 +2460,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
           title: "Exit Present mode (Esc)",
           onclick: () => setWorkspaceMode("draw"),
         }, icon("close", { size: 14 }), h("span.present-lab", {}, "Exit Present")));
-      replace($("#hudBL"), []);
+      replace($("#hudBL"), h("div.grp", {}, markupVisibility()));
       replace($("#hudBC"), presenterBar);
       replace($("#hudBR"), []);
       return;
@@ -2519,6 +2560,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
         }, "Show all"))
       : null;
     const bl = [
+      h("div.grp", {}, markupVisibility()),
       localFilterPill,
       openLinkPill,
       selPill,
@@ -2540,7 +2582,10 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
       S.role !== "viewer" ? h("div.grp.phone-only", {}, h("button.tb", { title: "Fit everything", "aria-label": "Fit everything", onclick: () => S.fit() }, h("span.ic", {}, icon("fit", { size: 18 })))) : null,
     ];
     // The emote bar and the phones' one emote button: the collab UI's live nodes (moved in once, then kept).
-    replace($("#hudBL"), bl);
+    replace($("#hudBL"), S.markup ? h("div.grp.markup-actions", {},
+      h("button.tb", { "aria-label": "Undo", disabled: !canUndo, onclick: () => S.markupHistory(false) }, icon("undo", { size: 18 })),
+      h("button.tb", { "aria-label": "Redo", disabled: !canRedo, onclick: () => S.markupHistory(true) }, icon("redo", { size: 18 })),
+      markupVisibility(), commenter() ? commentButton(icon("comments", { size: 19 })) : null) : bl);
     if (collab) {
       if (collab.parts.emotes.parentNode !== $("#hudBC")) replace($("#hudBC"), collab.parts.emotes);
       if (collab.parts.emoteButton.parentNode !== $("#hudBR")) replace($("#hudBR"), collab.parts.emoteButton);
@@ -2627,7 +2672,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     if (rowsOnly) return list;
     notesRefs.list = list;
     const compose = !may || S.effective === "viewer"
-      ? h("div.hint.compose", {}, S.role === "viewer" ? "Viewers read notes; only annotators and presenters add them." : ui.review ? "Comment mode: leave it to add or change notes." : "Read-only: you can't add or change notes.")
+      ? h("div.hint.compose", {}, S.role === "viewer" ? "Viewers read notes; only annotators and presenters add them." : ui.review ? "Leave review to add or change notes." : "Read-only: you can't add or change notes.")
       : h("div.compose", {}, h("textarea.field", { placeholder: "Write a note… it lands at the center of your view", rows: 2, onkeydown: e => {
         e.stopPropagation();
         if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); const v = e.currentTarget.value.trim(); if (!v || editStopped("added")) return; const b = S.eds.board; S.placeNote(b.toWorld({ x: b.size.w / 2, y: b.size.h / 2 }), v); e.currentTarget.value = ""; chromeDirty = true; }
@@ -2656,17 +2701,18 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     const may = S.may(), role = S.role;
     dockEl.hidden = role === "presenter" && ui.workspaceMode !== "draw";
     if (dockEl.hidden) { replace(dockEl, []); return; }
+    if (S.markup) { replace(dockEl, markupBar()); return; }
     const btn = (icName, label, on, onclick, disabled = false, ariaLabel = label, extra = {}) => h("button.tb" + (on ? ".on" : ""), { onclick, disabled, "aria-label": ariaLabel, title: ariaLabel, ...(label === "More" ? { "data-dock-more": "1" } : {}), ...extra }, h("span.ic", {}, icon(icName, { size: 20 })), label);
     const sheetBtn = (icName, label, id) => btn(icName, label, ui.sheet === id, e => setSheet(ui.sheet === id ? null : id, { opener: e?.currentTarget }), false, label, { "aria-haspopup": "dialog", "aria-expanded": String(ui.sheet === id) });
     const tool = id => btn(id, T(id).name, toolOn(id), () => { pickTool(id); if (id === "image") openPicker(); }, id !== "hand" && !may, phoneToolName(T(id)), { "aria-pressed": String(toolOn(id)) });
-    // At most 7 buttons (44 px each on a 386 px phone). The state after Comment has the seventh place.
+    // Both review states stay one tap away, with at most seven buttons.
     const comment = () => (commenter() ? commentButton([h("span.ic", {}, icon("comments", { size: 20 })), "Comment"], { "data-dock-comment": "1", title: "Comment" }) : null);
     const talking = ui.sheet === "notes" || ui.sheet === "comments";
     const discuss = () => btn("note", "Discuss", talking, e => setSheet(talking ? null : "notes", { opener: e?.currentTarget }), false, "Notes and comments", { "aria-haspopup": "dialog", "aria-expanded": String(talking), "data-dock-discuss": "1" });
     const more = () => sheetBtn("more", "More", "tools");
     let items;
-    if (role === "presenter") items = [tool("hand"), tool("select"), comment(), more(), sheetBtn("panel", "Style", "panel"), discuss()];
-    else if (role === "annotator") items = [tool("hand"), tool("select"), tool("note"), comment(), more(), discuss()];
+    if (role === "presenter") items = [tool("hand"), tool("select"), comment(), markupButton(true), more(), sheetBtn("panel", "Style", "panel"), discuss()];
+    else if (role === "annotator") items = [tool("hand"), tool("select"), tool("note"), comment(), markupButton(true), more(), discuss()];
     else items = [btn("chevronLeft", "Prev", false, () => stepBoardFrame(-1)), btn("fit", "Fit", false, () => S.fit()), btn("chevronRight", "Next", false, () => stepBoardFrame(1)), comment(), sheetBtn("note", "Notes", "notes"), sheetBtn("comments", "Comments", "comments")];
     replace(dockEl, items);
   }

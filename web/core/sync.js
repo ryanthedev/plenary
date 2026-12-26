@@ -471,11 +471,12 @@ export function openLink({ transport, fetchSnapshot = null, token: firstToken, b
 
   return {
     api,
-    /** Bind one Editor to one element stream of this link (once per stream), before start(). Returns its handle. */
-    bind(editor, stream = "board") {
+    /** Bind one Editor to one element stream before start(). onSettings runs after a reload
+     * or a change to the settings shown, so a session can cancel an ineligible gesture. */
+    bind(editor, stream = "board", onSettings = () => {}) {
       if (started) throw new Error("openLink: bind every Editor before start()");
       if (binds.some(b => b.stream === stream)) throw new Error(`openLink: stream ${stream} is already bound`);
-      const b = bindStream(editor, stream);
+      const b = bindStream(editor, stream, onSettings);
       binds.push(b);
       return b.handle;
     },
@@ -484,7 +485,7 @@ export function openLink({ transport, fetchSnapshot = null, token: firstToken, b
   };
 
   // ── one Editor on one stream of the link ──
-  function bindStream(editor, stream) {
+  function bindStream(editor, stream, onSettings) {
     const doc = () => replica.streams[stream];
     let resets = 0;
     // Settings ops the room refused on this stream (did.refusedSettings), for the app to show; `ready` once
@@ -500,6 +501,7 @@ export function openLink({ transport, fetchSnapshot = null, token: firstToken, b
       editor.undoStack = prune(editor.undoStack); editor.redoStack = prune(editor.redoStack);
       editor.load({ elements: [...d.byId.values()].map(clone), appState: clone(d.appState), files });
       resets++;
+      onSettings();
     }
 
     // Copy the Replica's elements for these ids into the Editor. Merge rules are the same `wins` on both
@@ -516,6 +518,7 @@ export function openLink({ transport, fetchSnapshot = null, token: firstToken, b
       const want = doc().appState.herdr;
       if (JSON.stringify(editor.doc.appState.herdr) === JSON.stringify(want)) return;
       editor.doc.appState.herdr = clone(want); editor.doc.rev++; editor.doc._sorted = null; editor.fixLayer(); editor.changed();
+      onSettings();
     }
 
     // A gesture ended (or was cancelled) without committing what it previewed: back to the Replica's copy.

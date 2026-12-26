@@ -101,10 +101,10 @@ Plenary separates what you can edit (**Owner**, **Editor**, **Annotator**, **Com
 
 | Access Role | Canvas UI Mode | Capabilities |
 | --- | --- | --- |
-| **Owner** / **Editor** | **Presenter** | Full drawing tools (all 12 core tools + Image, Sticky Note, Highlighter), side panel/ribbon, Draw/Animate/Present modes, timeline, Mermaid/Swimlane/Table/Embed, Export, Grid, Lock Audience, Version History, comments, and **Comment mode** |
-| **Annotator** | **Annotator** | `Select`, `Hand`, `Arrow`, `Pen`, `Text`, `Eraser`, `Image`, `Sticky Note`, and `Highlighter` writing to the `notes` stream (edit/delete own notes only), plus Properties panel for own notes, comments, and **Comment mode** |
-| **Commenter** | **Viewer** | `Hand` pan, zoom/fit, Frames/Saved Views navigation, reads notes, and can create, reply to, resolve/reopen, and react in comment threads (`records`), with **Comment mode** |
-| **Viewer** | **Viewer** | `Hand` pan, zoom/fit, Frames/Saved Views navigation, reads notes and comments (read-only across all streams; no Comment mode) |
+| **Owner** / **Editor** | **Presenter** | Full drawing tools (all 12 core tools + Image, Sticky Note, Highlighter), side panel/ribbon, Draw/Animate/Present modes, timeline, Mermaid/Swimlane/Table/Embed, Export, Grid, Lock Audience, Version History, comments, **Comment mode**, and **Markup** |
+| **Annotator** | **Annotator** | `Select`, `Hand`, `Arrow`, `Pen`, `Text`, `Eraser`, `Image`, `Sticky Note`, and `Highlighter` writing to the `notes` stream (edit/delete own notes only), plus Properties panel for own notes, comments, **Comment mode**, and **Markup** |
+| **Commenter** | **Viewer** | `Hand` pan, zoom/fit, Frames/Saved Views navigation, reads notes, and can create, reply to, resolve/reopen, and react in comment threads (`records`), with **Comment mode** and local Hide/Show markup |
+| **Viewer** | **Viewer** | `Hand` pan, zoom/fit, Frames/Saved Views navigation, reads notes and comments (read-only across all streams; no Comment mode), and local Hide/Show markup |
 
 ### Share Dialog (`Share board`)
 
@@ -262,12 +262,22 @@ The status pill in the top bar reflects your live connection state:
 | **Refused** | Session expired or access revoked; sign in again |
 | **Update needed** | Client version is older than the room; reload the page |
 
+### Markup
+
+Owners, editors and annotators can tap **Markup** beside **Comment** or press `X`. Both review states open Draw and clear playback, including a paused cue. Tap **Comment** to switch directly. Leave with **Done** or `Esc`, or switch to Animate or Present. Your earlier tool and drawing style return. Losing permission ends the review with a message.
+
+- Start with **Pen**. Draw with one finger. Adding a second finger drops the unfinished stroke so you can pan and zoom.
+- Choose **Colour** for future marks, including Highlighter. Each tool stays active. Arrows stay free and Text always starts a new box. **Done** saves open text. With text open, the first `Esc` finishes typing.
+- **Eraser** affects only markup. Owners and editors can erase anyone’s marks. Annotators can erase their own.
+- Undo and redo apply only to changes made since entering Markup. Use the floating buttons, keyboard shortcuts, or tap with two fingers to undo and three to redo.
+- Every role can **Hide markup** with the eye button. This affects only your view. Tap **Markup hidden, Show** or enter Markup to see the marks again.
+
 ### Notes & Spatial Comments (`board`, `notes`, `records` Streams)
 
 Plenary isolates content into three streams so annotations and discussions never pollute the core diagram:
 
 1. **`board` stream:** primary diagram elements (edited by `Owner` / `Editor`).
-2. **`notes` stream:** Sticky Notes (`N`) and Highlighter strokes (`M`), editable by Presenters and by `Annotator`s (who can edit/delete their own notes). Open the **Notes** drawer tab (`Board menu → Collaborate → Notes`) to browse up to 200 recent notes, **jump to**, **edit**, **delete**, or compose a note centered in your view (`"Write a note… it lands at the center of your view"`).
+2. **`notes` stream:** Markup syncs here but stays out of the Notes list and count. Ordinary notes include Sticky Notes (`N`) and Highlighter strokes (`M`), editable by Presenters and by `Annotator`s (who can edit/delete their own notes). Open the **Notes** drawer tab (`Board menu → Collaborate → Notes`) to browse up to 200 recent notes, **jump to**, **edit**, **delete**, or compose a note centered in your view (`"Write a note… it lands at the center of your view"`).
 3. **`records` stream:** spatial **Comment** pins and threaded replies (`Owner`, `Editor`, `Annotator`, and `Commenter`):
    - **Comment mode:** tap a spot, write, send, and tap the next one. Turn it on with **Comment** in the toolbar or the phone's dock, with `J`, or with **Add comment** in the **Comments** list. It works in Draw: turning it on from Animate or Present goes to Draw and stops playback.
      - **While it is on:** a tap on the canvas starts a comment there, also on a link or an embed; a tap on a pin opens its thread; a drag pans and two fingers zoom. Nothing on the board can be selected, drawn, erased, pasted or undone. If a thread is open, a tap on the canvas only closes it.
@@ -350,10 +360,12 @@ Open **Board menu → Export SVG / PNG / PDF** (shortcut `⌘⇧E`) or mobile **
   - **PDF / Print** (landscape print view, 1 page per frame, with `-print.html` download fallback if popups are blocked)
   - **.excalidraw** (v2 JSON with embedded images; video elements are excluded)
 - **Scope & Background:** export the **Whole board** or a single **Frame** (for SVG/PNG/PDF), with **board color** or **white** background.
-- **Privacy guarantee:** **Notes, selection outlines, live cursors, and comments never appear in any export.** Exports render the `board` stream only, so markup made on the notes stream (Highlighter strokes, sticky notes, and everything an Annotator draws) is not in them either.
+- **Privacy guarantee:** **Markup, notes, selection outlines, live cursors, and comments never appear in any export.** Exports render the `board` stream only, so markup made on the notes stream (Highlighter strokes, sticky notes, and everything an Annotator draws) is not in them either.
 
 ---
 
 ## 7. Help & Keyboard Shortcuts
 
 Press **`?`** anywhere on **Home** or on a **Board** (outside text inputs and open dialogs), choose **Board menu → Help & shortcuts…**, or click the **Help** button in the Home header to open the in-app **Help & Shortcuts** modal covering tools, shortcuts, touch/trackpad gestures, layers/frames/views, and roles in both Light and Dark mode. *(Shipped with the in-app Help & Shortcuts modal.)*
+
+Use `J` for Comment and `X` for Markup. In Markup, `P` selects Pen, `M` Highlighter, `A` Arrow, `T` Text and `E` Eraser. Press `Esc` to finish text, then again to leave Markup.

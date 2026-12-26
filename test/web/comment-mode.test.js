@@ -266,3 +266,66 @@ test("createTapPan: a tap is one pointer inside the slop; a lost release starts 
   t.up(1, { x: 0, y: 0 }); const at = view.x; t.move(2, { x: 1030, y: 0 }); expect(view.x).toBeCloseTo(at + 10, 6);
   t.up(2, { x: 1030, y: 0 }); expect(taps.length).toBe(2);
 });
+
+test("Markup switches directly with Comment, clears paused time, and drops a stroke for pinch", () => {
+  const x = setup({ phone: true });
+  x.S.setTool("ellipse");
+  x.S.eds.board.seekTo(0);
+  x.key("x");
+  expect([x.ui.review, x.S.tool, x.S.eds.board.time()]).toEqual(["markup", "freedraw", null]);
+  x.key("r");
+  x.fire("pointerdown", 10, 20);
+  x.fire("pointermove", 100, 80);
+  const second = { pointerId: 2, isPrimary: false };
+  x.fire("pointerdown", 150, 90, second);
+  x.fire("pointermove", 200, 100, second);
+  x.fire("pointerup", 200, 100, second);
+  x.fire("pointerup", 100, 80);
+  x.step();
+  expect(x.sent).toEqual([]);
+  expect(x.S.ed.doc.live()).toHaveLength(0);
+  x.key("j");
+  expect(x.ui.review).toBe("comment");
+  x.key("x");
+  x.key("Escape");
+  expect([x.ui.review, x.S.tool]).toEqual([null, "ellipse"]);
+});
+
+test("audience lock ends markup and viewer can toggle visibility only", () => {
+  const x = setup({ token: "t-cy" });
+  x.key("x");
+  expect(x.ui.review).toBe("markup");
+  x.moderate({ locked: true, mutedUsers: [] });
+  expect(x.ui.review).toBe(null);
+  const v = setup({ token: "t-vi" });
+  v.key("x");
+  expect(v.ui.review).toBe(null);
+  v.all(e => e.getAttribute("aria-label") === "Hide markup")[0].click();
+  expect(v.S.markupVisible).toBe(false);
+});
+
+test("hiding markup hides only its pins and removes it from selection and picking", () => {
+  const x = setup({ phone: true });
+  x.key("x");
+  x.fire("pointerdown", 500, 120);
+  x.fire("pointermove", 600, 120);
+  x.fire("pointerup", 600, 120);
+  x.step();
+  const n = x.S.eds.notes;
+  const id = n.doc.live()[0].id;
+  x.key("j"); x.tap(550, 120); x.send("stroke");
+  x.tap(100, 75); x.send("board");
+  expect(x.cls("pin")).toHaveLength(2);
+  x.key("j");
+  n.select([id]);
+  const toggle = label => { x.all(e => e.getAttribute("aria-label") === label)[0].click(); x.step(); };
+  toggle("Hide markup");
+  expect(n.sel.size).toBe(0);
+  expect(x.cls("pin")).toHaveLength(1);
+  x.key("j"); x.tap(550, 120);
+  expect(x.collab.state.compose.on).toBeNull();
+  x.collab.dismiss(); x.step();
+  toggle("Markup hidden, Show");
+  expect(x.cls("pin")).toHaveLength(2);
+  expect(x.sent).not.toContain("board");
+});

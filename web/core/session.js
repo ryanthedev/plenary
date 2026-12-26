@@ -21,7 +21,7 @@ import { Editor, TOOLS } from "../../packages/core/editor.js";
 import { makeElement, isLabel } from "../../packages/core/model.js";
 import { hitTest, shapeAt } from "../../packages/core/geometry.js";
 import { openLink, BLOB_PENDING_MS } from "./sync.js";
-import { commentProblem, moderationOf } from "./collab/gate.js";
+import { commentProblem, moderationOf, MODERATION_TEXT } from "./collab/gate.js";
 import { uiRole, mayUseTool, streamFor, canEdit, viewKey, clipboardKey, settingsKey, EXTRAS } from "./roles.js";
 
 export const NOTE = { width: 190, height: 96, fill: "#ffec99" };
@@ -81,7 +81,7 @@ export function createSession({ join, fetchSnapshot = null, uploadBlob = null, f
   const draw = random ?? clock?.random;
   const s = {
     eds, binds, active: "board", tool: "hand", roleSeen: null, canShare: false, canMove: false, welcomes: 0, chrome: null, blocked: 0, sent: 0,
-    penStyle: null, online: true, gesture: null, flash: null,
+    markup: false, markupVisible: true, penStyle: null, online: true, gesture: null, flash: null,
     tab: tab ?? (typeof draw === "function" ? mintTab(draw) : null),
   };
 
@@ -218,7 +218,7 @@ export function createSession({ join, fetchSnapshot = null, uploadBlob = null, f
 
   for (const stream of ["board", "notes"]) {
     const ed = eds[stream];
-    binds[stream] = wire.bind(ed, stream);
+    binds[stream] = wire.bind(ed, stream, checkMarkupAccess);
     const inner = ed.onOp;
     ed.onOp = op => {
       if (!allowed(stream, op)) {
@@ -242,6 +242,7 @@ export function createSession({ join, fetchSnapshot = null, uploadBlob = null, f
     const r = C.lastRole;
     if (!r) return;
     s.roleSeen = r; s.canShare = C.canShare === true; s.canMove = C.canMove === true; s.welcomes = C.welcomes ?? 0;
+    checkMarkupAccess();
     const ui = uiRole(r);
     if (!s.chrome) { s.chrome = ui; s.tool = ui === "viewer" ? "hand" : "select"; applyTool(); }
   };
@@ -276,7 +277,7 @@ export function createSession({ join, fetchSnapshot = null, uploadBlob = null, f
   s.moderation = () => moderationOf(eds.board.doc.appState);
   /** Why this person can't write comments now (a sentence and a code), or null when they can. From the room's role, not `may`. */
   s.commentProblem = () => commentProblem({ role: s.roleSeen, user: s.roomUser(), moderation: s.moderation() });
-  s.canWriteStream = stream => may() && streamOk(stream);
+  s.canWriteStream = stream => !s.markup && may() && streamOk(stream);
 
   // Is this note element one the user may change? Presenters moderate every note.
   s.isMine = id => {
@@ -288,6 +289,8 @@ export function createSession({ join, fetchSnapshot = null, uploadBlob = null, f
 
   function allowed(stream, op) {
     if (!op.elements?.length && !op.appState) return true;          // files only: never sent (sync.js strips them)
+    if (s.markup && (stream !== "notes" || op.appState || s.markupProblem() ||
+      op.elements?.some(el => el.customData?.markup !== true))) return false;
     if (!roleMay() || !streamOk(stream)) return false;
     if (stream === "notes" && s.effective !== "presenter") {
       if (op.appState) return false;                                 // a stream's settings are the moderators'
@@ -302,7 +305,7 @@ export function createSession({ join, fetchSnapshot = null, uploadBlob = null, f
     if (s.effective === "presenter") return;
     const n = eds.notes;
     for (const id of [...n.sel]) if (!s.isMine(id)) n.sel.delete(id);
-    for (const id of [...n.erasing]) if (!s.isMine(id)) n.erasing.delete(id);
+    for (const id of [...n.erasing]) if (!s.isMine(id)) { n.erasing.delete(id); s.flash = LOCKED; }
     if (n.text && !n.text.isNew && !s.isMine(n.text.id)) n.cancelText();
   }
 
@@ -319,15 +322,94 @@ export function createSession({ join, fetchSnapshot = null, uploadBlob = null, f
   s.setSize = (w, h) => { for (const e of Object.values(eds)) { e.setSize(w, h); e.changed(); } };
 
   // ── tools ──
+  const markupKeys = { p: "freedraw", m: "highlighter", a: "arrow", t: "text", e: "eraser" };
+  const n = eds.notes;
+  // Core's two- and three-finger taps use these stacks directly. Give the review its own
+  // pair so a tap, a key and a toolbar press all stop at the same boundary.
+  const saveTools = tool => ({ tool, colour: null, style: { ...n.style }, undo: n.undoStack, redo: n.redoStack });
+  /** @type {ReturnType<typeof saveTools> | null} */
+  let previous = null;
+  s.markupProblem = () => {
+    if (!roleMay()) return "Your role cannot mark up this board.";
+    const problem = s.commentProblem();
+    return problem ? `You can't mark up now because ${MODERATION_TEXT[problem.code]}.` : "";
+  };
+  function checkMarkupAccess() {
+    if (!s.markup) return;
+    const problem = s.markupProblem();
+    if (!problem) return;
+    s.setMarkup(false);
+    s.flash = `Markup is off. ${problem}`;
+  }
+  s.setMarkupVisible = show => {
+    if (s.markupVisible === show) return;
+    if (!show) {
+      n.cancelGesture();
+      n.hover = null; n.clearSnapPreview();
+      if (n.text) n.commitText();
+    }
+    s.markupVisible = show;
+    n.doc.setMarkupVisible(show);
+    n.restoreSel(n.sel);
+    onChange();
+  };
+  s.setMarkup = on => {
+    if (on === s.markup) return true;
+    if (on && (!may() || s.markupProblem())) return false;
+    if (on) eds.board.stopPlay();
+    for (const ed of Object.values(eds)) {
+      ed.cancelGesture();
+      ed.pointers.clear(); ed.mt = null;
+      if (ed.text) {
+        if (!on && s.markupProblem()) ed.cancelText();
+        else ed.commitText();
+      }
+      ed.select([]);
+    }
+    press = null; s.gesture = null;
+    if (on) {
+      s.setMarkupVisible(true);
+      const tool = s.tool;
+      holdTool("freedraw"); // Restore the ordinary pen if Highlighter was active.
+      previous = saveTools(tool);
+      n.undoStack = []; n.redoStack = [];
+    } else if (previous) {
+      holdTool("freedraw");
+      n.style = previous.style;
+      n.undoStack = previous.undo; n.redoStack = previous.redo;
+      s.tool = previous.tool;
+      previous = null;
+    }
+    s.markup = n.markup = on;
+    applyTool(); onChange();
+    return true;
+  };
+  s.markupColour = colour => {
+    if (!previous) return;
+    previous.colour = colour;
+    if (s.penStyle) s.penStyle.style.strokeColor = colour;
+    n.setStyle({ strokeColor: colour }); onChange();
+  };
+  s.markupHistory = redo => {
+    if (!s.markup || !may() || s.markupProblem()) return;
+    if (n.text) n.commitText();
+    if (redo) n.redo(); else n.undo();
+    onChange();
+  };
+  const toolStream = () => s.markup ? "notes" : streamFor(s.role, s.tool);
   function applyTool() {
-    const stream = streamFor(s.role, s.tool);
+    const stream = toolStream();
     const other = eds[stream === "board" ? "notes" : "board"];
     if (s.active !== stream) { other.select([]); if (other.text) other.commitText(); }
     s.active = stream;
     if (s.penStyle && s.tool !== "highlighter") s.penStyle.ed.select([]);
     holdTool(s.tool);
     // The highlighter is the pen with a wide, translucent style; leaving it (holdTool) restores the pen's style.
-    if (s.tool === "highlighter") { const ed = eds[stream]; if (!s.penStyle) s.penStyle = { ed, style: { ...ed.style } }; ed.setStyle({ ...HIGHLIGHT }); }
+    if (s.tool === "highlighter") {
+      const ed = eds[stream];
+      if (!s.penStyle) s.penStyle = { ed, style: { ...ed.style } };
+      ed.setStyle({ ...HIGHLIGHT, strokeColor: previous?.colour ?? HIGHLIGHT.strokeColor });
+    }
   }
   const coreTool = id => (id === "highlighter" ? "freedraw" : id === "note" || id === "image" ? "select" : id);
   // Every change of the tool ends here: both Editors hold the session's tool, so a press does what the toolbar says
@@ -349,12 +431,14 @@ export function createSession({ join, fetchSnapshot = null, uploadBlob = null, f
     onChange();
   }
   s.setTool = id => {
+    if (s.markup && (!Object.values(markupKeys).includes(id) || s.markupProblem())) return false;
+    if (s.markup && n.text) n.commitText();
     if (!mayUseTool(s.role, id)) return false;
     if (id !== "hand" && !may()) return false;
     s.tool = id; applyTool(); onChange(); return true;
   };
   s.toolLock = () => eds.board.toolLock;
-  s.toggleLock = () => { if (!may()) return; const v = !eds.board.toolLock; eds.board.toolLock = eds.notes.toolLock = v; eds.board.changed(); };
+  s.toggleLock = () => { if (s.markup || !may()) return; const v = !eds.board.toolLock; eds.board.toolLock = eds.notes.toolLock = v; eds.board.changed(); };
 
   /** Run a write command on an Editor, if this session may write to that stream. Returns false if refused. */
   s.act = (stream, fn, { settings = false } = {}) => {
@@ -417,6 +501,7 @@ export function createSession({ join, fetchSnapshot = null, uploadBlob = null, f
   }
 
   s.pointerDown = (p, m = {}) => {
+    if (s.markup && (s.markupProblem() || m.button === "right" || m.button === 2)) return;
     const ro = !may();
     eds.board.readOnly = ro; eds.notes.readOnly = ro;
     // Multi-touch: a non-primary second/third pointer id routes to the editor already owning the gesture.
@@ -432,7 +517,7 @@ export function createSession({ join, fetchSnapshot = null, uploadBlob = null, f
     const pan = m.button === "middle" || m.space || s.tool === "hand" || ro;
     if (pan) { s.gesture = s.active; const ed = eds[s.active]; const t = ed.tool; ed.tool = "hand"; ed.pointerDown(p, m); ed.tool = t; return; }
     // A drawing tool has one stream; a menu or a note placed with the tool locked may have left the other one in use.
-    if (s.tool !== "select" && s.active !== streamFor(s.role, s.tool)) applyTool();
+    if (s.tool !== "select" && s.active !== toolStream()) applyTool();
     if (s.tool === "note") { s.gesture = null; s.placeNote(world(p)); return; }
     if (s.tool === "image") { s.gesture = null; return; }
     // Presenters' Select reaches notes too (notes paint on top, so they win the hit).
@@ -443,7 +528,7 @@ export function createSession({ join, fetchSnapshot = null, uploadBlob = null, f
       if (into !== s.active) { eds[s.active].select([]); s.active = into; }
     }
     const ed = eds[s.active];
-    if (s.active === "notes" && s.effective !== "presenter") {
+    if (!s.markup && s.active === "notes" && s.effective !== "presenter") {
       const hit = noteHit(p, m);
       if (hit && (s.tool === "select" || s.tool === "text") && !s.isMine(isLabel(hit) && hit.containerId ? hit.containerId : hit.id) && !s.isMine(hit.id)) {
         // In the empty middle of someone else's shape a drag selects as from any empty spot; only a tap is refused.
@@ -501,6 +586,7 @@ export function createSession({ join, fetchSnapshot = null, uploadBlob = null, f
 
   /** A picture: on the board for presenters, in notes for annotators. `file` as core's addImage takes it. */
   s.addPicture = (file, at) => {
+    if (s.markup) return null;
     const stream = s.role === "presenter" ? "board" : "notes";
     let id = null;
     stored.set(file.id, stamp());                                     // the caller uploads it (not offered a second time)
@@ -509,6 +595,7 @@ export function createSession({ join, fetchSnapshot = null, uploadBlob = null, f
   };
   /** A video: on the board for presenters, in notes for annotators. `file` as core's addVideo takes it. */
   s.addVideo = (file, at) => {
+    if (s.markup) return null;
     const stream = s.role === "presenter" ? "board" : "notes";
     let id = null;
     stored.set(file.id, stamp());
@@ -601,6 +688,17 @@ export function createSession({ join, fetchSnapshot = null, uploadBlob = null, f
   s.key = (key, m = {}) => {
     const ed = eds[s.active];
     if (ed.text) return ed.key(key, m);
+    if (s.markup) {
+      const k = String(key).toLowerCase();
+      if (k === "escape") return s.setMarkup(false);
+      if (m.ctrl || m.cmd) {
+        if (k !== "z" && k !== "y") return false;
+        s.markupHistory(k === "y" || m.shift);
+      } else if (!m.alt && !m.shift && Object.hasOwn(markupKeys, k)) s.setTool(markupKeys[k]);
+      else if (k === "enter" && n.g?.kind === "poly") n.finishPoly();
+      else return false;
+      return true;
+    }
     if (clipboardKey(key, m)) return false;
     const k = String(key).toLowerCase();
     if (k === "escape" && s.cancelSelect()) return true;
@@ -674,7 +772,7 @@ export function createSession({ join, fetchSnapshot = null, uploadBlob = null, f
   s.takeFlash = () => { const f = s.flash ?? eds.board.flash ?? eds.notes.flash; s.flash = eds.board.flash = eds.notes.flash = null; return f; };
 
   /** Apply a refused settings change again (only when it is `ready`), or forget it. */
-  s.retrySetting = (stream, i) => { const r = binds[stream]?.retrySetting(i) ?? false; onChange(); return r; };
+  s.retrySetting = (stream, i) => { if (s.markup) return false; const r = binds[stream]?.retrySetting(i) ?? false; onChange(); return r; };
   s.dismissSetting = (stream, i) => { binds[stream]?.dismissSetting(i); onChange(); };
   /** Who the room says this person is (welcome.user), else the root's display-only user. */
   s.roomUser = () => roomUser() ?? user;

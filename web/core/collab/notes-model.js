@@ -7,6 +7,7 @@ import { canWrite, canModerate } from "./limits.js";
 
 /** Only a plain hex color reaches a style: element data could hold url(…) or worse. */
 export const safeColor = c => (typeof c === "string" && /^#[0-9a-f]{3,8}$/i.test(c) ? c : "#adb5bd");
+const ordinary = el => el && !el.isDeleted && el.customData?.markup !== true;
 const isLabel = el => el.type === "text" && !!el.containerId;
 const KIND = { freedraw: "Highlight / drawing", image: "Picture", arrow: "Arrow", line: "Line" };
 
@@ -20,7 +21,7 @@ export function notesView(elements, { me, role, noteAuthor, nameOf, canEdit = fa
   // O(n log limit), never a sort of every note (p7-perf: 50k notes).
   const { top, total } = newest(elements, limit);
   const want = new Set(top.map(e => e.id)), labels = new Map();
-  for (const e of elements) if (e && !e.isDeleted && isLabel(e) && want.has(e.containerId)) labels.set(e.containerId, e.text);
+  for (const e of elements) if (ordinary(e) && isLabel(e) && want.has(e.containerId)) labels.set(e.containerId, e.text);
   const writer = canWrite(role, "notes"), mod = canModerate(role);
   const rows = top.map(e => {
     const by = noteAuthor(e.id), mine = by === me.user, may = writer && (mod || mine);
@@ -39,7 +40,7 @@ export function notesView(elements, { me, role, noteAuthor, nameOf, canEdit = fa
 /** How many notes the drawer would list (live, labels not counted): one pass, no allocation. */
 export function notesCount(elements) {
   let n = 0;
-  for (const e of elements) if (e && !e.isDeleted && !isLabel(e)) n++;
+  for (const e of elements) if (ordinary(e) && !isLabel(e)) n++;
   return n;
 }
 
@@ -51,7 +52,7 @@ function newest(elements, limit) {
   const worse = (a, b) => U[a] < U[b] || (U[a] === U[b] && I[a] > I[b]);
   const swap = (a, b) => { const u = U[a]; U[a] = U[b]; U[b] = u; const i = I[a]; I[a] = I[b]; I[b] = i; const e = E[a]; E[a] = E[b]; E[b] = e; };
   for (const e of elements) {
-    if (!e || e.isDeleted || isLabel(e)) continue;
+    if (!ordinary(e) || isLabel(e)) continue;
     const u = e.updated ?? 0, idx = total++;
     if (!k) continue;
     if (size < k) {

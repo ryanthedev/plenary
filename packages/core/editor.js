@@ -84,6 +84,7 @@ export class Editor {
     this.onOp = onOp; this.onOpenLink = onOpenLink; this.clock = clock;
     this.readOnly = !!readOnly;
     this.tool = "select"; this.toolLock = false;
+    this.markup = false;
     this.sel = new Set();
     this.view = { x: 40, y: 40, scale: 1 }; this.size = { w: 800, h: 600 };
     this.style = { strokeColor: DEFAULT_STROKE, backgroundColor: "transparent", fillStyle: "solid", strokeWidth: 2, strokeStyle: "solid", roughness: 1, opacity: 100, fontSize: 28, fontFamily: 2, roundness: null, elbowed: false };
@@ -193,6 +194,7 @@ export class Editor {
   // clobbering concurrent remote style/color edits on that arrow.
   settleArrows(ids) {
     const out = [];
+    if (this.markup) return out; // Review arrows are always free.
     for (const el of this.doc.live()) {
       if (el.type !== "arrow" && el.type !== "line") continue;
       const s = el.startBinding?.elementId, e = el.endBinding?.elementId;
@@ -234,7 +236,7 @@ export class Editor {
   }
 
   newEl(type, fields) {
-    return makeElement(type, { ...fields, customData: { layer: this.activeLayer, z: this.doc.maxZ(this.activeLayer) + 1, ...(fields.customData ?? {}) } });
+    return makeElement(type, { ...fields, customData: { layer: this.activeLayer, z: this.doc.maxZ(this.activeLayer) + 1, ...(fields.customData ?? {}), ...(this.markup ? { markup: true } : {}) } });
   }
 
   // ── selection ──────────────────────────────────────────────────────────
@@ -242,13 +244,13 @@ export class Editor {
   selected() { return [...this.sel].map(id => this.doc.get(id)).filter(Boolean); }
   select(ids, add = false) {
     if (!add) this.sel.clear();
-    for (const id of ids) this.sel.add(id);
+    for (const id of ids) if (this.doc.shows(this.doc.get(id))) this.sel.add(id);
     this.changed();
   }
   // Clicking one member of a group picks what shows of the whole (outermost) group.
   withGroup(el) { return this.doc.pickedWith(el); }
   // Of these ids, those that are still there and on a layer that shows: what an earlier selection may bring back.
-  stillSeen(ids) { return [...ids].filter(id => { const el = this.doc.get(id); return el && this.doc.isLayerVisible(layerOf(el)); }); }
+  stillSeen(ids) { return [...ids].filter(id => { const el = this.doc.get(id); return el && this.doc.shows(el) && this.doc.isLayerVisible(layerOf(el)); }); }
   restoreSel(ids) { this.sel = new Set(this.stillSeen(ids)); this.changed(); }
   selBox() { const els = this.selected().filter(e => !isLabel(e)); return els.length ? unionBox(els.map(e => bounds(e, this.doc))) : null; }
 
@@ -430,7 +432,7 @@ export class Editor {
         const moved = this.g.maxMove ?? Math.hypot((this.g.last?.x ?? p.x) - (this.downAt?.p.x ?? p.x), (this.g.last?.y ?? p.y) - (this.downAt?.p.y ?? p.y));
         if (this.g.kind === "pan") { this.g = null; this.clearSnapPreview(); }
         // Two fingers pan and zoom: a box or loop begun by the first one was not meant.
-        else if (this.g.kind === "marquee") { this.cancelGesture(); }
+        else if (this.markup || this.g.kind === "marquee") { this.cancelGesture(); }
         else if (dt < STRAY_DOT_MS && moved < STRAY_DOT_PX) { this.cancelGesture(); }
         else if (this.g.kind !== "poly") { const prev = this.g; this.g = null; this.guides = []; this.clearSnapPreview(); this.finishSingleGesture(prev, prev.last ?? p, {}); committedPrev = true; }
       }
@@ -479,7 +481,7 @@ export class Editor {
       const h = this.handleAt(p, type), el = this.selected()[0];
       if (h?.kind === "point" && el && isLinear(el) && h.i > 0 && h.i < el.points.length - 1) return this.removeBend(el.id, h.i);
     }
-    if (m.clickCount >= 2 && (this.tool === "select" || this.tool === "text")) {
+    if (!this.markup && m.clickCount >= 2 && (this.tool === "select" || this.tool === "text")) {
       const hit = hitTest(this.doc, w, this.tol(type)) ?? shapeAt(this.doc, w);
       const card = hit ? parseLinkCardFromElement(hit) : null;
       if (card) {
@@ -941,7 +943,7 @@ export class Editor {
   // Resolve binding + lightweight snap preview at world point `w`: perimeter snap (with cardinal/corner magnet),
   // else the bindable target under it (aimed at the other end), else null. ⌘/Ctrl held: null.
   snapAt(w, except = null, m = {}, elbowed = false, ref = null) {
-    if (m.cmd || m.ctrl) return null;
+    if (this.markup || m.cmd || m.ctrl) return null;
     const pointerType = m.pointerType ?? this.g?.pointerType ?? this.lastPointerType;
     const scale = this.slopScale(pointerType);
     const inv = scale / this.view.scale;
@@ -1299,12 +1301,14 @@ export class Editor {
       dirty.set(t.id, c);
     }
     this.commitGesture(before, dirty);
+    if (this.markup) return;
     this.select([el.id]);
     if (!this.toolLock && el.type !== "freedraw") this.tool = "select";
   }
 
   eraseAt(from, to) {
     for (const el of this.doc.visible()) {
+      if (this.markup && el.customData?.markup !== true) continue;
       if (this.erasing.has(el.id) || isLabel(el) || !this.doc.editable(el)) continue;
       let hit = hits(this.doc, el, to, this.tol() * 1.5);
       if (!hit && isLinear(el)) { const pts = drawnPoints(this.doc, el); for (let i = 1; i < pts.length && !hit; i++) hit = segmentsIntersect([from.x, from.y], [to.x, to.y], pts[i - 1], pts[i]); }
@@ -1369,7 +1373,7 @@ export class Editor {
     } else if (target?.type === "text") el = target;
     else { isNew = true; el = this.newEl("text", { x: w.x, y: w.y - this.style.fontSize * 0.6, strokeColor: this.style.strokeColor, fontSize: this.style.fontSize, fontFamily: this.style.fontFamily, opacity: this.style.opacity }); }
     this.text = { id: el.id, value: el.text ?? "", isNew, draft: isNew ? el : null };
-    if (!this.toolLock) this.tool = "select";
+    if (!this.markup && !this.toolLock) this.tool = "select";
     this.changed();
   }
 
@@ -1417,7 +1421,7 @@ export class Editor {
         const s = textSize(value, el.fontSize, el.lineHeight, el.fontFamily); el.width = s.w; el.height = s.h;
       }
     });
-    this.select([this.text?.id ?? (this.doc.get(t.id)?.containerId ?? t.id)]);
+    if (!this.markup) this.select([this.text?.id ?? (this.doc.get(t.id)?.containerId ?? t.id)]);
   }
 
   cancelText() { this.text = null; this.changed(); }
@@ -1429,6 +1433,7 @@ export class Editor {
       for (const id of ids) {
         const el = tx.get(id); if (!el) continue;
         el.isDeleted = true;
+        if (this.markup) continue; // Leave ordinary labels and bindings untouched.
         if (isShape(el)) { const l = this.doc.labelOf(el); if (l) tx.get(l.id).isDeleted = true; }
         for (const a of this.doc.live()) {
           if (a.startBinding?.elementId === id) tx.get(a.id).startBinding = null;

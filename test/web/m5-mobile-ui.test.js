@@ -343,7 +343,7 @@ test("mobile layout invariants (<= 640px) for presenter, annotator, and viewer",
     const overflow = find(byId.topbar, e => e.className.includes("overflow-btn") && e.className.includes("phone-only"));
     expect(overflow).toBeTruthy();
     const dockLabels = findAll(byId.dock, e => e.tagName === "BUTTON").map(b => b.textContent);
-    expect(dockLabels).toEqual(["Hand", "Select", "Comment", "More", "Style", "Discuss"]);   // one place of the 7 kept for Markup
+    expect(dockLabels).toEqual(["Hand", "Select", "Comment", "Markup", "More", "Style", "Discuss"]);
     // Arrow and Rect are the first tools in More; back to Hand is one tap.
     find(byId.dock, e => e.tagName === "BUTTON" && e.textContent.includes("More")).click(); step(2);
     const tools = findAll(byId.sheet, e => e.getAttribute("data-tool"));
@@ -367,7 +367,7 @@ test("mobile layout invariants (<= 640px) for presenter, annotator, and viewer",
     const { byId, app, S, step } = setupMobile({ token: "t-cy", phone: true, collab: true });
     expect(S.tool).toBe("hand");
     const dockLabels = findAll(byId.dock, e => e.tagName === "BUTTON").map(b => b.textContent);
-    expect(dockLabels).toEqual(["Hand", "Select", "Note", "Comment", "More", "Discuss"]);
+    expect(dockLabels).toEqual(["Hand", "Select", "Note", "Comment", "Markup", "More", "Discuss"]);
     const overflow = find(byId.topbar, e => e.className.includes("overflow-btn"));
     overflow.click();
     step(2);

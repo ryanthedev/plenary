@@ -84,7 +84,7 @@ function clockPort(clock) {
   return { now: clock.now, mono: clock.mono ?? clock.now, set: clock.set ?? clock.setTimer, clear: clock.clear ?? clock.clearTimer, random: clock.random ?? dom.random };
 }
 
-export function mountCollab({ root, canvasOverlay = null, port, view, theme = "light", clock = null, frame = null, flags = FLAGS, idGen = null, maxAvatars = 5, pinCap = PIN_CAP, onList = null, isMobile = () => isPhoneViewport(), sheetHost = null, beforeSheet = null, onSheet = null, swapSheets = run => run(), isTouch = () => Boolean(globalThis.matchMedia?.("(pointer: coarse)")?.matches), whyNotComment = null, stay = () => false, onAdd = null, onCompose = null, onField = null, onPinPress = null }) {
+export function mountCollab({ root, canvasOverlay = null, port, view, theme = "light", clock = null, frame = null, flags = FLAGS, idGen = null, maxAvatars = 5, pinCap = PIN_CAP, onList = null, isMobile = () => isPhoneViewport(), sheetHost = null, beforeSheet = null, onSheet = null, swapSheets = run => run(), isTouch = () => Boolean(globalThis.matchMedia?.("(pointer: coarse)")?.matches), whyNotComment = null, stay = () => false, onAdd = null, onCompose = null, onField = null, onPinPress = null, hiddenMarkup = () => null }) {
   const missing = missingFromPort(port);
   if (missing.length) throw new Error(`collab port lacks ${missing.join(", ")}`);
   const C = clockPort(clock);
@@ -225,15 +225,17 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
   }
   function renderPins(rv = records()) {
     const o = screen({ x: 0, y: 0 }), sc = scaleOf(view), vb = viewBox();
-    if (placed && placed.rev === rvRev && placed.scale === sc && placed.open === S.open && placed.fresh === S.fresh && placed.cap === pinCap && within(vb, placed.box)) {
+    const hidden = hiddenMarkup();
+    if (placed && placed.hiddenRev === hidden?.rev && placed.rev === rvRev && placed.scale === sc && placed.open === S.open && placed.fresh === S.fresh && placed.cap === pinCap && within(vb, placed.box)) {
       setShift(o.x === placed.ox && o.y === placed.oy ? "" : `translate(${o.x - placed.ox}px, ${o.y - placed.oy}px)`);
       return;
     }
     const mx = (vb.x1 - vb.x0) * PIN_MARGIN, my = (vb.y1 - vb.y0) * PIN_MARGIN;
     const box = { x0: vb.x0 - mx, y0: vb.y0 - my, x1: vb.x1 + mx, y1: vb.y1 + my };
-    const lay = layoutPins(rv.threads, { box, cap: pinCap, cell: CLUSTER_PX / (sc || 1), keep: S.open ?? S.fresh, maxClusters: MAX_CLUSTERS });
+    const threads = hidden ? rv.threads.filter(t => t.on?.stream !== "notes" || hidden.shows(hidden.getAny(t.on.element))) : rv.threads;
+    const lay = layoutPins(threads, { box, cap: pinCap, cell: CLUSTER_PX / (sc || 1), keep: S.open ?? S.fresh, maxClusters: MAX_CLUSTERS });
     const apart = spreadPins(/** @type {any[]} */ (lay.pins), { scale: sc || 1, gap: PIN_HIT_PX, keep: [S.open, S.fresh], clusters: lay.clusters });
-    placed = { ox: o.x, oy: o.y, scale: sc, box, rev: rvRev, open: S.open, fresh: S.fresh, cap: pinCap };
+    placed = { hiddenRev: hidden?.rev, ox: o.x, oy: o.y, scale: sc, box, rev: rvRev, open: S.open, fresh: S.fresh, cap: pinCap };
     setShift("");
     const keep = new Set();
     for (const { t, dx, dy } of apart.pins) {
@@ -619,6 +621,7 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
     if (live()) {
       for (const stream of ["board", "notes"]) {
         for (const p of port.previews(stream)) {
+          if (stream === "notes" && hiddenMarkup() && p.el.customData?.markup === true) continue;
           if (presence.shows(p.user)) raw.push({ ...p, stream, name: nameOf(p.user) ?? "Someone" });
         }
       }
@@ -629,7 +632,9 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
     syncPreviews();
     presence.step(undefined, { scale: scaleOf(view) });
     const pv = presence.view();
-    return drawPresence(ctx, pv, view, { element: port.element, previews: pv.previews, colorFor: colorOf, theme: S.theme });
+    const hidden = hiddenMarkup();
+    const element = (stream, id) => stream === "notes" && hidden && !hidden.shows(hidden.getAny(id)) ? null : port.element(stream, id);
+    return drawPresence(ctx, pv, view, { element, previews: pv.previews, colorFor: colorOf, theme: S.theme });
   }
   function paint() {
     if (destroyed || !canvasOverlay || painting) return;

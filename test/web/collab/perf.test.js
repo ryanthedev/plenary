@@ -5,7 +5,7 @@ import { busyBoard, cursorBatch, countingDom, panView, frameState, createFakePor
 import { mountCollab, PIN_CAP, MAX_CLUSTERS } from "../../../web/adapters/dom/collab/ui.js";
 import { collabFrame } from "../../../web/adapters/dom/collab/frame.js";
 import { layoutPins, nameIndex, zoomToFit } from "../../../web/core/collab/records-model.js";
-import { notesView } from "../../../web/core/collab/notes-model.js";
+import { notesView, notesCount } from "../../../web/core/collab/notes-model.js";
 import { Editor } from "../../../packages/core/editor.js";
 
 const me = { user: "me", name: "Me", client: "me-1" };
@@ -408,4 +408,13 @@ test("p8-tidy LOW-3: 30 quick emote clicks are never lost silently: each one is 
   expect(bar().hasClass("cooling")).toBe(false);
   expect(btn.getAttribute("aria-disabled")).toBe("false");
   m.collab.destroy();
+});
+
+test("markup never displaces ordinary notes in the bounded drawer", () => {
+  const marks = Array.from({ length: 15 }, (_, i) => ({ id: String(i), type: "freedraw", customData: { markup: true }, updated: i + 1 }));
+  const elements = [{ id: "ordinary", type: "freedraw", updated: 0 }, ...marks];
+  const view = notesView(elements, { me: { user: "a" }, role: "viewer", noteAuthor: () => null, nameOf: () => null, limit: 1 });
+  expect(notesCount(elements)).toBe(1);
+  expect(view.total).toBe(1);
+  expect(view.rows.map(row => row.id)).toEqual(["ordinary"]);
 });

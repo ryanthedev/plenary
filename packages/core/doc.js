@@ -23,6 +23,7 @@ export class Doc {
   constructor(scene) {
     /** @type {((layerId: string) => boolean) | null} */
     this._localLayerFilter = null;
+    this.hideMarkup = false;
     /** @type {number} */
     this._structRev = 0;
     /** @type {{ rev: number, id: string, idx: number, el: any }[]} */
@@ -101,6 +102,18 @@ export class Doc {
     const next = typeof fn === "function" ? fn : null;
     if (this._localLayerFilter === next) return;
     this._localLayerFilter = next;
+    this.invalidateVisibility();
+  }
+
+  setMarkupVisible(show) {
+    if (this.hideMarkup === !show) return;
+    this.hideMarkup = !show;
+    this.invalidateVisibility();
+  }
+
+  shows(el) { return !this.hideMarkup || el?.customData?.markup !== true; }
+
+  invalidateVisibility() {
     this.rev++;
     this._structRev++;
     this._visible = null;
@@ -134,6 +147,7 @@ export class Doc {
         vis = live.filter(e => !hidden.has(layerOf(e)));
       }
     }
+    if (this.hideMarkup) vis = vis.filter(e => this.shows(e));
     this._visible = vis;
     this._visibleRev = this.rev;
     return vis;
@@ -153,7 +167,7 @@ export class Doc {
     }
     return this._groups.get(g) ?? [el.id];
   }
-  editable(el) { const id = layerOf(el); const l = this.layer(id); return this.isLayerVisible(id) && !l.locked && !el.locked; }
+  editable(el) { const id = layerOf(el); const l = this.layer(id); return this.shows(el) && this.isLayerVisible(id) && !l.locked && !el.locked; }
 
   labelOf(shape) {
     if (!this._labels) {

@@ -99,6 +99,19 @@ test("a resend of a record op gets the same ack and is applied once; replay and 
   expect(back.records.chars).toBe(b.d.room.records.chars);
 });
 
+test("an anchor's spot is kept by the log, a checkpoint and a replay; the room refuses a bad one and logs nothing", () => {
+  const b = board(), at = spot => ({ stream: "board", element: "shot", x: 7, y: 8, ...(spot ? { spot } : {}) });
+  expect(b.com.rec({ do: "thread", id: "t1", anchor: at({ x: 0.25, y: 0.75 }), text: "here" }).t).toBe("ack");
+  expect(b.com.rec({ do: "thread", id: "t2", anchor: at({ x: 2, y: 0 }), text: "off it" })).toMatchObject({ t: "error", code: "bad-op" });
+  expect(b.com.rec({ do: "move", id: "t1", anchor: at({ x: 0.5 }) })).toMatchObject({ t: "error", code: "bad-op" });
+  expect(b.d.log.entries.length).toBe(1);
+  b.d.room.checkpoint();
+  const back = Room.fromLog({ board: "b1", tenant: "t1", log: b.d.log });
+  expect(back.records.toJSON().threads.map(t => t.anchor)).toEqual([at({ x: 0.25, y: 0.75 })]);
+  expect(b.com.rec({ do: "move", id: "t1", anchor: at() }).t).toBe("ack");             // an older client's move: back to the corner
+  expect(b.threads()[0].anchor).toEqual(at());
+});
+
 test("caps: emoji per comment, comments per thread, text length; an emoji named like a prototype key is plain data", () => {
   const b = board();
   b.com.rec({ do: "thread", id: "t1", anchor: point, text: "first" });

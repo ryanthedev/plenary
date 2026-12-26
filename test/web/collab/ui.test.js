@@ -94,20 +94,21 @@ test("emote bar: viewers send but never float; writers float; disabled when not 
 
 test("comment on an element: compose, send, pending pin, ack, reply and react through the port", () => {
   const { port, collab } = setup("commenter");
-  expect(collab.startComment({ x: 0, y: 0 }, { stream: "board", element: "ship" })).toBe(true);
+  expect(collab.startComment({ x: 120, y: 130 }, { stream: "board", element: "ship" })).toBe(true);
   const field = dom.root.find(e => e.tagName === "TEXTAREA");
   field.value = "Is Jan 14 locked?";
   button(dom.root, "Comment").click();
-  expect(port.log.map(l => l.op)).toEqual([{ do: "thread", id: "id1", anchor: { stream: "board", element: "ship", x: 180, y: 100 }, text: "Is Jan 14 locked?" }]);
+  expect(port.log.map(l => l.op)).toEqual([{ do: "thread", id: "id1", anchor: { stream: "board", element: "ship", x: 120, y: 130, spot: { x: 0.25, y: 0.75 } }, text: "Is Jan 14 locked?" }]);
   let pin = byClass(dom.root, "pin")[0];
   expect(pin.hasClass("pending")).toBe(true);
-  expect([pin.style.getPropertyValue("left"), pin.style.getPropertyValue("top")]).toEqual(["180px", "72px"]);
+  expect([pin.style.getPropertyValue("left"), pin.style.getPropertyValue("top")]).toEqual(["120px", "102px"]);
   port.ackAll();
   pin = byClass(dom.root, "pin")[0];
   expect(pin.hasClass("pending")).toBe(false);
-  // The element moves: the pin follows on layout.
+  // The element moves: the pin follows on layout, on the spot that was tapped.
   port.setElement("board", "ship", { x: 300, y: 300, width: 80, height: 40 }); collab.layout();
-  expect(byClass(dom.root, "pin")[0].style.getPropertyValue("left")).toBe("380px");
+  expect(byClass(dom.root, "pin")[0].style.getPropertyValue("left")).toBe("320px");
+  expect(byClass(dom.root, "pin")[0].style.getPropertyValue("top")).toBe("302px");
   // Reply with Enter, react, resolve.
   const reply = dom.root.find(e => e.tagName === "TEXTAREA" && e.getAttribute("aria-label") === "Reply");
   reply.value = "second"; reply.dispatch("keydown", { key: "Enter" });

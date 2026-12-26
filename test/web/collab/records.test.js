@@ -8,7 +8,7 @@ import { ROLES } from "../../../packages/protocol/envelope.js";
 
 const ME = { user: "me", name: "Jordan P.", client: "me-1" };
 const port = (role = "annotator", extra = {}) => createFakePort({ role, me: ME, now: () => 5_000, ...extra });
-const view = p => recordsView(p.records(), { me: p.me, role: p.role, element: p.element });
+const view = p => recordsView(p.records(), { me: p.me, role: p.role, element: p.element, spotAt: p.spotAt });
 
 test("order: confirmed threads in seq order, then mine pending (dimmed) until acked", () => {
   const p = port();
@@ -59,6 +59,23 @@ test("an element anchor follows the element, and detaches (at its own x, y) when
   expect(view(p).threads[0]).toMatchObject({ x: 180, y: 50, detached: true });
   p.setElement("board", "ship", null);
   expect(view(p).threads[0].detached).toBe(true);
+});
+
+test("a spot stays on the tapped place through move, resize and rotate; without one, or with a bad one, it is the corner", () => {
+  const shot = { x: 100, y: 50, width: 80, height: 40 }, p = port("editor", { elements: { "board:shot": shot } });
+  const add = (id, anchor) => p.remote({ do: "thread", id, anchor: { stream: "board", element: "shot", x: 120, y: 80, ...anchor }, text: id }, "maya", "Maya");
+  add("spot", { spot: p.spotOf("board", "shot", { x: 120, y: 80 }) }); add("old", {}); add("bad", { spot: { x: 9, y: 0 } }); add("odd", { spot: "x" });
+  const at = () => Object.fromEntries(view(p).threads.map(t => [t.id, [Math.round(t.x * 1e6) / 1e6, Math.round(t.y * 1e6) / 1e6, t.detached]]));
+  const corner = (x, y) => ({ old: [x, y, false], bad: [x, y, false], odd: [x, y, false] });
+  expect(at()).toEqual({ spot: [120, 80, false], ...corner(180, 50) });
+  p.setElement("board", "shot", { ...shot, x: 300, y: 200 });
+  expect(at()).toEqual({ spot: [320, 230, false], ...corner(380, 200) });
+  p.setElement("board", "shot", { x: 0, y: 0, width: 160, height: 120 });
+  expect(at()).toEqual({ spot: [40, 90, false], ...corner(160, 0) });
+  p.setElement("board", "shot", { x: 0, y: 0, width: 160, height: 120, angle: Math.PI / 2 });   // clockwise about 80, 60
+  expect(at()).toEqual({ spot: [50, 20, false], ...corner(140, -20) });
+  p.setElement("board", "shot", null);
+  expect(at()).toEqual({ spot: [120, 80, true], old: [120, 80, true], bad: [120, 80, true], odd: [120, 80, true] });
 });
 
 test("a thread whose first comment is deleted is hidden; a deleted reply shows as deleted", () => {

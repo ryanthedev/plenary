@@ -5,6 +5,8 @@ import { test, expect } from "bun:test";
 import { world } from "./world.js";
 import { canWrite } from "../packages/protocol/envelope.js";
 import { makeElement, touch, clone } from "../packages/core/model.js";
+import { spotOf, spotAt, bounds, rotateAbout, centerOf } from "../packages/core/geometry.js";
+import { recordsView } from "../web/core/collab/records-model.js";
 
 const roomState = room => { const out = { applied: room.seq }; for (const s of ["board", "notes"]) { const d = room.streams[s]; out[s] = { elements: [...d.byId.values()].sort((a, b) => (a.id < b.id ? -1 : 1)), appState: d.appState.herdr }; } return out; };
 
@@ -80,4 +82,52 @@ test("appState keys follow the room's order, not arrival order; a client's own p
   w.settle();
   const g = w.room.streams.board.appState.herdr.grid;
   for (const c of w.clients) expect(c.r.streams.board.appState.herdr.grid).toBe(g);
+});
+
+// Where every pin is on one copy, from that copy's own elements and records, as the page computes it.
+function pinsOf(streams, threads) {
+  const at = (s, id) => { const el = streams[s].get(id); return el && !el.isDeleted ? el : null; };
+  const locator = {
+    element: (s, id) => { const el = at(s, id); if (!el) return null; const b = bounds(el, streams[s]); return { x: b.x, y: b.y, width: b.w, height: b.h }; },
+    spotAt: (s, id, spot) => { const el = at(s, id); return el && spotAt(el, spot, streams[s]); },
+  };
+  return recordsView({ threads }, { me: { user: "x", name: "X" }, role: "viewer", ...locator }).threads.map(({ id, x, y, detached }) => ({ id, x, y, detached }));
+}
+
+for (const seed of [21, 22, 23, 24]) test(`pins: every copy puts every pin on the same place while elements move, resize, rotate and go (seed ${seed})`, () => {
+  const w = world(["owner", "editor", "annotator", "commenter", "viewer"], seed, { foldBytes: 1_200 });
+  const shapes = ["image", "rectangle", "arrow", "ellipse"].map((type, i) => makeElement(type, { id: `el${i}`, x: i * 300, y: 50, width: 200, height: 100, ...(type === "arrow" ? { points: [[0, 0], [120, 40], [200, 100]] } : {}), ...(type === "image" ? { fileId: "a".repeat(40) } : {}) }));
+  w.send(w.clients[0], "board", { elements: shapes }); w.settle();
+  let n = 0;
+  for (let round = 0; round < 300; round++) {
+    const c = w.clients[Math.floor(w.rng() * w.clients.length)], live = [...c.r.streams.board.byId.values()].filter(e => !e.isDeleted);
+    const el = live[Math.floor(w.rng() * live.length)], roll = w.rng();
+    if (el && roll < 0.25 && canWrite(c.role, "records")) {
+      const p = { x: el.x + w.rng() * 200, y: el.y + w.rng() * 100 }, spot = spotOf(el, p, c.r.streams.board);
+      // Every third thread is an older client's: no spot.
+      w.send(c, "records", { do: "thread", id: `t${++n}`, anchor: { stream: "board", element: el.id, x: p.x, y: p.y, ...(n % 3 ? { spot } : {}) }, text: "here" });
+    } else if (el && roll < 0.7 && canWrite(c.role, "board")) {
+      const e = clone(el);
+      if (roll < 0.4) { e.x += Math.floor(w.rng() * 80) - 40; e.y += 7; }
+      else if (roll < 0.55 && e.type !== "arrow") { e.width = 50 + Math.floor(w.rng() * 300); e.height = 50 + Math.floor(w.rng() * 300); }
+      else if (roll < 0.69) rotateAbout(e, el, centerOf(el), w.rng() * 6);
+      else if (live.length > 2) e.isDeleted = true;
+      w.send(c, "board", { elements: [touch(e)] });
+    }
+    if (w.rng() < 0.02 && c.conn) w.drop(c);
+    if (!c.conn && w.rng() < 0.3) w.connect(c);
+    for (let k = 0; k < 3; k++) w.step();
+    if (round === 150) w.rebuild();
+  }
+  for (const c of w.clients) if (!c.conn) w.connect(c);
+  w.settle();
+  const threads = w.room.records.toJSON().threads, want = pinsOf(w.room.streams, threads);
+  expect(want.length).toBe(n);
+  expect(n).toBeGreaterThan(20);
+  expect(threads.filter(t => t.anchor.spot).length).toBeGreaterThan(10);
+  for (const c of w.clients) {
+    expect(c.r.recordsState().threads).toEqual(threads);
+    expect(pinsOf(c.r.streams, c.r.recordsState().threads)).toEqual(want);
+  }
+  expect(w.rebuild({ keep: true }).records.toJSON().threads).toEqual(threads);
 });

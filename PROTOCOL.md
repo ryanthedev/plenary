@@ -862,9 +862,26 @@ record.
 | `qa.upvote` | `questionId` (or `id`), `on?` (bool) | owner, editor, annotator, commenter | toggles (or sets when `on` is given) the user's single upvote on a question |
 | `qa.answer` | `questionId` (or `id`), `answered?` (bool, default `true`) | owner, editor | marks a question answered or unanswered; repeating is a no-op |
 
-- **Anchor:** `{ point: {x, y} }` or `{ stream: "board" | "notes", element, x, y }`. An element anchor follows the
+- **Anchor:** `{ point: {x, y} }` or `{ stream: "board" | "notes", element, x, y, spot? }`. An element anchor follows the
   element; if it's deleted, clients show the thread at `x, y` marked detached. The room doesn't check the element
   exists (it may not yet).
+- **`spot`** (optional, element anchors only): `{ x, y }`, the place inside the element the pin stays on through move,
+  resize and rotate. Without it the pin sits at the top-right corner of the element's bounds, as it always did.
+  - **On a shape, picture, text or note:** fractions of its box **before rotation**: `0, 0` is its top-left, `1, 1` its
+    bottom-right. The pin is that point, turned by the element's `angle` about the box's centre.
+  - **On a line, arrow or pen stroke** (it has no box of its own to turn; a rotation is baked into its points): `x` is the
+    share of the drawn line's length from its start, and `y` is 0 and ignored. So the pin stays on the line.
+  - **The client makes it** from the tapped point, clamped onto the element (a tap may land a few pixels outside it), and
+    sets `x, y` to the same place on the board: where the thread goes if it is detached.
+  - **The room validates it:** exactly the keys `x` and `y`, both finite numbers from 0 to 1, else `bad-op`. On a point
+    anchor it is refused, like any other extra key there.
+  - **Old servers and old clients neither reject nor lose the thread.** An older gateway or room checks only the fields
+    it knows on an element anchor and stores the anchor whole, so `spot` survives its log, checkpoints and snapshots. It
+    doesn't validate `spot`, so a client treats one that breaks the rule above as absent. An older client keeps the
+    thread and shows it as it always did: at the corner, and at `x, y` once detached. A `move` replaces the whole anchor,
+    so one sent without `spot` puts the pin back at the corner.
+  - **`rv` stays 1.** Replay copies the anchor and never reads `spot`, so the room's state is the same function of the
+    log. (A new `rv` would stop every older client.)
 - **Live polls & Audience Q&A (`#16`) and Anonymous Mode (`#15`):** implemented in the pure leaf module
   `packages/protocol/allhands.js` and validated in `packages/protocol/records.js`:
   - **Live polls:** `poll.create` requires 2–10 non-empty options (each ≤ 120 chars) and a non-empty question (≤ 240 chars);

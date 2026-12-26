@@ -587,6 +587,45 @@ export function drawnPoints(doc, el) {
   return el.roundness && !el.elbowed && el.type !== "freedraw" ? curveThrough(pts) : pts;
 }
 
+// ── a spot on an element ──────────────────────────────────────────────────
+// A place on an element that stays put through move, resize and rotate (PROTOCOL.md § Records, "spot"): fractions of
+// the unrotated box; on a linear element, whose rotation is baked into its points, `x` is the share of the drawn
+// line's length and `y` is 0. `doc` resolves bound arrow ends, as in bounds().
+const linePoints = (el, doc) => (doc && typeof doc.get === "function" ? drawnPoints(doc, el) : el.points.map(p => [p[0] + el.x, p[1] + el.y]));
+const lineLength = pts => { let n = 0; for (let i = 1; i < pts.length; i++) n += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]); return n; };
+
+// The spot of `el` nearest scene point `p` (a point off the element is clamped onto it).
+export function spotOf(el, p, doc = null) {
+  if (!isLinear(el)) {
+    const b = bbox(el), q = toLocal(el, p);
+    return { x: b.w ? clamp01((q.x - b.x) / b.w) : 0, y: b.h ? clamp01((q.y - b.y) / b.h) : 0 };
+  }
+  const pts = linePoints(el, doc), total = lineLength(pts);
+  let best = 0, dist = Infinity, before = 0;
+  for (let i = 1; i < pts.length; i++) {
+    const [ax, ay] = pts[i - 1], dx = pts[i][0] - ax, dy = pts[i][1] - ay, l2 = dx * dx + dy * dy, len = Math.sqrt(l2);
+    const t = l2 ? clamp01(((p.x - ax) * dx + (p.y - ay) * dy) / l2) : 0, d = Math.hypot(p.x - (ax + t * dx), p.y - (ay + t * dy));
+    if (d < dist) { dist = d; best = before + t * len; }
+    before += len;
+  }
+  return { x: total ? clamp01(best / total) : 0, y: 0 };
+}
+
+// Where a spot of `el` is now, in scene coordinates.
+export function spotAt(el, spot, doc = null) {
+  if (!isLinear(el)) { const b = bbox(el); return toWorld(el, { x: b.x + spot.x * b.w, y: b.y + spot.y * b.h }); }
+  const pts = linePoints(el, doc);
+  if (!pts.length) return { x: el.x, y: el.y };
+  let left = spot.x * lineLength(pts);
+  for (let i = 1; i < pts.length; i++) {
+    const [ax, ay] = pts[i - 1], dx = pts[i][0] - ax, dy = pts[i][1] - ay, len = Math.hypot(dx, dy);
+    if (len && left <= len) return { x: ax + dx * (left / len), y: ay + dy * (left / len) };
+    left -= len;
+  }
+  const end = pts[pts.length - 1];
+  return { x: end[0], y: end[1] };
+}
+
 // Excalidraw's `fixedPoint` for an elbow end at world point p: where it sits on the bound
 // shape, as a fraction of the shape's unrotated box (past 0..1 when the end keeps a gap off
 // the outline). excalidraw.com re-routes elbows from it; an elbow binding without one gets

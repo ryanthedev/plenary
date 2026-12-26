@@ -269,7 +269,7 @@ Plenary isolates content into three streams so annotations and discussions never
 2. **`notes` stream:** Sticky Notes (`N`) and Highlighter strokes (`M`), editable by Presenters and by `Annotator`s (who can edit/delete their own notes). Open the **Notes** drawer tab (`Board menu → Collaborate → Notes`) to browse up to 200 recent notes, **jump to**, **edit**, **delete**, or compose a note centered in your view (`"Write a note… it lands at the center of your view"`).
 3. **`records` stream:** spatial **Comment** pins and threaded replies (`Owner`, `Editor`, `Annotator`, and `Commenter`):
    - **Add a comment:** right-click the canvas or an element → **Add comment** (or tap **Comment** in the mobile selection sheet).
-   - **Anchoring:** element-anchored pins track their target's top-right corner (showing *"Detached: its element was deleted"* if removed); point-anchored pins stay pinned to a canvas coordinate.
+   - **Anchoring:** a pin on an element stays on the spot you tapped as the element moves, resizes or rotates (threads made before this sit at its top-right corner; both show *"Detached: its element was deleted"* if it is removed); point-anchored pins stay pinned to a canvas coordinate.
    - **Clustering:** boards cluster dense pins (up to 300 pins / 200 clusters); click a cluster to zoom in or list threads.
    - **Threads & Reactions:** reply (`Enter` sends, `Shift+Enter` adds a newline), **✓ Resolve** / **Reopen**, delete your own comment (or any comment as Presenter), react with any of the 8 emoji, and filter **Open** vs **Resolved** threads in the **Comments** drawer tab.
 

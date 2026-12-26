@@ -14,6 +14,8 @@ export const mayPresence = (role, kind) => Object.hasOwn(PRESENCE, kind) && PRES
 
 const isNum = v => typeof v === "number" && Number.isFinite(v);
 const isId = v => typeof v === "string" && v.length > 0 && v.length <= MAX_ID_CHARS;
+/** Is this an anchor's `spot` the room accepts (§ Records): exactly { x, y }, each from 0 to 1? */
+export const isSpot = s => !!s && typeof s === "object" && isNum(s.x) && isNum(s.y) && s.x >= 0 && s.x <= 1 && s.y >= 0 && s.y <= 1 && Object.keys(s).length === 2;
 const textProblem = t => (typeof t !== "string" || !t.trim() ? "write something first"
   : t.length > RECORDS.text ? `a comment holds at most ${RECORDS.text.toLocaleString("en-US")} characters` : null);
 
@@ -39,7 +41,7 @@ export function recordProblem(role, me, op, threads = []) {
       if (!isId(op.id)) return bad("a record id is 1 to 64 characters");
       if (used(op.id)) return bad("that record id is in use");
       const a = op.anchor, okPoint = a?.point && isNum(a.point.x) && isNum(a.point.y);
-      const okEl = (a?.stream === "board" || a?.stream === "notes") && isId(a.element) && isNum(a.x) && isNum(a.y);
+      const okEl = (a?.stream === "board" || a?.stream === "notes") && isId(a.element) && isNum(a.x) && isNum(a.y) && (a.spot === undefined || isSpot(a.spot));
       if (!okPoint && !okEl) return bad("a thread needs a point or an element anchor");
       if (threads.length >= RECORDS.threads) return limit(`a board holds at most ${RECORDS.threads.toLocaleString("en-US")} threads`);
       const p = textProblem(op.text); return p && (p.startsWith("a comment") ? limit(p) : bad(p));

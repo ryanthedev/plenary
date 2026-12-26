@@ -6,6 +6,7 @@
 // pending overlay can be seen and tested.
 
 import { canWrite, canModerate, RECORDS } from "../../core/collab/limits.js";
+import { bounds, spotOf, spotAt } from "../../../packages/core/geometry.js";
 
 const copy = v => JSON.parse(JSON.stringify(v));
 
@@ -119,8 +120,13 @@ export function createFakePort(o = {}) {
     notes: () => [...elements.notes.values()].filter(e => !e.isDeleted),
     element(stream, id) {
       const el = elements[stream]?.get(id);
-      return el && !el.isDeleted ? { x: el.x, y: el.y, width: el.width ?? 0, height: el.height ?? 0 } : null;
+      if (!el || el.isDeleted) return null;
+      if (!el.angle) return { x: el.x, y: el.y, width: el.width ?? 0, height: el.height ?? 0 };
+      const b = bounds(el);                      // as drawn, like the real port
+      return { x: b.x, y: b.y, width: b.w, height: b.h };
     },
+    spotOf(stream, id, p) { const el = elements[stream]?.get(id); return el && !el.isDeleted ? spotOf(el, p) : null; },
+    spotAt(stream, id, spot) { const el = elements[stream]?.get(id); return el && !el.isDeleted ? spotAt(el, spot) : null; },
     jumpTo(p) { port.jumps.push(p); },
     jumps: [],
 

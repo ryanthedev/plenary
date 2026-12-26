@@ -194,10 +194,14 @@ export function opProblem(msg, bytes) {
 
 const RECORD_ACTIONS = ["thread", "reply", "edit", "delete", "resolve", "reopen", "move", "react"];
 
+const isShare = v => isNum(v) && v >= 0 && v <= 1;
+const isSpot = s => isObj(s) && isShare(s.x) && isShare(s.y) && Object.keys(s).length === 2;
+
 function anchorProblem(a) {
   if (!isObj(a)) return "anchor must be an object";
   if (a.point !== undefined) return isObj(a.point) && isNum(a.point.x) && isNum(a.point.y) && Object.keys(a).length === 1 ? null : "a point anchor is { point: { x, y } }";
   if (!ELEMENT_STREAMS.includes(a.stream) || !isId(a.element) || !isNum(a.x) || !isNum(a.y)) return "an element anchor is { stream, element, x, y }";
+  if (a.spot !== undefined && !isSpot(a.spot)) return "an anchor's spot is { x, y }, each from 0 to 1";
   return null;
 }
 

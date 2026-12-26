@@ -20,7 +20,7 @@
 //     records()/render per frame, not one per entry. records() is cached per Replica records revision.
 //   - Notes (notes(), noteAuthor, element(...)) come from the same link, which shows my own unacked ops.
 
-import { bounds as geomBounds } from "../../../packages/core/geometry.js";
+import { bounds as geomBounds, spotOf, spotAt } from "../../../packages/core/geometry.js";
 
 /**
  * @param {ReturnType<typeof import("../session.js").createSession>} session
@@ -73,15 +73,14 @@ export function collabPort(session, { name, frame, jumpTo = null }) {
   ];
 
   const op = o => { C.record(o); };
+  const docOf = stream => C.streamDoc?.(stream) ?? {
+    rev: C.streamRev?.(stream),
+    get: id => C.element(stream, id),
+    visible: () => (C.elements ? C.elements(stream).filter(e => e && !e.isDeleted) : []),
+  };
   const elementBounds = (stream, el) => {
     if (!el) return null;
-    const realDoc = C.streamDoc?.(stream);
-    const doc = realDoc ?? {
-      rev: C.streamRev?.(stream),
-      get: id => C.element(stream, id),
-      visible: () => (C.elements ? C.elements(stream).filter(e => e && !e.isDeleted) : []),
-    };
-    const b = geomBounds(el, doc);
+    const b = geomBounds(el, docOf(stream));
     return { x: b.x, y: b.y, width: b.w, height: b.h };
   };
   const port = {
@@ -107,6 +106,8 @@ export function collabPort(session, { name, frame, jumpTo = null }) {
     noteAuthor: id => C.noteAuthor(id),
     notes: () => C.elements("notes"),
     element: (stream, id) => elementBounds(stream, C.element(stream, id)),
+    spotOf: (stream, id, p) => { const el = C.element(stream, id); return el ? spotOf(el, p, docOf(stream)) : null; },
+    spotAt: (stream, id, spot) => { const el = C.element(stream, id); return el ? spotAt(el, spot, docOf(stream)) : null; },
     /** Release: no more callbacks, including a records frame already queued. mountCollab's destroy() calls it. */
     destroy() { for (const off of offs) off(); for (const k in subs) subs[k].clear(); },
   };

@@ -39,7 +39,7 @@ import { EMOTES, PRESENCE, canWrite } from "../../../core/collab/limits.js";
 import { FLAGS } from "../../../core/collab/flags.js";
 import { createOutbox, recordProblem, mayPresence } from "../../../core/collab/gate.js";
 import { createPresence, colorOf, initials, FLOAT_MS } from "../../../core/collab/presence-model.js";
-import { recordsView, newRecordId, ago, cornerOf, reanchor, nameIndex, layoutPins, zoomToFit } from "../../../core/collab/records-model.js";
+import { recordsView, newRecordId, ago, reanchor, nameIndex, layoutPins, zoomToFit } from "../../../core/collab/records-model.js";
 import { notesView, notesCount, safeColor } from "../../../core/collab/notes-model.js";
 import { drawPresence, scaleOf } from "./draw.js";
 import { domClock, domFrame } from "./frame.js";
@@ -80,9 +80,9 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
   function records({ reanchor: board = false } = {}) {
     const r = port.records(), role = port.role, me = port.me;
     if (!rvc || rvc.r !== r || rvc.ev !== recEvents || rvc.role !== role || rvc.user !== me.user || rvc.name !== me.name) {
-      rvc = { r, ev: recEvents, role, user: me.user, name: me.name, rv: recordsView(r, { me, role, element: port.element }), names: null };
+      rvc = { r, ev: recEvents, role, user: me.user, name: me.name, rv: recordsView(r, { me, role, element: port.element, spotAt: port.spotAt }), names: null };
       rvRev++;
-    } else if (board && reanchor(rvc.rv, port.element)) rvRev++;
+    } else if (board && reanchor(rvc.rv, port)) rvRev++;
     return rvc.rv;
   }
   // A user's name: who's here, else what their comments were signed with (an index built once per records change).
@@ -349,7 +349,7 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
     const field = h("textarea.field", { rows: 3, placeholder: "Add a comment…", "aria-label": "Comment",
       onkeydown: fieldKeys(() => go(), cancelCompose) });
     const go = () => {
-      const id = newId(), anchor = c.on ? { stream: c.on.stream, element: c.on.element, x: c.x, y: c.y } : { point: { x: c.x, y: c.y } };
+      const id = newId(), anchor = c.on ? { stream: c.on.stream, element: c.on.element, x: c.x, y: c.y, spot: c.spot } : { point: { x: c.x, y: c.y } };
       if (recordOp("thread", { do: "thread", id, anchor, text: field.value.trim() })) { S.compose = null; S.open = id; renderAll(); }
     };
     c.field = field;
@@ -519,11 +519,12 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
     selection: (stream, ids) => outbox.select(stream, ids),
     laser: w => outbox.laser(w.x, w.y),
     emote: sendEmote,
-    /** Start a comment at a world point, or on an element (`on` = { stream, element }): opens the compose box. */
+    /** Start a comment at a world point, or on an element (`on` = { stream, element }): opens the compose box.
+     *  On an element the pin takes the spot under the point, and keeps it as the element moves, resizes and turns. */
     startComment(world, on = null) {
       if (!canWrite(port.role, "records")) { say(port.role === "viewer" ? "Viewers read comments; they can't write them." : "You can't comment here."); return false; }
-      const b = on && port.element(on.stream, on.element), at = b ? cornerOf(b) : world;
-      openCompose({ x: at.x, y: at.y, on: b ? on : null }); renderAll(); return true;
+      const spot = on && port.spotOf(on.stream, on.element, world), at = spot ? port.spotAt(on.stream, on.element, spot) : world;
+      openCompose({ x: at.x, y: at.y, on: spot ? on : null, spot }); renderAll(); return true;
     },
     openThread, showDrawer,
     setBottomInset(value) {

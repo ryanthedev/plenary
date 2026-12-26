@@ -3,7 +3,7 @@ import { test, expect } from "bun:test";
 import { createOutbox, mayPresence, recordProblem } from "../../../web/core/collab/gate.js";
 import { createFakePort } from "../../../web/adapters/collab/fake.js";
 import { presenceProblem, presenceLimiter, PRESENCE, EMOTES } from "../../../packages/protocol/presence.js";
-import { ROLES, canWrite } from "../../../packages/protocol/envelope.js";
+import { ROLES, canWrite, recordProblem as roomRecordProblem } from "../../../packages/protocol/envelope.js";
 import { Records } from "../../../packages/protocol/records.js";
 import { fakeClock } from "./clock.js";
 
@@ -109,6 +109,7 @@ const seed = () => {
 const OPS = [
   { do: "thread", id: "t9", anchor: { point: { x: 0, y: 0 } }, text: "hi" },
   { do: "thread", id: "t9", anchor: { stream: "board", element: "e1", x: 1, y: 1 }, text: "hi" },
+  { do: "thread", id: "t9", anchor: { stream: "board", element: "e1", x: 1, y: 1, spot: { x: 0.5, y: 0 } }, text: "hi" },
   { do: "thread", id: "t1", anchor: { point: { x: 0, y: 0 } }, text: "reused" },
   { do: "reply", id: "c3", thread: "t1", text: "yo" },
   { do: "reply", id: "c3", thread: "nope", text: "yo" },
@@ -124,6 +125,13 @@ test("record gating agrees with the room (canWrite, then Records.check) for ever
     const room = !canWrite(role, "records") ? { code: "forbidden" } : r.check(op, me, role);
     const mine = recordProblem(role, me, op, threads);
     expect(`${role} ${me} ${JSON.stringify(op)} → ${mine?.code ?? "ok"}`).toBe(`${role} ${me} ${JSON.stringify(op)} → ${room?.code ?? "ok"}`);
+  }
+});
+
+test("an anchor's spot is gated as the room gates it", () => {
+  for (const spot of [undefined, { x: 0, y: 1 }, { x: 0.3, y: 0.3 }, null, {}, { x: 0.5 }, { x: -1, y: 0 }, { x: 0, y: 2 }, { x: NaN, y: 0 }, { x: 0, y: 0, z: 1 }, "x"]) {
+    const op = { do: "thread", id: "t9", anchor: { stream: "board", element: "e1", x: 1, y: 1, spot }, text: "hi" };
+    expect([spot, recordProblem("editor", "me", op, [])?.code]).toEqual([spot, roomRecordProblem(op)?.code]);
   }
 });
 

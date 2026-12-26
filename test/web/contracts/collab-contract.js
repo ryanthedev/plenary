@@ -141,9 +141,15 @@ export function collabContract(name, makeAdapter) {
     const b = d.port.element("notes", id);
     expect(b).toMatchObject({ x: expect.any(Number), y: expect.any(Number), width: expect.any(Number), height: expect.any(Number) });
     expect(d.port.element("notes", "nope")).toBe(null);
+    const r = d.port.element("notes", id);   // read again: bun's toMatchObject writes its expect.any matchers into `b`
+    const mid = { x: r.x + r.width / 4, y: r.y + r.height / 2 }, spot = d.port.spotOf("notes", id, mid);
+    expect(spot).toEqual({ x: 0.25, y: 0.5 });
+    expect(d.port.spotAt("notes", id, spot)).toEqual(mid);
+    expect([d.port.spotOf("notes", "nope", mid), d.port.spotAt("notes", "nope", spot)]).toEqual([null, null]);
     expect(d.port.noteAuthor("nope")).toBe(null);
     await d.peerDeleteNote(id);
     expect(d.port.element("notes", id)).toBe(null);
+    expect(d.port.spotAt("notes", id, spot)).toBe(null);
     expect(d.port.notes().some(e => e.id === id)).toBe(false);
   });
 

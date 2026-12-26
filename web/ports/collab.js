@@ -61,6 +61,9 @@
 //   noteAuthor(id) → user | null   who made a notes element (v1 snapshot `noteAuthor`, then entries)
 //   notes() → elements             the notes stream's live (not deleted) elements                   ADDED
 //   element(stream, id) → { x, y, width, height } | null   null when absent or deleted; anchors follow it  ADDED
+//   spotOf(stream, id, { x, y }) → { x, y } | null   the element's spot nearest a world point (§ Records, "spot"),
+//                                  clamped onto the element; null when absent or deleted            ADDED
+//   spotAt(stream, id, spot) → { x, y } | null       where that spot is now, in world units; null as above  ADDED
 //   jumpTo?({ x, y, scale? })      optional: center the view on a world point                       ADDED
 //                                  scale (optional, p7-perf): also zoom to it (a cluster click fits its members);
 //                                  a port that ignores scale still centres
@@ -73,7 +76,7 @@ export const PORT_MEMBERS = [
   "role", "me", "status", "onStatus",
   "send", "onPresence", "onLeave", "previews", "onHere", "onEmotes",
   "records", "onRecords", "onRefused", "thread", "reply", "resolve", "reopen", "react", "unreact", "deleteComment",
-  "noteAuthor", "notes", "element",
+  "noteAuthor", "notes", "element", "spotOf", "spotAt",
 ];
 
 /** The members a port lacks (empty = a complete port). Functions must be functions. */

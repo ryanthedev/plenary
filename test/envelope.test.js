@@ -103,6 +103,15 @@ test("record actions are checked for shape", () => {
   expect(recordProblem({ do: "edit", id: "c", text: "x".repeat(10_001) }).code).toBe("limit");
 });
 
+test("an element anchor's spot: { x, y } from 0 to 1 and nothing else, on thread and move alike; never on a point anchor", () => {
+  const on = spot => ({ stream: "board", element: "e", x: 5, y: 6, spot });
+  const both = anchor => [recordProblem({ do: "thread", id: "t", anchor, text: "hi" })?.code ?? "ok", recordProblem({ do: "move", id: "t", anchor })?.code ?? "ok"];
+  for (const ok of [{ x: 0, y: 0 }, { x: 1, y: 1 }, { x: 0.25, y: 0.75 }, undefined]) expect([ok, both(on(ok))]).toEqual([ok, ["ok", "ok"]]);
+  for (const bad of [null, 1, "0.5", [0.5, 0.5], {}, { x: 0.5 }, { x: "0.5", y: 0.5 }, { x: NaN, y: 0 }, { x: Infinity, y: 0 }, { x: -0.01, y: 0 }, { x: 0, y: 1.01 }, { x: 0, y: 0, z: 0 }])
+    expect([bad, both(on(bad))]).toEqual([bad, ["bad-op", "bad-op"]]);
+  expect(both({ point: { x: 1, y: 2 }, spot: { x: 0, y: 0 } })).toEqual(["bad-op", "bad-op"]);
+});
+
 test("hello.tab format (§ Messages, hello.tab): 1-32 of [A-Za-z0-9_-]; caps 8 tabs, 2 connections per tab", () => {
   for (const ok of ["a", "Z", "0123456789abcdef", "a_b-C", "x".repeat(32)]) expect(isTab(ok)).toBe(true);
   for (const bad of ["", "x".repeat(33), "a b", "a:b", "a.b", "a|b", "é", 1, null, undefined, ["a"], {}]) expect(isTab(bad)).toBe(false);

@@ -5,14 +5,16 @@
 //   actions were applied on top, so they come last).
 // - Pending: a thread, comment, resolve/reopen, reaction or delete this client sent and the room hasn't
 //   acknowledged is marked `pending` (shown dimmed until acked; dropped on refusal).
-// - Anchors: `{ point: {x, y} }` stays put. `{ stream, element, x, y }` follows the element: the pin sits at the
-//   element's top-right corner while it exists; when it is deleted (or absent) the thread is `detached` and
-//   shown at the anchor's own x, y, which the UI sets to that corner when the thread is made.
+// - Anchors: `{ point: {x, y} }` stays put. `{ stream, element, x, y, spot? }` follows the element: while it
+//   exists the pin sits on `spot` (the place that was tapped, through move, resize and rotate), or at the element's
+//   top-right corner when the anchor has none (older threads) or a malformed one. When the element is deleted (or
+//   absent) the thread is `detached` and shown at the anchor's own x, y: where the pin was when the thread was made.
 // - A thread whose first comment is deleted is hidden (§ Records). A deleted reply shows as "Comment deleted".
 // - Rights: owner, editor, annotator, commenter write (thread, reply, resolve, reopen, react); deleting is the
 //   author's or an owner's or editor's; nobody edits another's comment (and edit isn't built). Viewers read.
 
 import { canWrite, canModerate } from "./limits.js";
+import { isSpot } from "./gate.js";
 
 /** A fresh record id (≤ 64 chars). `rand`: the clock port's random (core code never reads Math.random itself). */
 export function newRecordId(rand) {
@@ -28,14 +30,24 @@ export function ago(at, t) {
   return s < 45 ? "now" : s < 3600 ? `${Math.round(s / 60)} min` : s < 86400 ? `${Math.round(s / 3600)} h` : `${Math.round(s / 86400)} d`;
 }
 
-/** Where a new thread on an element goes: its top-right corner. */
-export const cornerOf = b => ({ x: b.x + b.width, y: b.y });
+/**
+ * @typedef {{ x: number, y: number }} Point
+ * @typedef {{ element: (stream: string, id: string) => null | { x: number, y: number, width: number, height: number },
+ *   spotAt: (stream: string, id: string, spot: Point) => null | Point }} Locator the port's two lookups
+ */
+
+/** Where the pin of an element anchor is now: on its spot, else the element's top-right corner. null: no such element. */
+function pinOn(on, { element, spotAt }) {
+  if (on.spot) return spotAt(on.stream, on.element, on.spot);
+  const b = element(on.stream, on.element);
+  return b && { x: b.x + b.width, y: b.y };
+}
 
 /**
  * @param {{ threads: Record<string, any>[], pending?: { op: Record<string, any> }[] }} records port.records()
- * @param {{ me: { user: string, name: string }, role: string, element: (stream: string, id: string) => null | { x: number, y: number, width: number, height: number } }} o
+ * @param {{ me: { user: string, name: string }, role: string } & Locator} o
  */
-export function recordsView(records, { me, role, element }) {
+export function recordsView(records, { me, role, element, spotAt }) {
   const pend = { record: new Set(), thread: new Set(), comment: new Set(), react: new Set() };
   for (const { op } of records?.pending ?? []) {
     if (!op) continue;
@@ -54,9 +66,9 @@ export function recordsView(records, { me, role, element }) {
     let at, detached = false, on = null;
     if (a.point) at = { x: a.point.x, y: a.point.y };
     else {
-      const b = element(a.stream, a.element);
-      on = { stream: a.stream, element: a.element };
-      if (b) at = cornerOf(b); else { at = { x: a.x, y: a.y }; detached = true; }
+      on = { stream: a.stream, element: a.element, ...(isSpot(a.spot) ? { spot: { x: a.spot.x, y: a.spot.y } } : {}) };
+      at = pinOn(on, { element, spotAt });
+      if (!at) { at = { x: a.x, y: a.y }; detached = true; }
     }
     if (!Number.isFinite(at?.x) || !Number.isFinite(at?.y)) continue;
     const pending = pend.record.has(t.id);
@@ -90,18 +102,18 @@ export function recordsView(records, { me, role, element }) {
 
 /**
  * Re-resolve element anchors of a recordsView in place (the board changed, the records didn't): a pin follows its
- * element, or falls back to the anchor's own point when the element is gone. O(element-anchored threads), no
- * allocation for a thread that didn't move. Returns true if any thread moved or (de)tached. A thread whose element
- * is gone and whose own point isn't finite keeps its last place (recordsView would have dropped it).
+ * element, or falls back to the anchor's own point when the element is gone. O(element-anchored threads).
+ * Returns true if any thread moved or (de)tached. A thread whose element is gone and whose own point isn't finite
+ * keeps its last place (recordsView would have dropped it).
+ * @param {ReturnType<typeof recordsView>} rv  @param {Locator} locator
  */
-export function reanchor(rv, element) {
+export function reanchor(rv, locator) {
   let moved = false;
   for (const t of rv.threads) {
     if (!t.on) continue;
-    const b = element(t.on.stream, t.on.element);
-    const x = b ? b.x + b.width : t.home?.x, y = b ? b.y : t.home?.y;
+    const at = pinOn(t.on, locator), x = at ? at.x : t.home?.x, y = at ? at.y : t.home?.y;
     if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
-    if (x !== t.x || y !== t.y || t.detached !== !b) { t.x = x; t.y = y; t.detached = !b; moved = true; }
+    if (x !== t.x || y !== t.y || t.detached !== !at) { t.x = x; t.y = y; t.detached = !at; moved = true; }
   }
   return moved;
 }

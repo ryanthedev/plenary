@@ -86,6 +86,11 @@
 .collab-sheet-thread .msg p { font-size: 14px; }
 .collab-sheet-thread .chip-r, .collab-sheet-thread .msg .who .del { min-height: 32px; min-width: 32px; }
 .mp2-sheet-footer .reply.hint { margin: 0; }
+/* Why Send is off (a role change while writing): under the field, and no space when there is nothing to say. */
+.collab-why { font-size: 12px; line-height: 16px; color: var(--fg-muted); }
+.collab-why:not(:empty) { padding-top: 2px; }
+.collab-pop > .reply { flex-wrap: wrap; }
+.collab-pop > .reply > .collab-why { flex-basis: 100%; }
 .mp2-sheet .collab-toast { z-index: 1; pointer-events: none; max-width: calc(100% - 128px); }
 
 /* Mounted in the canvas page (web/adapters/dom/app.js): presence paints on its own canvas over the board; the

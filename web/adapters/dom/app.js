@@ -59,6 +59,7 @@ import { createEmbedOverlay } from "./embed-overlay.js";
 import { consumePendingTemplate } from "./home.js";
 import { createContextMenu, buildCanvasMenuItems } from "./context-menu.js";
 import { createLongPressTracker, buildMobileSelectionActions, renderSelectionActionSheet, renderRenameBoardSheet } from "./mobile-sheets.js";
+import { createSheetHistory } from "./mobile/sheet-history.js";
 import { createViewsMenu } from "./views-menu.js";
 import { createSettingsDialog } from "./settings-dialog.js";
 import { createVersionsDialog } from "./versions-dialog.js";
@@ -255,6 +256,9 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   const { captureOpener, restoreOpener, visibleControl } = createFocusRestorer({ isPhone, defaultFallback: canvas });
   const allFiles = () => ({ ...S.eds.notes.doc.files, ...S.eds.board.doc.files });
 
+  // The open sheet's history entry (Back closes it): the page's own #sheet's, or the comment sheet's.
+  const sheetHistory = createSheetHistory();
+
   // ── collaboration (p7-wire): the collab UI over the root's port, presence painted on its own canvas ──
   const videoOverlay = createVideoOverlay({ root: $("#canvas") });
   const embedOverlay = createEmbedOverlay({ root: $("#canvas") });
@@ -278,10 +282,13 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     view: { toScreen: p => S.eds.board.toScreen(p), toWorld: p => S.eds.board.toWorld(p), get scale() { return S.eds.board.view.scale; }, maxScale: ZOOM_MAX },
     // A cluster that can't zoom apart lists its threads in the comments drawer (the phone's sheet): show it.
     onList: which => { if (isPhone()) setSheet(which); else { ui.drawer = which; chromeDirty = true; } },
-    // A phone's comment sheet sits over the page's chrome, and is the only sheet open: ours closes first. The chrome may
-    // be rebuilt meanwhile, so focus goes back through the restorer (to the control's twin), not to the old element.
+    // A phone's comment sheet sits over the page's chrome, and is the only sheet open: ours closes first. So it does for
+    // the popover (a tablet's Comments list), which would open under it. The chrome may be rebuilt meanwhile, so focus
+    // goes back through the restorer (to the control's twin), not to the old element.
     isMobile: isCompactPhone, sheetHost: document.body,
-    beforeSheet: () => {
+    onSheet: open => { if (open) sheetHistory.open("comment"); else sheetHistory.close(); },
+    beforeSheet: ({ popover = false } = {}) => {
+      if (popover && !(ui.sheet && isPhone())) return null;
       if (ui.sheet) setSheet(null);
       const opener = captureOpener();
       return { focus: () => restoreOpener(opener, canvas) };
@@ -1518,30 +1525,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     chromeDirty = true;
     collab?.setTheme(ui.theme);
   };
-  let activeShare = null, dialogOpener = null, sheetTrap = null, sheetTrapKind = null, sheetOpener = null, sheetBackdropEl = null, sheetHistoryPushed = false;
-  function pushSheetHistory(name) {
-    const hist = globalThis.history;
-    if (!hist || typeof hist.pushState !== "function") return;
-    try {
-      if (!sheetHistoryPushed) {
-        hist.pushState({ plenarySheet: name }, "");
-        sheetHistoryPushed = true;
-      } else if (typeof hist.replaceState === "function") {
-        hist.replaceState({ plenarySheet: name }, "");
-      }
-    } catch {}
-  }
-  function popSheetHistory({ fromPopstate = false } = {}) {
-    if (!sheetHistoryPushed) return;
-    sheetHistoryPushed = false;
-    if (fromPopstate) return;
-    const hist = globalThis.history;
-    if (!hist || typeof hist.back !== "function") return;
-    const hasState = "state" in hist && hist.state !== undefined;
-    if (!hasState || hist.state?.plenarySheet) {
-      try { hist.back(); } catch {}
-    }
-  }
+  let activeShare = null, dialogOpener = null, sheetTrap = null, sheetTrapKind = null, sheetOpener = null, sheetBackdropEl = null;
   function ensureSheetBackdrop() {
     if (sheetBackdropEl && sheetBackdropEl.parentNode) return sheetBackdropEl;
     const existing = $("#sheetBackdrop");
@@ -1577,7 +1561,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     if (!keepSheet && ui.sheet) {
       ui.sheet = null;
       actionSheetCtx = null;
-      popSheetHistory();
+      sheetHistory.close();
       sheetTrap?.deactivate({ restoreFocus: false });
       sheetTrap = null;
       sheetTrapKind = null;
@@ -1597,17 +1581,17 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
       }
     }
   }
-  function setSheet(next, { opener = null, restore = true, fromPopstate = false } = {}) {
+  function setSheet(next, { opener = null, restore = true } = {}) {
     if (next) {
       dismissOverlays({ keepSheet: true });
       if (!ui.sheet) sheetOpener = captureOpener(opener);
       if (next !== "actions") actionSheetCtx = null;
       ui.sheet = next;
-      pushSheetHistory(next);
+      sheetHistory.open(next);
     } else {
       ui.sheet = null;
       actionSheetCtx = null;
-      popSheetHistory({ fromPopstate });
+      sheetHistory.close();
       const prevOpener = sheetOpener;
       sheetOpener = null;
       if (sheetTrap) { sheetTrap.deactivate({ restoreFocus: false }); sheetTrap = null; sheetTrapKind = null; }
@@ -2589,7 +2573,8 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     el.style.transform = "";
     if (!ui.sheet || !isPhone()) {
       if (isPhone()) cancelActiveSampler();
-      if (sheetHistoryPushed) popSheetHistory();
+      if (ui.sheet) sheetHistory.close();                   // the page is too wide for it now; a comment sheet keeps its own entry
+      sheetHistory.settle();
       if (sheetTrap) { sheetTrap.deactivate({ restoreFocus: false }); sheetTrap = null; sheetTrapKind = null; }
       if (bd) bd.hidden = true;
       el.hidden = true;
@@ -3068,7 +3053,8 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   addEventListener("online", () => { S.online = true; chromeDirty = true; probe(); });
   addEventListener("offline", () => { S.online = false; chromeDirty = true; });
   addEventListener("popstate", () => {
-    if (ui.sheet) setSheet(null, { fromPopstate: true });
+    if (!sheetHistory.popped()) return;
+    if (!collab?.closeSheet() && ui.sheet) setSheet(null);
   });
   addEventListener("hashchange", () => {
     const next = parseDeepLink(globalThis.location);

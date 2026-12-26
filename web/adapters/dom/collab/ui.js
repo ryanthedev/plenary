@@ -20,13 +20,16 @@
 //   isMobile       fn(): whether comments open in a bottom sheet instead of the popover, read when one opens
 //                  (default: mobile/sheet.js's isPhoneViewport, a phone in either orientation)
 //   sheetHost      where that sheet goes (default: the layer); the page passes <body>, above its own chrome
-//   beforeSheet    optional fn(), called just before the sheet opens: the page puts its own sheet away and returns
-//                  what gets focus when the comment sheet closes ({ focus() }; default: what had it)
+//   beforeSheet    optional fn({ popover }), called just before the sheet (or, popover: true, the popover) opens: the
+//                  page puts its own sheet away and returns what gets focus when the comment closes ({ focus() };
+//                  default: for the sheet what had it; the popover then takes no focus and gives none back)
+//   onSheet        optional fn(open): the comment sheet opened or closed, however it closed (the page's history entry)
 //   collab.parts   { avatars, emotes, emoteButton, drawer }: elements for the top bar, the bottom bar (desktop),
 //                  the bottom-right corner (phones: one 👏 that opens the picker) and the drawer
 //   collab.pointer(world) · collab.selection(stream, ids) · collab.laser(world)   → presence out (paced)
 //   collab.statusRev  bumps on every port status/role change (collabFrame retries a refused selection then)
 //   collab.startComment(world, on?) · collab.openThread(id) · collab.showDrawer("notes" | "comments")
+//   collab.closeSheet()  Back: close the comment sheet as its backdrop does; false when none is open
 //   collab.layout({ board }?)  the view moved (and, with board: true or no argument, the board changed too): pins
 //                  follow with one transform on their layer while the view stays inside the placed region at the
 //                  same zoom; otherwise only the pins in the viewport plus a margin are re-placed (p7-perf C-1)
@@ -63,7 +66,7 @@ function clockPort(clock) {
   return { now: clock.now, mono: clock.mono ?? clock.now, set: clock.set ?? clock.setTimer, clear: clock.clear ?? clock.clearTimer, random: clock.random ?? dom.random };
 }
 
-export function mountCollab({ root, canvasOverlay = null, port, view, theme = "light", clock = null, frame = null, flags = FLAGS, idGen = null, maxAvatars = 5, pinCap = PIN_CAP, onList = null, isMobile = () => isPhoneViewport(), sheetHost = null, beforeSheet = null }) {
+export function mountCollab({ root, canvasOverlay = null, port, view, theme = "light", clock = null, frame = null, flags = FLAGS, idGen = null, maxAvatars = 5, pinCap = PIN_CAP, onList = null, isMobile = () => isPhoneViewport(), sheetHost = null, beforeSheet = null, onSheet = null }) {
   const missing = missingFromPort(port);
   if (missing.length) throw new Error(`collab port lacks ${missing.join(", ")}`);
   const C = clockPort(clock);
@@ -72,7 +75,7 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
   // Deadlines and ages run on mono (a wall jump neither expires peers nor keeps them): presence, floats, pacing.
   const presence = createPresence({ now: C.mono, me: port.me, role: port.role, flags });
   const outbox = createOutbox(port, { now: C.mono, setTimer: C.set, clearTimer: C.clear });
-  const S = { drawer: "comments", list: "open", only: null, open: null, compose: null, picker: false, reactFor: null, drafts: new Map(), toast: null, toastTimer: null, theme };
+  const S = { drawer: "comments", list: "open", only: null, open: null, compose: null, picker: false, reactFor: null, drafts: new Map(), draft: "", toast: null, toastTimer: null, theme };
   const live = () => port.status === "live";
   // recordsView once per records change (port.records() identity, an onRecords call, role or me), not per frame.
   // A board change only re-resolves element anchors (reanchor). `rvRev` bumps whenever what it shows changed.
@@ -250,7 +253,26 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
     top = Math.max(8, Math.min(top, hgt - height - 8));
     pop.style.setProperty("left", `${left}px`); pop.style.setProperty("top", `${top}px`);
   }
-  const mount = el => { if (el.parentNode !== popHost) replace(popHost, el); };
+  // Placed by its real size, so only once it is in the page; and again when that size or the canvas's changes.
+  let sizes = null;                                        // the ResizeObserver, while a popover is up
+  function mount(el) {
+    if (el.parentNode === popHost) return;
+    replace(popHost, el);
+    sizes?.disconnect?.(); sizes = null;
+    if (typeof globalThis.ResizeObserver !== "function") return;
+    sizes = new globalThis.ResizeObserver(() => { if (S.compose?.el) place(S.compose.el, S.compose); else if (pop?.el) place(pop.el, pop.at); });
+    sizes.observe(root); sizes.observe(el);
+  }
+  /** Take the popover down. `refocus`: focus that was in it (or is nowhere) goes back to where it was opened from. */
+  function unmount({ refocus = true } = {}) {
+    if (!popHost.childNodes.length) return;
+    const doc = globalThis.document, had = doc.activeElement, to = popBack;
+    const lost = !had || had === doc.body || popHost.contains(had);
+    popBack = null; sizes?.disconnect?.(); sizes = null;
+    replace(popHost);
+    if (refocus && lost) to?.focus();
+  }
+  let popBack = null;                                      // what gets focus when the popover closes, when the page named it
   const anchorText = t => (t.point ? "On a spot on the board" : t.detached ? "Detached: its element was deleted" : t.on.stream === "notes" ? "On a note" : "On an element of the board");
 
   function message(t, c) {
@@ -272,49 +294,66 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
   // it opens and kept until it closes: a keyboard that resizes the page must not swap the box being typed in.
   const router = createMobileCommentSheetRouter({
     host: sheetHost ?? layer, isMobile,
-    renderThread: () => {
+    renderThread: t => {
       pop.foot = h("div.mp2-comment-composer", {}, pop.field, pop.send);
+      fillThread(t);                                       // before the sheet opens: focus starts on the heading, which must say something
       return { title: "Comment thread", body: h("div.collab-sheet-thread", {}, pop.head, pop.body), footer: [pop.foot, pop.readFoot], initialFocus: pop.head };
     },
     openDesktopThread: () => {
       pop.foot = h("div.reply", {}, pop.field, pop.send);
       pop.el = h("div.pop.collab-pop", { role: "dialog", "aria-label": "Comment thread" }, pop.head, pop.body, pop.foot, pop.readFoot);
     },
-    renderComposer: c => ({ title: "New comment", subtitle: c.on ? "On this element" : "On this spot", closeLabel: "Cancel", body: null, footer: h("div.mp2-comment-composer", {}, c.field, c.send), initialFocus: c.field }),
+    renderComposer: c => ({ title: "New comment", subtitle: c.on ? "On this element" : "On this spot", closeLabel: "Cancel", body: null, footer: [h("div.mp2-comment-composer", {}, c.field, c.send), c.why], initialFocus: c.field }),
     openDesktopComposer: c => {
       c.el = h("div.pop.collab-pop.compose", { role: "dialog", "aria-label": "New comment" },
-        h("header", {}, h("span.anchor", {}, c.on ? "New comment on this element" : "New comment here"), h("span.spacer"), h("button.tb", { title: "Cancel", onclick: cancelCompose }, "✕")),
-        h("div.reply", {}, c.field, c.send));
+        h("header", {}, h("span.anchor", {}, c.on ? "New comment on this element" : "New comment here"), h("span.spacer"), h("button.tb", { title: "Cancel", onclick: () => closeCompose({ discard: true }) }, "✕")),
+        h("div.reply", {}, c.field, c.send, c.why));
     },
-    // Closed by its button, the backdrop, Escape or a drag: the state follows.
-    onClose: ({ kind }) => { if (kind === "comment-composer") cancelCompose(); else openThread(null); },
+    // Closed by its button, the backdrop, Escape, a drag or Back: the state follows. Only the composer's button is a Cancel.
+    onClose: ({ kind, reason }) => {
+      onSheet?.(false);
+      if (kind === "comment-composer") closeCompose({ discard: reason === "close-button" }); else openThread(null);
+    },
   });
+  /** Close the sheet because the state did (onClose is for the person's own close). */
+  function dropSheet() { if (router.isOpen()) { router.close(); onSheet?.(false); } }
   /** Open through the router: a sheet already open goes first, so focus is back on the page before the next one takes it. */
   function present(open, what) {
-    router.close();
+    dropSheet();
     const mobile = isMobile();
-    if (mobile && popHost.childNodes.length) replace(popHost);
-    return open(what, { returnFocusTo: mobile ? beforeSheet?.() : undefined });
+    if (mobile) unmount({ refocus: false });
+    const back = beforeSheet?.({ popover: !mobile });
+    if (!mobile && back) popBack = back;
+    const opened = open(what, { returnFocusTo: mobile ? back : undefined });
+    if (router.isOpen()) onSheet?.(true);
+    return opened;
   }
   /** Messages show over whichever is on top: inside the open sheet (it covers the layer), else in the layer. */
   function placeToast() {
     const home = router.currentSheet()?.el ?? layer;
     if (toast.parentNode !== home) home.append(toast);
   }
-  /** Keys in a text field: Enter sends; the page never sees them, but the sheet gets its own (Escape closes, Tab stays inside). */
+  /**
+   * Keys in a text field. The page never sees them, but the sheet gets its own (Escape closes, Tab stays inside). In the
+   * popover Enter sends and Shift+Enter is a new line; in the sheet, beside its Send button, Return is a new line and
+   * Cmd/Ctrl+Enter sends. A key an input method is using (picking a candidate; 229 is Safari's) is neither.
+   */
   const fieldKeys = (send, escape = null) => e => {
-    if (router.isOpen() && (e.key === "Escape" || e.key === "Tab")) return;
+    const sheet = router.isOpen(), composing = e.isComposing || e.keyCode === 229;
+    if (sheet && !composing && (e.key === "Escape" || e.key === "Tab")) return;
     e.stopPropagation?.();
-    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
+    if (composing) return;
+    if (e.key === "Enter" && (sheet ? e.metaKey || e.ctrlKey : !e.shiftKey)) { e.preventDefault(); send(); }
     if (e.key === "Escape") escape?.();
   };
 
-  let pop = null;   // the open thread: { id, el, sheet, head, body, foot, readFoot, field, send }, kept while it stays open; `el` is the popover, `sheet` the phone's sheet
+  let pop = null;   // the open thread: { id, at, el, sheet, head, body, foot, readFoot, field, send }, kept while it stays open; `el` is the popover, `sheet` the phone's sheet
   function renderPopover(rv = records()) { renderComments(rv); placeToast(); }
   function renderComments(rv) {
     if (S.compose) return renderCompose();
     const t = S.open && rv.threads.find(x => x.id === S.open);
-    if (!t) { S.open = null; pop = null; router.close(); if (popHost.childNodes.length) replace(popHost); return; }
+    if (!t) { S.open = null; pop = null; dropSheet(); unmount(); return; }
+    let opened = false;
     if (!pop || pop.id !== t.id) {
       const field = h("textarea.field", { rows: 2, placeholder: "Reply…", "aria-label": "Reply",
         oninput: e => S.drafts.set(t.id, e.currentTarget.value), onkeydown: fieldKeys(() => send()) });
@@ -323,13 +362,23 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
         const text = field.value.trim(), id = newId();
         if (recordOp("reply", { do: "reply", id, thread: t.id, text })) { field.value = ""; S.drafts.delete(t.id); }
       };
-      pop = { id: t.id, head: h("header", { "data-fk": "heading", tabindex: "-1" }), body: h("div.body"), foot: null, field, send: h("button.btn.primary.mp2-comment-send", { onclick: send }, "Send"), readFoot: h("div.reply.hint"), el: null, sheet: null };
-      pop.sheet = present(router.openThread, t) ?? null;
+      pop = { id: t.id, at: t, head: h("header", { "data-fk": "heading", tabindex: "-1", role: "group" }), body: h("div.body"), foot: null, field, send: h("button.btn.primary.mp2-comment-send", { onclick: send }, "Send"), readFoot: h("div.reply.hint"), el: null, sheet: null };
       delete sigs.pop;
+      pop.sheet = present(router.openThread, t) ?? null;
+      opened = true;
     }
+    pop.at = t;
+    fillThread(t);
+    if (!pop.el) return;                                   // in the sheet, which places itself
+    mount(pop.el); place(pop.el, t);
+    if (opened && popBack) pop.head.focus?.();             // the list it was chosen from has closed: go on from here
+  }
+  /** What the open thread shows: its head, its messages, and a reply box or why there is none. */
+  function fillThread(t) {
     // Rebuild the head and messages only when what they show changed (a click mid-rebuild is lost).
     if (changed("pop", JSON.stringify([t, S.reactFor, port.role, Math.floor(C.now() / 30_000)]))) {
-      const held = captureFocus([pop.el ?? pop.sheet.el]);       // a Resolve or reaction button that was just used keeps focus
+      const held = captureFocus([pop.el ?? pop.sheet?.el]);       // a Resolve or reaction button that was just used keeps focus
+      pop.head.setAttribute("aria-label", `Comment thread: ${t.resolved ? `resolved by ${t.resolved.name ?? "someone"}` : anchorText(t)}`);
       replace(pop.head,
         t.resolved ? [h("span", {}, "✓"), h("b", {}, `Resolved by ${t.resolved.name ?? "someone"}`)] : h("span.anchor", {}, anchorText(t)),
         h("span.spacer"),
@@ -341,28 +390,38 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
       pop.readFoot.hidden = t.canReply;
       replace(pop.readFoot, port.role === "viewer" ? "Viewers read comments; they can't reply or react." : "Read-only: you can't reply or react.");
     }
-    if (pop.el) { place(pop.el, t); mount(pop.el); }
   }
 
-  // The compose box lives from startComment until it is sent or cancelled; renders only place it.
+  // The compose box lives from startComment until it is sent or closed; renders only place it. Its text is a draft
+  // (S.draft) that the next one opens with, until it is sent or cancelled.
   function openCompose(c) {
     const field = h("textarea.field", { rows: 3, placeholder: "Add a comment…", "aria-label": "Comment",
-      onkeydown: fieldKeys(() => go(), cancelCompose) });
+      oninput: e => { S.draft = e.currentTarget.value; }, onkeydown: fieldKeys(() => go(), () => closeCompose()) });
+    field.value = S.draft;
     const go = () => {
       const id = newId(), anchor = c.on ? { stream: c.on.stream, element: c.on.element, x: c.x, y: c.y } : { point: { x: c.x, y: c.y } };
-      if (recordOp("thread", { do: "thread", id, anchor, text: field.value.trim() })) { S.compose = null; S.open = id; renderAll(); }
+      if (recordOp("thread", { do: "thread", id, anchor, text: field.value.trim() })) { S.compose = null; S.draft = ""; S.open = id; renderAll(); }
     };
     c.field = field;
     c.send = h("button.btn.primary.mp2-comment-send", { onclick: go }, "Comment");
+    c.why = h("div.collab-why", { role: "status" });
     S.compose = c; S.open = null; pop = null;
   }
-  function cancelCompose() { S.compose = null; renderAll(); }
+  function closeCompose({ discard = false } = {}) { S.compose = null; if (discard) S.draft = ""; renderAll(); }
+  const mayComment = () => canWrite(port.role, "records");
+  const whyNot = () => (port.role === "viewer" ? "Viewers read comments; they can't write them." : "You can't comment here.");
   function renderCompose() {
     const c = S.compose;
     if (!c.shown) { c.shown = true; present(router.openComposer, c); }
+    // The role may change while it is open: Send says why it can't, and the text stays.
+    const no = mayComment() ? "" : whyNot();
+    c.send.disabled = no !== "";
+    c.send.setAttribute("title", no);
+    if (c.why.textContent !== no) replace(c.why, no);
     if (!c.el) return;                                   // in the sheet, which places itself
-    place(c.el, c);
-    if (c.el.parentNode !== popHost) { mount(c.el); c.field.focus?.(); }
+    const fresh = c.el.parentNode !== popHost;
+    mount(c.el); place(c.el, c);
+    if (fresh) c.field.focus?.();
   }
 
   /** Check, then send one records action through the port. False (and a message) when it would be refused. */
@@ -521,11 +580,12 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
     emote: sendEmote,
     /** Start a comment at a world point, or on an element (`on` = { stream, element }): opens the compose box. */
     startComment(world, on = null) {
-      if (!canWrite(port.role, "records")) { say(port.role === "viewer" ? "Viewers read comments; they can't write them." : "You can't comment here."); return false; }
+      if (!mayComment()) { say(whyNot()); return false; }
       const b = on && port.element(on.stream, on.element), at = b ? cornerOf(b) : world;
       openCompose({ x: at.x, y: at.y, on: b ? on : null }); renderAll(); return true;
     },
     openThread, showDrawer,
+    closeSheet() { if (!router.isOpen()) return false; router.currentSheet().close("back"); return true; },
     setBottomInset(value) {
       const inset = Number.isFinite(value) ? Math.max(0, value) : 0;
       if (inset === bottomInset) return;
@@ -540,6 +600,6 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
     get statusRev() { return statusRev; },
     get state() { return { open: S.open, compose: S.compose && { x: S.compose.x, y: S.compose.y, on: S.compose.on }, drawer: S.drawer, list: S.list, picker: S.picker, toast: S.toast }; },
     /** Unmount: unsubscribe, stop timers, remove the layer, and release the port (port.destroy, when it has one). */
-    destroy() { destroyed = true; router.close(); for (const off of offs) off?.(); outbox.close(); if (tickTimer) C.clear(tickTimer); if (S.toastTimer) C.clear(S.toastTimer); if (coolTimer != null) C.clear(coolTimer); layer.remove(); port.destroy?.(); },
+    destroy() { destroyed = true; dropSheet(); sizes?.disconnect?.(); for (const off of offs) off?.(); outbox.close(); if (tickTimer) C.clear(tickTimer); if (S.toastTimer) C.clear(S.toastTimer); if (coolTimer != null) C.clear(coolTimer); layer.remove(); port.destroy?.(); },
   };
 }

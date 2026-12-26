@@ -218,6 +218,7 @@ function createMobileEnv({ width = 375, height = 667 } = {}) {
       visualViewport.height = Math.max(200, height - kbPx);
       for (const fn of [...(vvListeners.resize ?? [])]) fn({});
     },
+    fire(t) { for (const fn of [...(vvListeners[t] ?? [])]) fn({}); },
   };
 
   const win = {
@@ -469,7 +470,48 @@ describe("Mobile Phase 2 — Area 1: Standardized 2-detent bottom sheets", () =>
     const css = readFileSync(join(import.meta.dir, "../../web/styles/mobile-phase2.css"), "utf8");
     const rule = css.match(/\n\.mp2-sheet \{([^}]*)\}/)[1];
     expect(rule).toContain("bottom: var(--kb-inset, 0px)");
-    expect(rule).toContain("max-height: min(94dvh, var(--sheet-visible-h, 100dvh))");
+    expect(rule).toContain("max-height: min(94dvh, calc(var(--sheet-visible-h, 100dvh) - env(safe-area-inset-top, 0px)))");
+  });
+
+  test("the keyboard counts as open while iOS has scrolled the visible part down, and not for the browser's bars or a pinch zoom", () => {
+    const sheet = createBottomSheet({ host: env.host, title: "x", doc: env.doc, win: env.win });
+    sheet.open();
+    const vv = env.visualViewport, H = env.win.innerHeight;
+    const at = (height, offsetTop, scale = 1) => {
+      Object.assign(vv, { height, offsetTop, scale }); vv.fire("scroll");
+      return { inset: sheet.el.style.getPropertyValue("--kb-inset"), open: sheet.el.classList.contains("kb-open"), short: sheet.el.classList.contains("short") };
+    };
+    expect(at(H, 0)).toEqual({ inset: "0px", open: false, short: false });
+    expect(at(H - 300, 0)).toEqual({ inset: "300px", open: true, short: false });
+    expect(at(H - 300, 300)).toEqual({ inset: "0px", open: true, short: false });
+    expect(at(H - 60, 0)).toEqual({ inset: "60px", open: false, short: false });
+    expect(at(H / 2, 0, 2).open).toBe(false);
+    expect(at(120, H - 120)).toEqual({ inset: "0px", open: true, short: true });
+    expect(at(H, 0)).toEqual({ inset: "0px", open: false, short: false });
+    sheet.destroy();
+  });
+
+  test("dragging the grabber does not toggle again on the click that ends the drag; a tap still toggles", () => {
+    const sheet = createBottomSheet({ host: env.host, title: "x", doc: env.doc, win: env.win, initialDetent: "half" });
+    sheet.open();
+    const g = sheet.grabber, drag = (from, to, at) => {
+      g.fire("pointerdown", { pointerId: 1, clientY: from }); g.fire("pointermove", { pointerId: 1, clientY: to });
+      g.fire("pointerup", { pointerId: 1, clientY: to, timeStamp: at });
+    };
+    drag(400, 200, 1000); g.fire("click", { timeStamp: 1001 });
+    expect(sheet.getDetent()).toBe("full");
+    drag(200, 270, 2000); g.fire("click", { timeStamp: 2001 });
+    expect(sheet.getDetent()).toBe("half");
+    drag(400, 380, 3000); g.fire("click", { timeStamp: 3001 });                    // too short to snap: it stays where it was
+    expect(sheet.getDetent()).toBe("half");
+    g.fire("click", { timeStamp: 3002 });                                          // only that one click is the drag's
+    expect(sheet.getDetent()).toBe("full");
+    drag(200, 270, 4000);                                                          // touch: no click follows a drag
+    g.fire("click", { timeStamp: 9000 });                                          // so the next one is a tap (a screen reader's has no pointerdown)
+    expect(sheet.getDetent()).toBe("full");
+    g.fire("pointerdown", { pointerId: 1, clientY: 100 }); g.fire("pointerup", { pointerId: 1, clientY: 102, timeStamp: 9500 }); g.fire("click", { timeStamp: 9501 });
+    expect(sheet.getDetent()).toBe("half");
+    sheet.destroy();
   });
 });
 

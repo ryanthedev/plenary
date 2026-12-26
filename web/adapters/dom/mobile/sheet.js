@@ -14,6 +14,14 @@ export const MOBILE_BREAKPOINT_PX = 640;
 export const SHEET_DETENTS = Object.freeze({ half: 0.5, full: 0.94 });
 const DRAG_SNAP_PX = 56;
 const DRAG_DISMISS_PX = 96;
+/** A pointer that moved less than this tapped the grabber; one that moved more dragged it, and the click after it is not a tap. */
+const TAP_SLOP_PX = 4;
+/** The click a drag ends in comes right behind its pointerup; a later one is the person's own. */
+const DRAG_CLICK_MS = 300;
+/** A keyboard covers at least this much; less is the browser's own bars. */
+const KEYBOARD_MIN_PX = 80;
+/** With less than this visible the sheet is only its header, one row to write in, and what is left of the thread. */
+const SHORT_VISIBLE_PX = 260;
 
 let sheetSeq = 0;
 
@@ -96,8 +104,10 @@ export function createBottomSheet({
   let destroyed = false;
   /** @type {ReturnType<typeof createFocusTrap> | null} */
   let trap = null;
-  /** @type {{ pointerId: number, startY: number, lastY: number } | null} */
+  /** @type {{ pointerId: number, startY: number, lastY: number, moved: boolean } | null} */
   let drag = null;
+  /** @type {{ at: number } | null} when the last drag ended, until its click has come */
+  let dragged = null;
 
   const titleId = `${id}-title`;
   const titleEl = h("h2.mp2-sheet-title", { id: titleId }, title);
@@ -108,13 +118,18 @@ export function createBottomSheet({
     "aria-label": detent === "full" ? "Collapse sheet to half height" : "Expand sheet to full height",
     "aria-expanded": String(detent === "full"),
     "data-sheet-grabber": "",
-    onclick: () => {
+    onclick: e => {
+      const after = dragged;
+      dragged = null;
+      if (after && !(e.timeStamp - after.at > DRAG_CLICK_MS)) return;
       if (allowed.length < 2) return;
       setDetent(detent === "full" ? "half" : "full");
     },
     onpointerdown: e => {
       if (e.button && e.button !== 0) return;
+      dragged = null;
       drag = {
+        moved: false,
         pointerId: typeof e.pointerId === "number" ? e.pointerId : 0,
         startY: typeof e.clientY === "number" ? e.clientY : 0,
         lastY: typeof e.clientY === "number" ? e.clientY : 0,
@@ -128,6 +143,7 @@ export function createBottomSheet({
       if (pid !== drag.pointerId) return;
       drag.lastY = typeof e.clientY === "number" ? e.clientY : drag.lastY;
       const dy = drag.lastY - drag.startY;
+      if (Math.abs(dy) > TAP_SLOP_PX) drag.moved = true;
       el.style.setProperty("--sheet-drag-y", `${Math.max(-80, dy)}px`);
     },
     onpointerup: e => finishDrag(e),
@@ -179,6 +195,7 @@ export function createBottomSheet({
     if (pid !== drag.pointerId) return;
     const endY = typeof e?.clientY === "number" ? e.clientY : drag.lastY;
     const dy = endY - drag.startY;
+    if (drag.moved || Math.abs(dy) > TAP_SLOP_PX) dragged = { at: e?.timeStamp };
     cancelDrag();
 
     if (dy <= -DRAG_SNAP_PX && allowed.includes("full")) {
@@ -201,8 +218,12 @@ export function createBottomSheet({
     const inset = Math.max(0, Math.round(layoutH - vv.height - offsetTop));
     el.style.setProperty("--kb-inset", `${inset}px`);
     // What is visible above the keyboard: the sheet never grows past it, so its header stays on screen.
+    // The keyboard is open when it covers the page, also while iOS has scrolled the visible part down (then the inset is
+    // small or 0). Pinch zoom makes the visible part smaller too, so that is taken out.
+    const covered = layoutH - vv.height * (typeof vv.scale === "number" && vv.scale > 0 ? vv.scale : 1);
     el.style.setProperty("--sheet-visible-h", `${Math.round(vv.height)}px`);
-    el.classList.toggle("kb-open", inset > 80);
+    el.classList.toggle("kb-open", covered > KEYBOARD_MIN_PX);
+    el.classList.toggle("short", vv.height < SHORT_VISIBLE_PX);
   }
 
   function attachViewportListener() {

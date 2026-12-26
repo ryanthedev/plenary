@@ -51,6 +51,7 @@ export const ACTION_CATALOG = Object.freeze([
   Object.freeze({ id: "action.nextFrame", label: "Next frame", category: "View", defaultCombo: "PageDown" }),
   Object.freeze({ id: "action.prevFrame", label: "Previous frame", category: "View", defaultCombo: "PageUp" }),
   // Board
+  Object.freeze({ id: "action.comment", label: "Comment mode (tap to add comments)", category: "Board", defaultCombo: "J" }),
   Object.freeze({ id: "action.toolLock", label: "Keep tool active (lock)", category: "Board", defaultCombo: "Q" }),
   Object.freeze({ id: "action.grid", label: "Toggle snap to grid", category: "Board", defaultCombo: "Mod+'" }),
   Object.freeze({ id: "action.export", label: "Export board", category: "Board", defaultCombo: "Mod+Shift+E" }),

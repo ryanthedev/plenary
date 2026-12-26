@@ -165,7 +165,8 @@ export function hits(doc, el, p, tol) {
 // the resting geometry of `el` (`area` is how much larger it is painted), or null for an element that is not painted;
 // `opts.anywhere` says that elements may be painted far from where they rest, so the index cannot narrow them down.
 export function hitTest(doc, p, tol = 6, opts) {
-  const els = opts?.anywhere ? doc.visible() : spatialIndex(doc).queryPoint(p.x, p.y, tol + 24);
+  let els = opts?.anywhere ? doc.visible() : spatialIndex(doc).queryPoint(p.x, p.y, tol + 24);
+  if (opts?.skip) els = els.filter(el => !opts.skip(el));
   if (opts?.stats) opts.stats.checked = (opts.stats.checked ?? 0) + els.length;
   const at = opts?.at;
   const spots = at ? els.map(el => at(el)) : null;

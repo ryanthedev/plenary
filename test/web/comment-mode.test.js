@@ -1,0 +1,204 @@
+// Comment mode (web/adapters/dom/app.js setReview) on the mounted page, with a second person in the in-page room: what a
+// tap, a drag, two fingers and the keys do, who may turn it on, and what ends it.
+import { test, expect, afterAll } from "bun:test";
+import { localRoom } from "../../web/adapters/transport/local.js";
+import { createSession } from "../../web/core/session.js";
+import { memoryStore } from "../../web/adapters/storage/memory.js";
+import { syncCollabPort } from "../../web/adapters/collab/sync.js";
+import { mountApp } from "../../web/adapters/dom/app.js";
+import { createTapPan } from "../../web/core/tap-pan.js";
+import { DEFAULT_KEYBINDS } from "../../web/core/settings.js";
+import { makeElement } from "../../packages/core/model.js";
+import { installPage, stub, restoreGlobals } from "./stub-page.js";
+afterAll(restoreGlobals);
+
+const USERS = { "t-ada": { user: "ada", role: "owner" }, "t-bo": { user: "bo", role: "owner" }, "t-cy": { user: "cy", role: "annotator" }, "t-fi": { user: "fi", role: "commenter" }, "t-vi": { user: "vi", role: "viewer" } };
+
+/** `token`'s page; bo, headless, is the other person. `sent`: the page's ops by stream. `room.role`: the role the next welcome gives. */
+function setup({ token = "t-ada", phone = false } = {}) {
+  const page = installPage();
+  page.doc.body.removeAttribute = k => { delete page.doc.body.attrs[k]; };
+  if (phone) for (const q of ["(max-width: 640px)", "(max-width: 1023px)", "(pointer: coarse)"]) { matchMedia(q); stub.media.get(q).matches = true; }
+  const net = localRoom({ users: USERS, clock: true }), sent = [], room = { role: null };
+  const bo = createSession({ join: () => net.join(), token: "t-bo", board: "b1", client: "bo", user: "bo", clock: net.clock });
+  bo.setSize(1200, 800);
+  const user = USERS[token].user;
+  const join = () => {
+    const t = net.join(), send = t.send, on = t.onMessage;
+    t.send = m => { if (m.t === "op" && !m.transient) sent.push(m.stream); send(m); };
+    t.onMessage = fn => on(m => fn(m.t === "welcome" && room.role ? { ...m, role: room.role } : m));
+    return t;
+  };
+  const app = mountApp({
+    startSession: ({ mine, onChange }) => createSession({ join, token, board: "b1", client: user, user, mine, onChange, clock: net.clock }),
+    net: { kind: "local", put() {}, onFile() {} }, board: "b1", me: { user, name: user, role: null }, prefs: memoryStore(), theme: "light", clock: net.clock,
+    collab: (S, o) => syncCollabPort(S, { name: user, frame: fn => net.clock.set(fn, 16), ...o }),
+  });
+  const step = (n = 2) => { for (let i = 0; i < n; i++) { while (net.step()); net.advance(16); while (net.step()); const q = stub.frames; stub.frames = []; for (const fn of q) fn(); } };
+  step(3);
+  bo.act("board", ed => ed.transact(tx => { tx.add(makeElement("rectangle", { id: "shot", x: 0, y: 0, width: 400, height: 300, backgroundColor: "#ffffff", fillStyle: "solid" })); return true; }));
+  step(20); app.S.setView({ x: 0, y: 0, scale: 1 }); step();
+  const all = pred => page.doc.body.all().filter(pred), cls = c => all(e => e.classList.contains(c));
+  const ev = (x, y, o = {}) => ({ clientX: x, clientY: y, pointerId: 1, pointerType: "touch", isPrimary: true, button: 0, ...o });
+  const fire = (t, x, y, o) => { page.board.fire(t, ev(x, y, o)); };
+  const tap = (x, y, o) => { fire("pointerdown", x, y, o); fire("pointerup", x, y, o); step(); };
+  const key = (k, o = {}) => { page.doc.fire("keydown", { key: k, code: "", ...o }); step(); };
+  const field = () => all(e => e.tagName === "TEXTAREA" && e.getAttribute("aria-label") === "Comment")[0];
+  const send = text => { field().value = text; all(e => e.tagName === "BUTTON" && e.classList.contains("mp2-comment-send") && e.textContent === "Comment")[0].click(); step(3); };
+  const threads = () => bo.connection.recordsState().threads;
+  const view = () => ({ ...app.S.eds.board.view });
+  const moderate = moderation => { bo.act("board", e => e.setAppState({ moderation }), { settings: true }); step(20); };
+  const button = () => page.byId.dock.all().find(e => e.getAttribute("data-review-toggle"));
+  sent.length = 0;
+  return { page, app, S: app.S, ui: app.ui, collab: app.collab, bo, net, step, room, sent, all, cls, fire, tap, key, field, send, threads, view, moderate, button };
+}
+
+test("tap, type, send: the other person gets the thread on the tapped spot; the mode, the view and the tool stay", () => {
+  const x = setup({ token: "t-fi", phone: true });
+  const before = x.view(), tool = x.S.tool;
+  x.button().click(); x.step();
+  expect([x.ui.review, x.button().getAttribute("aria-pressed"), x.page.doc.body.getAttribute("data-review")]).toEqual(["comment", "true", "comment"]);
+  x.tap(100, 75);
+  expect(x.cls("draft").length).toBe(1);
+  expect(x.page.doc.body.classList.contains("comment-field")).toBe(true);
+  x.send("too small");
+  expect(x.threads().map(t => [t.anchor.element, t.anchor.spot, t.comments[0].text])).toEqual([["shot", { x: 0.25, y: 0.25 }, "too small"]]);
+  expect([x.ui.review, x.collab.state.open, x.view(), x.cls("mp2-sheet").length, x.page.doc.body.classList.contains("comment-field")]).toEqual(["comment", null, before, 0, false]);
+  expect(x.cls("pin").length).toBe(1);
+  x.tap(300, 200); x.send("and this");
+  expect(x.threads().length).toBe(2);
+  x.button().click(); x.step();                                                  // the active button leaves
+  expect([x.ui.review, x.S.tool, x.page.doc.body.getAttribute("data-review")]).toEqual([null, tool, null]);
+  expect(new Set(x.sent)).toEqual(new Set(["records"]));
+});
+
+test("a drag pans, two fingers pinch: neither leaves a pin, nor does a cancelled press", () => {
+  const x = setup({ phone: true }); x.button().click(); x.step();
+  x.fire("pointerdown", 100, 100); x.fire("pointermove", 160, 130); x.fire("pointerup", 160, 130); x.step();
+  expect(x.view()).toEqual({ x: 60, y: 30, scale: 1 });
+  x.fire("pointerdown", 100, 100); x.fire("pointerdown", 200, 100, { pointerId: 2, isPrimary: false });
+  x.fire("pointermove", 300, 100, { pointerId: 2, isPrimary: false });
+  x.fire("pointerup", 300, 100, { pointerId: 2, isPrimary: false }); x.fire("pointerup", 100, 100); x.step();
+  expect(x.view().scale).toBe(2);
+  // A quick tap with two fingers is Undo elsewhere; here it is nothing.
+  x.fire("pointerdown", 100, 100); x.fire("pointerdown", 200, 100, { pointerId: 2, isPrimary: false }); x.fire("pointerup", 200, 100, { pointerId: 2, isPrimary: false }); x.fire("pointerup", 100, 100);
+  x.fire("pointerdown", 100, 100); x.fire("pointercancel", 100, 100); x.step();
+  expect([x.collab.state.compose, x.sent]).toEqual([null, []]);
+});
+
+test("nothing but records is written: keys, paste, right-click, a long press and a link do nothing to the board", () => {
+  const x = setup();
+  x.S.act("board", ed => ed.transact(tx => { tx.add(makeElement("rectangle", { id: "mine", x: 20, y: 20, width: 100, height: 60, link: "https://example.com/", backgroundColor: "#ffffff" })); return true; }));
+  x.S.eds.board.select(["mine"]); x.step(); x.sent.length = 0;
+  let opened = 0; const open = globalThis.open; globalThis.open = () => { opened++; };
+  try {
+    x.key("j"); expect(x.ui.review).toBe("comment");
+    expect(x.S.eds.board.sel.size).toBe(0);
+    const doc = JSON.stringify(x.S.eds.board.doc.live());
+    for (const k of ["Delete", "Backspace", "c", "b", "s", "g", "q", "Enter", "ArrowLeft", "]", "["]) x.key(k);
+    for (const k of ["z", "y", "a", "d", "g", "'"]) for (const shiftKey of [false, true]) x.key(k, { metaKey: true, shiftKey });
+    x.page.doc.fire("paste", { clipboardData: { files: [], getData: () => "hello" } });
+    x.page.doc.fire("cut", { clipboardData: { setData() {} } });
+    x.page.board.fire("contextmenu", { clientX: 50, clientY: 50 });
+    expect(x.cls("ctx-menu").filter(e => !e.hidden)).toEqual([]);
+    x.fire("pointerdown", 50, 50, { button: 2, pointerType: "mouse" }); x.fire("pointerup", 50, 50, { button: 2, pointerType: "mouse" }); x.step();
+    expect(x.collab.state.compose).toBe(null);
+    x.fire("pointerdown", 50, 50); x.net.advance(600); x.step(); expect(x.ui.sheet).toBe(null);
+    x.fire("pointerup", 50, 50); x.step();
+    expect(x.collab.state.compose.on).toEqual({ stream: "board", element: "mine" });       // the tap commented on the link's shape
+    expect([JSON.stringify(x.S.eds.board.doc.live()), x.S.eds.board.sel.size, opened, x.sent, x.S.toolLock()]).toEqual([doc, 0, 0, [], false]);
+  } finally { globalThis.open = open; }
+});
+
+test("with a thread open a tap only closes it; Escape closes the composer first, then leaves", () => {
+  const x = setup(); x.key("j");
+  x.tap(100, 75); x.send("one");
+  const pin = x.cls("pin")[0]; pin.click(); x.step();
+  expect(x.collab.state.open).toBe(pin.getAttribute("data-thread"));
+  x.tap(300, 250);
+  expect([x.collab.state.open, x.collab.state.compose]).toEqual([null, null]);
+  x.tap(300, 250); expect(x.collab.state.compose).not.toBe(null);
+  x.key("Escape"); expect([x.collab.state.compose, x.ui.review]).toEqual([null, "comment"]);
+  x.key("Escape"); expect(x.ui.review).toBe(null);
+});
+
+test("it goes to Draw and clears a paused cue; Animate, Present and playback leave it; a tool leaves it for that tool", () => {
+  const x = setup(); x.S.setTool("ellipse");
+  const mode = id => x.page.byId.topbar.all().find(e => e.getAttribute("data-mode") === id);
+  mode("animate").click(); x.step(); x.S.eds.board.seekTo(0); expect(x.S.eds.board.time()).toBe(0);
+  x.key("j");
+  expect([x.ui.workspaceMode, x.S.eds.board.time(), x.ui.review]).toEqual(["draw", null, "comment"]);
+  mode("present").click(); x.step(); expect([x.ui.review, x.S.tool]).toEqual([null, "ellipse"]);
+  x.key("j"); x.S.eds.board.seekTo(0); x.step(20); expect(x.ui.review).toBe(null);
+  x.key("j"); x.key("r"); expect([x.ui.review, x.S.tool]).toEqual([null, "rectangle"]);
+  x.key("j"); x.key("j", { metaKey: true }); expect(x.ui.review).toBe("comment");           // Mod+J is still Views
+  expect([DEFAULT_KEYBINDS["action.comment"], DEFAULT_KEYBINDS["action.views"]]).toEqual(["J", "Mod+J"]);
+});
+
+test("a viewer is offered no way in; the lock, a mute or another role ends the mode and says why, and the text stays", () => {
+  const v = setup({ token: "t-vi", phone: true });
+  expect(v.button()).toBeUndefined();
+  v.key("j"); expect(v.ui.review).toBe(null);
+  v.fire("pointerdown", 700, 600); v.net.advance(500); v.step(); expect(v.ui.sheet).toBe(null);
+
+  const x = setup({ token: "t-fi", phone: true }), toast = () => x.page.byId.toast.textContent;
+  x.button().click(); x.step(); x.tap(100, 75); x.field().value = "half";
+  x.moderate({ locked: true, mutedUsers: [] });
+  expect([x.ui.review, toast()]).toEqual([null, "Comment mode is off. You can't comment now: the presenter has locked audience edits."]);
+  expect(x.field().value).toBe("half");
+  x.collab.dismiss(); x.step();
+  expect(x.button().getAttribute("aria-disabled")).toBe("true");
+  x.button().click(); x.step(); expect(x.ui.review).toBe(null);
+  x.moderate({ locked: false, mutedUsers: [] }); x.button().click(); x.step(); expect(x.ui.review).toBe("comment");
+  x.moderate({ locked: false, mutedUsers: ["fi"] }); expect(x.ui.review).toBe(null);
+  x.moderate({ locked: false, mutedUsers: [] }); x.button().click(); x.step();
+  x.room.role = "viewer"; x.S.reconnect(); x.net.advance(1000); x.step(20);
+  expect([x.ui.review, x.button()]).toEqual([null, undefined]);
+});
+
+test("a comment that crossed the lock on its way comes back to the composer", () => {
+  const x = setup({ token: "t-cy", phone: true }); x.button().click(); x.step(); x.tap(100, 75);
+  x.bo.act("board", e => e.setAppState({ moderation: { locked: true, mutedUsers: [] } }), { settings: true });
+  x.send("crossed"); x.step(5);
+  expect(x.threads()).toEqual([]);
+  expect(x.field().value).toBe("crossed");
+  expect(x.collab.state.toast).toBe("Not saved: the presenter has locked audience edits");
+});
+
+test("a tap through a highlighter stroke is a comment on what is under it", () => {
+  const x = setup();
+  x.S.act("notes", n => n.transact(tx => { tx.add(makeElement("freedraw", { id: "ink", x: 50, y: 75, points: [[0, 0], [100, 0]], strokeWidth: 16 })); return true; }));
+  x.S.act("notes", n => n.transact(tx => { tx.add(makeElement("freedraw", { id: "far", x: 700, y: 600, points: [[0, 0], [100, 0]], strokeWidth: 16 })); return true; }));
+  x.key("j"); x.tap(100, 75); expect(x.collab.state.compose.on).toEqual({ stream: "board", element: "shot" });
+  x.key("Escape"); x.tap(750, 600); expect(x.collab.state.compose.on).toEqual({ stream: "notes", element: "far" });
+});
+
+test("a long press on empty board offers Add comment, but not under a drawing tool; the Comments list's button turns the mode on", () => {
+  const x = setup({ phone: true });
+  x.S.setTool("freedraw"); x.fire("pointerdown", 700, 600); x.net.advance(500); x.step(); expect(x.ui.sheet).toBe(null);
+  x.fire("pointercancel", 700, 600); x.S.setTool("hand");
+  x.fire("pointerdown", 700, 600); x.net.advance(500); x.step();
+  const rows = () => x.page.byId.sheet.all().filter(e => e.getAttribute("data-sheet-action"));
+  expect(rows().map(e => e.getAttribute("data-sheet-action"))).toEqual(["comment"]);
+  rows()[0].click(); x.fire("pointerup", 700, 600); x.step();
+  expect(x.collab.state.compose).toEqual({ x: 700, y: 600, on: null });
+  x.collab.dismiss(); x.step();
+  x.page.byId.dock.all().find(e => e.getAttribute("data-dock-discuss")).click(); x.step();
+  x.page.byId.sheet.all().find(e => e.tagName === "BUTTON" && e.textContent.startsWith("Comments")).click(); x.step();
+  x.page.byId.sheet.all().find(e => e.classList.contains("collab-add")).click(); x.step();
+  expect([x.ui.sheet, x.ui.review]).toEqual([null, "comment"]);
+});
+
+test("createTapPan: a tap is one pointer inside the slop; a lost release starts over", () => {
+  let view = { x: 0, y: 0, scale: 1 }; const taps = [];
+  const t = createTapPan({ getView: () => view, setView: v => { view = v; }, slop: () => 5, minScale: 0.5, maxScale: 3, onTap: p => taps.push(p) });
+  t.down(1, { x: 10, y: 10 }); t.move(1, { x: 12, y: 12 }); t.up(1, { x: 13, y: 12 }); expect([taps.length, view.x]).toEqual([1, 0]);
+  t.down(1, { x: 10, y: 10 }, { tap: false }); t.up(1, { x: 10, y: 10 }); expect(taps.length).toBe(1);
+  t.down(1, { x: 10, y: 10 }, { primary: true }); t.down(5, { x: 40, y: 40 }, { primary: true }); t.up(5, { x: 40, y: 40 }); expect(taps.length).toBe(2);
+  t.down(1, { x: 0, y: 0 }); t.move(1, { x: 20, y: 0 }); t.move(1, { x: 0, y: 0 }); t.up(1, { x: 0, y: 0 }); expect(taps.length).toBe(2);   // out and back is a drag
+  // A pinch keeps what is between the fingers there, and stops at the zoom limit; the finger left over pans.
+  view = { x: 0, y: 0, scale: 1 }; t.down(1, { x: 0, y: 0 }); t.down(2, { x: 100, y: 0 }); t.move(2, { x: 1000, y: 0 });
+  expect(view.scale).toBe(3); expect((50 + view.x) * 3).toBeCloseTo(500, 6);
+  t.up(1, { x: 0, y: 0 }); const at = view.x; t.move(2, { x: 1030, y: 0 }); expect(view.x).toBeCloseTo(at + 10, 6);
+  t.up(2, { x: 1030, y: 0 }); expect(taps.length).toBe(2);
+});

@@ -116,7 +116,9 @@ export function createLongPressTracker({
 /**
  * Build context-aware selection action items for the mobile bottom sheet.
  * Respects write gating: viewers / read-only users only see non-mutating items (Copy link, Add Comment).
+ * `onBoard`: the press was on empty board, where a comment is all there is.
  * @param {{
+ *   onBoard?: boolean,
  *   canWrite: boolean,
  *   canComment: boolean,
  *   selected: any[],
@@ -135,9 +137,10 @@ export function createLongPressTracker({
  * }} ctx
  * @returns {MobileSelectionAction[]}
  */
-export function buildMobileSelectionActions({ canWrite, canComment, selected, actions }) {
+export function buildMobileSelectionActions({ canWrite, canComment, selected, actions, onBoard = false }) {
   const els = (selected ?? []).filter(e => e && !isLabel(e));
-  if (!els.length) return [];
+  const comment = { id: "comment", label: "Add Comment", icon: "comments", action: actions.addComment };
+  if (!els.length) return onBoard && canComment ? [comment] : [];
 
   const canGroup = canWrite && els.length >= 2;
   const canUngroup = canWrite && els.some(e => Array.isArray(e.groupIds) && e.groupIds.length > 0);
@@ -178,9 +181,7 @@ export function buildMobileSelectionActions({ canWrite, canComment, selected, ac
     action: actions.copyLink,
   });
 
-  if (canComment) {
-    items.push({ id: "comment", label: "Add Comment", icon: "comments", action: actions.addComment });
-  }
+  if (canComment) items.push(comment);
 
   return items;
 }
@@ -190,11 +191,12 @@ export function buildMobileSelectionActions({ canWrite, canComment, selected, ac
  * @param {{
  *   items: MobileSelectionAction[],
  *   count: number,
+ *   title?: string,
  *   onRun: (item: MobileSelectionAction) => void,
  * }} opts
  */
-export function renderSelectionActionSheet({ items, count, onRun }) {
-  const title = count > 1 ? `${count} elements selected` : "Selection actions";
+export function renderSelectionActionSheet({ items, count, onRun, title: given }) {
+  const title = given ?? (count > 1 ? `${count} elements selected` : "Selection actions");
   return h("div.scroll.mobile-action-sheet", {},
     h("div.mobile-sheet-header", {}, h("h3.mobile-sheet-title", {}, title)),
     h("div.mobile-action-list", { role: "group", "aria-label": title },

@@ -343,20 +343,16 @@ test("mobile layout invariants (<= 640px) for presenter, annotator, and viewer",
     const overflow = find(byId.topbar, e => e.className.includes("overflow-btn") && e.className.includes("phone-only"));
     expect(overflow).toBeTruthy();
     const dockLabels = findAll(byId.dock, e => e.tagName === "BUTTON").map(b => b.textContent);
-    expect(dockLabels.length).toBeLessThanOrEqual(7);
-    expect(dockLabels.some(t => t.includes("Hand"))).toBe(true);
-    expect(dockLabels.some(t => t.includes("Select"))).toBe(true);
-    expect(dockLabels.some(t => t.includes("Arrow"))).toBe(true);
-    expect(dockLabels.some(t => t.includes("Pen") || t.includes("Draw"))).toBe(false);
-    expect(dockLabels.some(t => t.includes("More"))).toBe(true);
-    expect(dockLabels.some(t => t.includes("Discuss"))).toBe(true);
-    // Switch away to Arrow and back to Hand in 1 tap
-    const arrowBtn = find(byId.dock, e => e.tagName === "BUTTON" && e.textContent.includes("Arrow"));
-    const handBtn = find(byId.dock, e => e.tagName === "BUTTON" && e.textContent.includes("Hand"));
-    arrowBtn.click();
+    expect(dockLabels).toEqual(["Hand", "Select", "Comment", "More", "Style", "Discuss"]);   // one place of the 7 kept for Markup
+    // Arrow and Rect are the first tools in More; back to Hand is one tap.
+    find(byId.dock, e => e.tagName === "BUTTON" && e.textContent.includes("More")).click(); step(2);
+    const tools = findAll(byId.sheet, e => e.getAttribute("data-tool"));
+    expect(tools.slice(0, 2).map(b => b.getAttribute("data-tool"))).toEqual(["arrow", "rectangle"]);
+    expect(new Set(tools.map(b => b.getAttribute("data-tool"))).size).toBe(tools.length);
+    tools[0].click();
     step(2);
     expect(S.tool).toBe("arrow");
-    handBtn.click();
+    find(byId.dock, e => e.tagName === "BUTTON" && e.textContent.includes("Hand")).click();
     step(2);
     expect(S.tool).toBe("hand");
     overflow.click();
@@ -371,16 +367,16 @@ test("mobile layout invariants (<= 640px) for presenter, annotator, and viewer",
     const { byId, app, S, step } = setupMobile({ token: "t-cy", phone: true, collab: true });
     expect(S.tool).toBe("hand");
     const dockLabels = findAll(byId.dock, e => e.tagName === "BUTTON").map(b => b.textContent);
-    expect(dockLabels.some(t => t.includes("Note"))).toBe(true);
-    expect(dockLabels.some(t => t.includes("Highlight"))).toBe(true);
-    expect(dockLabels.some(t => t.includes("Arrow"))).toBe(true);
-    expect(dockLabels.some(t => t.includes("Style"))).toBe(true);
+    expect(dockLabels).toEqual(["Hand", "Select", "Note", "Comment", "More", "Discuss"]);
     const overflow = find(byId.topbar, e => e.className.includes("overflow-btn"));
     overflow.click();
     step(2);
     expect(app.ui.sheet).toBe("tools");
     expect(byId.sheet.textContent).not.toContain("Mermaid");
     expect(byId.sheet.textContent).toContain("Lock tool");
+    expect(findAll(byId.sheet, e => e.getAttribute("data-tool")).slice(0, 2).map(b => b.getAttribute("data-tool"))).toEqual(["highlighter", "arrow"]);
+    find(byId.sheet, e => e.getAttribute("aria-label") === "Style and properties").click(); step(2);
+    expect(app.ui.sheet).toBe("panel");
   }
 
   // Viewer
@@ -392,12 +388,7 @@ test("mobile layout invariants (<= 640px) for presenter, annotator, and viewer",
     const overflow = find(byId.topbar, e => e.className.includes("overflow-btn"));
     expect(overflow).toBeTruthy();
     const dockLabels = findAll(byId.dock, e => e.tagName === "BUTTON").map(b => b.textContent);
-    expect(dockLabels.some(t => t.includes("Prev"))).toBe(true);
-    expect(dockLabels.some(t => t.includes("Fit"))).toBe(true);
-    expect(dockLabels.some(t => t.includes("Next"))).toBe(true);
-    expect(dockLabels.some(t => t.includes("Notes"))).toBe(true);
-    expect(dockLabels.some(t => t.includes("Comments"))).toBe(true);
-    expect(dockLabels.some(t => t.includes("Rect") || t.includes("Draw"))).toBe(false);
+    expect(dockLabels).toEqual(["Prev", "Fit", "Next", "Notes", "Comments"]);                // reads comments, writes none
     overflow.click();
     step(2);
     expect(app.ui.sheet).toBe("tools");

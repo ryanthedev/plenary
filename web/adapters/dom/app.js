@@ -25,7 +25,7 @@ import { RASTER, VIDEO_MIME, createImporters } from "./importers.js";
 import { createBoardDialogs } from "./board-dialogs.js";
 import { restoreVersionSnapshot } from "./version-restore.js";
 import { createFocusRestorer } from "./focus-restore.js";
-import { toolsFor, pillFor, pillTitleFor, connectionBanner, expiryNotice, shouldProbe, RESUME_PROBE_MS } from "../../core/roles.js";
+import { toolsFor, viewKey, pillFor, pillTitleFor, connectionBanner, expiryNotice, shouldProbe, RESUME_PROBE_MS } from "../../core/roles.js";
 
 /**
  * Resume-probe jitter windows (ms) keyed by role class (`presenter` reconnects fast; `other` spreads waves).
@@ -40,6 +40,8 @@ export const PROBE_JITTER_MS = Object.freeze({ presenter: 2000, other: 15_000 })
 export const probeJitterMs = role => (role === "presenter" ? PROBE_JITTER_MS.presenter : PROBE_JITTER_MS.other);
 import { renderPanel, availableFor, loadLibrary, saveLibrary, propsModel } from "./panel.js";
 import { shouldExpandRibbon } from "../../core/ribbon.js";
+import { createTapPan } from "../../core/tap-pan.js";
+import { canWrite as roleWrites } from "../../core/collab/limits.js";
 import { h, $, replace } from "./dom.js";
 import { mountShareDialog } from "./admin.js";
 import { icon } from "./icons.js";
@@ -148,6 +150,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     theme: initialTheme,
     settings: userSettings,
     workspaceMode: /** @type {"draw" | "animate" | "present"} */ ("draw"),
+    review: /** @type {"comment" | null} */ (null),   // a review state inside Draw (setReview): its own input path, one at a time
     modeMenuOpen: false,
     statusOpen: false,
     timelineExpanded: false,
@@ -288,6 +291,15 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     isMobile: isCompactPhone, sheetHost: document.body,
     onSheet: open => { if (open) sheetHistory.open("comment"); else sheetHistory.close(); },
     swapSheets: fn => sheetHistory.handover(fn), isTouch: isCoarse,
+    whyNotComment: () => S.commentProblem()?.message ?? "",
+    stay: () => ui.review === "comment",
+    onAdd: () => {
+      if (ui.sheet) setSheet(null, { restore: false });
+      ui.drawer = null; chromeDirty = true;
+      if (setReview("comment")) canvas.focus();
+    },
+    onCompose: (c, sheetEl) => keepSpotVisible(c, sheetEl),
+    onField: on => { document.body.classList.toggle("comment-field", on); chromeDirty = true; },
     beforeSheet: ({ popover = false } = {}) => {
       if (popover && !(ui.sheet && isPhone())) return null;
       if (ui.sheet) setSheet(null);
@@ -298,13 +310,94 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   const worldAt = p => S.eds.board.toWorld(p);
   // Selection presence and pin layout, once per frame (./collab/frame.js).
   const collabTick = collab ? collabFrame(/** @type {any} */ (S), collab) : () => {};
-  // Right-click (or the 💬 button): a comment on the element under the pointer, else on that spot.
-  function startComment(p) {
+  // A comment on the element under the point, else on that spot. A pen or highlighter stroke in the notes marks what it
+  // is drawn on, so the comment goes on the element under the stroke; on the stroke itself only where there is none.
+  /** @param {{ x: number, y: number }} p @param {string} [pointerType] */
+  function startComment(p, pointerType) {
     if (!collab) return;
     const w = worldAt(p), n = S.eds.notes, b = S.eds.board;
-    const hitN = hitTest(n.doc, w, n.tol()), hitB = hitN ? null : hitTest(b.doc, w, b.tol());
+    const note = hitTest(n.doc, w, n.tol(pointerType), { skip: el => el.type === "freedraw" });
+    const hitB = note ? null : hitTest(b.doc, w, b.tol(pointerType)), hitN = note ?? (hitB ? null : hitTest(n.doc, w, n.tol(pointerType)));
     const el = hitN ?? hitB, on = el ? { stream: hitN ? "notes" : "board", element: isLabel(el) && el.containerId ? el.containerId : el.id } : null;
     collab.startComment(w, on);
+  }
+  /** Why this person can't comment now, "" when they can: the one rule for every way in (session.js commentProblem). */
+  const whyNotComment = () => (collab ? S.commentProblem()?.message ?? "" : "This board has no comments.");
+  const canComment = () => whyNotComment() === "";
+  /** Does the role comment at all? Then its controls are there, also while a lock or a mute turns them off. */
+  const commenter = () => Boolean(collab) && roleWrites(S.roleSeen, "records");
+
+  // While a comment is written its spot stays in sight above the sheet (or the keyboard), and the view goes back after.
+  let endComposeView = () => {};
+  function keepSpotVisible(c, sheetEl) {
+    endComposeView(); endComposeView = () => {};
+    if (!c) return;
+    const B = S.eds.board, base = { ...B.view }, viewport = globalThis.visualViewport, PIN = 36, GAP = 12;
+    let shown = base;
+    const same = () => B.view.x === shown.x && B.view.y === shown.y && B.view.scale === shown.scale;   // else the person moved it: theirs now
+    const fit = () => {
+      if (!same()) return;
+      const box = canvas.getBoundingClientRect(), top = Math.max(box.top, viewport?.offsetTop ?? 0) - box.top;
+      const end = Math.min(box.bottom, sheetEl ? sheetEl.getBoundingClientRect().top : Infinity) - box.top;
+      const y = (c.y + base.y) * base.scale, want = Math.min(Math.max(y, top + PIN), end - GAP);
+      shown = { ...base, y: base.y + (want - y) / base.scale };
+      if (!same()) { S.setView(shown); dirty = true; }
+    };
+    const watch = sheetEl ? new ResizeObserver(fit) : null;
+    watch?.observe(sheetEl);
+    for (const t of ["resize", "scroll"]) viewport?.addEventListener?.(t, fit);
+    fit();
+    endComposeView = () => {
+      watch?.disconnect?.();
+      for (const t of ["resize", "scroll"]) viewport?.removeEventListener?.(t, fit);
+      if (same() && shown !== base) { S.setView(base); dirty = true; }
+    };
+  }
+
+  // Comment mode (ui.review): a tap leaves a comment, a drag or two fingers move the view, and nothing else happens. The
+  // session keeps its tool, so leaving the mode has it back; the Editors never hear of the mode.
+  const tapPan = createTapPan({
+    getView: () => S.eds.board.view, setView: v => { S.setView(v); dirty = true; },
+    slop: type => S.eds.board.dragSlop(type), minScale: ZOOM_MIN, maxScale: ZOOM_MAX,
+    onTap: (p, type) => { if (!collab?.dismiss()) startComment(p, type); },   // with something open, the tap only closes it
+  });
+  /**
+   * Turn a review state on (it goes to Draw, and stops the timeline: notes aren't painted while it shows a time) or off (null).
+   * @param {"comment" | null} next @returns {boolean} false when this person may not
+   */
+  function setReview(next) {
+    if (next === ui.review) return true;
+    if (next) {
+      const no = whyNotComment();
+      if (no) { toast(no, 4000); return false; }
+      if (S.role === "presenter") setWorkspaceMode("draw");
+      S.eds.board.stopPlay();
+      S.textEditor()?.commitText();
+      if (S.gesture) for (const id of [...S.eds[S.gesture].pointers.keys()]) S.pointerCancel({ x: 0, y: 0 }, { pointerId: id });
+      for (const ed of Object.values(S.eds)) if (ed.sel.size) ed.select([]);
+      longPress.cancel(); linkPress = null; pointLinkHint(null);
+    }
+    tapPan.reset();
+    ui.review = next;
+    if (next) document.body.setAttribute("data-review", next); else document.body.removeAttribute("data-review");
+    linkHintDirty = chromeDirty = dirty = true;
+    return true;
+  }
+  const toggleComment = () => { if (setReview(ui.review === "comment" ? null : "comment")) canvas.focus(); };
+  /** Choose a tool; that leaves comment mode. */
+  function pickTool(id) {
+    if (!S.setTool(id)) return false;
+    setReview(null); chromeDirty = true;
+    return true;
+  }
+  const toolOn = id => !ui.review && S.tool === id;
+  /** The mode ends when its right does (a lock, a mute, another role), and when the timeline takes the board. */
+  function checkReview() {
+    if (!ui.review) return;
+    const no = whyNotComment();
+    if (!no && S.eds.board.time() == null) return;
+    setReview(null);
+    toast(no ? `Comment mode is off. ${no}` : "Comment mode is off while the timeline shows.", 5000);
   }
   const contextMenu = createContextMenu({ host: document.body, doc: document });
 
@@ -643,22 +736,24 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   function resolveActionSheetSelection() {
     const stream = actionSheetCtx?.stream ?? (activeStream() === "notes" ? "notes" : "board");
     const ed = S.eds[stream];
+    if (actionSheetCtx?.empty) return { stream, ed, selected: [], hitEl: null };
     const selected = actionSheetCtx?.selectedIds?.length
       ? actionSheetCtx.selectedIds.map(id => ed.doc.get(id)).filter(e => e && !e.isDeleted && !isLabel(e))
       : (ed ? ed.selected().filter(e => e && !isLabel(e)) : []);
     const hitEl = actionSheetCtx?.hitId ? (ed.doc.get(actionSheetCtx.hitId) ?? selected[0] ?? null) : (selected[0] ?? null);
     return { stream, ed, selected, hitEl };
   }
-  function openSelectionActionSheet({ stream = null, selected = null, hitEl = null, point = null, opener = null } = {}) {
+  function openSelectionActionSheet({ stream = null, selected = null, hitEl = null, point = null, opener = null, empty = false } = {}) {
     const targetStream = stream ?? (activeStream() === "notes" ? "notes" : "board");
     const ed = S.eds[targetStream];
     const rawList = selected ?? (ed ? ed.selected() : []);
     const els = rawList.filter(el => el && !isLabel(el));
-    if (!els.length) return false;
+    if (!els.length && !empty) return false;
     const canWrite = canWriteSelection(targetStream, els);
     const items = buildMobileSelectionActions({
       canWrite,
-      canComment: Boolean(collab),
+      canComment: canComment(),
+      onBoard: empty,
       selected: els,
       actions: {
         duplicate: () => {}, del: () => {}, copyLink: () => {}, group: () => {}, ungroup: () => {},
@@ -670,6 +765,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
       stream: targetStream,
       selectedIds: els.map(e => e.id),
       hitId: (hitEl ?? els[0])?.id ?? null,
+      empty,
       point: point ?? null,
     };
     setSheet("actions", { opener });
@@ -691,7 +787,14 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     onLongPress: ({ point, pointerId }) => {
       if (!isPhone()) return;
       const hit = hitElementAt(point);
-      if (!hit) return;
+      if (!hit) {
+        // Empty board: a comment there. Not under a drawing tool, whose finger may rest before it moves.
+        if (ui.workspaceMode !== "draw" || (S.tool !== "hand" && S.tool !== "select") || !canComment()) return;
+        S.pointerCancel(point, { pointerId, pointerType: "touch", button: "left" });
+        openSelectionActionSheet({ selected: [], empty: true, point, opener: canvas });
+        chromeDirty = true;
+        return;
+      }
       const { hitEl, hitStream, ed } = hit;
       linkPress = null;
       pointLinkHint(null);
@@ -714,6 +817,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     e.preventDefault();
     linkPress = null;
     pointLinkHint(null);
+    if (ui.review) return;
     dismissOverlays();
     const p = at(e);
     const w = worldAt(p);
@@ -754,7 +858,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
       may: S.may(),
       canWrite,
       canPaste: S.may(),
-      canComment: Boolean(collab),
+      canComment: canComment(),
       canAnnotate: S.effective !== "viewer",
       stream,
       selected: hitEl ? (ed.sel.has(hitEl.id) ? ed.selected() : [hitEl]) : [],
@@ -968,7 +1072,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   let linkPress = null;
   const isLinkTap = (e, p) => !!linkPress && (e.pointerId ?? 0) === linkPress.pointerId && Math.hypot(p.x - linkPress.x, p.y - linkPress.y) < linkPress.slop;
   const navigation = () => !S.may() || S.tool === "hand" || (ui.workspaceMode === "present" && S.tool !== "laser");
-  const canOpenLinks = () => !space && (navigation() || S.tool === "select");
+  const canOpenLinks = () => !ui.review && !space && (navigation() || S.tool === "select");
   // The destination of the linked text or shape under the pointer, shown above everything on the page: whatever the board paints
   // (white ink on white, something over the rest of the underline), a link never opens without having said so.
   const linkHint = h("div.link-hint", { role: "tooltip", hidden: true });
@@ -1003,7 +1107,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     linkHint.hidden = !url;
     const indicator = url ? link.indicatorKey ?? "" : "";
     if (hoveredIndicator !== indicator) { hoveredIndicator = indicator; dirty = true; }
-    canvas.style.cursor = url ? "pointer" : S.may() || S.tool === "hand" ? S.ed.cursor() ?? "default" : "grab";
+    canvas.style.cursor = ui.review ? "crosshair" : url ? "pointer" : S.may() || S.tool === "hand" ? S.ed.cursor() ?? "default" : "grab";
     if (!url || !linkPointer) return;
     // The host always in full, it says who gets the click; only the rest is cut.
     const rest = url.pathname === "/" && !url.search && !url.hash ? "" : url.pathname + url.search + url.hash;
@@ -1051,6 +1155,11 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     if (ui.colorPicker && !isPhone()) { cancelActiveSampler(); ui.colorPicker = null; chromeDirty = true; }
     clicks = Math.max(e.detail || 0, countClick(e));
     const p = at(e);
+    if (ui.review) {
+      const button = e.button ?? 0;
+      if (button === 0 || button === 1) tapPan.down(e.pointerId ?? 0, p, { type: e.pointerType || "mouse", tap: button === 0 && !space, primary: e.isPrimary === true });
+      return;
+    }
     let pending = null;
     pointLinkHint(e);
     if (e.button === 0 && canOpenLinks()) {
@@ -1081,6 +1190,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   });
   canvas.addEventListener("pointerleave", () => pointLinkHint(null));
   canvas.addEventListener("pointermove", e => {
+    if (ui.review) { const p = at(e); tapPan.move(e.pointerId ?? 0, p); collab?.pointer(worldAt(p)); return; }
     if (linkPress && (e.pointerId ?? 0) === linkPress.pointerId && !isLinkTap(e, at(e))) linkPress = null;
     pointLinkHint(e.pointerType === "touch" && !linkPress ? null : e);
     const highRate = S.gesture && (S.tool === "freedraw" || S.tool === "highlighter" || S.tool === "laser");
@@ -1106,6 +1216,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     }
   });
   canvas.addEventListener("pointerup", e => {
+    if (ui.review) { tapPan.up(e.pointerId ?? 0, at(e)); collabTick(); return; }
     longPress.onPointerUp(e);
     const p = at(e), tapped = isLinkTap(e, p) ? linkPress : null;
     linkPress = null;
@@ -1119,6 +1230,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     collabTick();
   });
   canvas.addEventListener("pointercancel", e => {
+    tapPan.cancel(e.pointerId ?? 0);
     longPress.onPointerCancel(e);
     linkPress = null;
     pointLinkHint(null);
@@ -1208,6 +1320,11 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
       setWorkspaceMode("draw");
       return;
     }
+    if (e.key === "Escape" && ui.review && !ui.sheet && !ui.moreOpen && !ui.statusOpen) {
+      e.preventDefault(); e.stopPropagation?.();
+      if (!collab?.dismiss()) setReview(null);
+      return;
+    }
     if (isInteractive(t) && (e.key === "Enter" || e.key === " " || e.code === "Space")) return;   // let focused buttons/links activate
     if (e.key === " " || e.code === "Space") { space = true; linkHintDirty = true; linkPress = null; }
     const k = k0, m = m0;
@@ -1221,10 +1338,12 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
       const act = resolved.action;
       if (act.startsWith("tool.")) {
         const toolId = act.slice(5);
-        if (S.setTool(toolId)) { e.preventDefault(); e.stopPropagation?.(); chromeDirty = true; }
+        if (pickTool(toolId)) { e.preventDefault(); e.stopPropagation?.(); chromeDirty = true; }
         else if (!S.may() && toolId !== "hand") { e.preventDefault(); e.stopPropagation?.(); }
         return;
       }
+      if (act === "action.comment") { e.preventDefault(); e.stopPropagation?.(); toggleComment(); return; }
+      if (ui.review && (act === "action.grid" || act === "action.toolLock")) { e.preventDefault(); e.stopPropagation?.(); return; }
       if (act === "action.views") { e.preventDefault(); e.stopPropagation?.(); openViewsMenu(); return; }
       if (act === "action.settings") { e.preventDefault(); e.stopPropagation?.(); openSettingsDialog(); return; }
       if (act === "action.export") { e.preventDefault(); e.stopPropagation?.(); if (S.role === "presenter") openDialog("export"); return; }
@@ -1262,6 +1381,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
         return;
       }
     }
+    if (ui.review && (!viewKey(k, m) || k === "h")) return;   // comment mode: the session's keys that only look
     if (S.key(k, m)) { e.preventDefault(); e.stopPropagation?.(); chromeDirty = true; }
   });
   document.addEventListener("keyup", e => { if (e.key === " " || e.code === "Space") { space = false; linkHintDirty = true; } });
@@ -1278,11 +1398,12 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     return true;
   };
   document.addEventListener("copy", e => { if (!onCanvas(e, { checkSelection: true })) return; const t = S.copy(); if (t) { e.clipboardData.setData("text/plain", t); e.preventDefault(); } });
-  document.addEventListener("cut", e => { if (!onCanvas(e, { checkSelection: true }) || !S.may()) return; const t = S.cut(); if (t) { e.clipboardData.setData("text/plain", t); e.preventDefault(); } });
+  document.addEventListener("cut", e => { if (!onCanvas(e, { checkSelection: true }) || !S.may() || ui.review) return; const t = S.cut(); if (t) { e.clipboardData.setData("text/plain", t); e.preventDefault(); } });
   document.addEventListener("paste", e => {
     if (!onCanvas(e)) return;
     e.preventDefault();
     if (!S.may()) return toast("View only: nothing is pasted");
+    if (ui.review) return toast("Comment mode: nothing is pasted");
     const files = [...(e.clipboardData?.files ?? [])].filter(f => f.type.startsWith("image/") || f.type.startsWith("video/"));
     if (files.length) return files.forEach(f => (f.type.startsWith("video/") ? addVideoFile(f) : addPicture(f)));
     const text = e.clipboardData?.getData("text/plain");
@@ -1615,7 +1736,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   const activeStream = () => (S.role === "annotator" ? "notes" : S.active);
   const activeEditor = () => S.eds[activeStream()];
   const undoRedoState = () => {
-    const may = S.may(), ed = activeEditor();
+    const may = S.may() && !ui.review, ed = activeEditor();
     return { canUndo: may && (ed?.undoStack?.length ?? 0) > 0, canRedo: may && (ed?.redoStack?.length ?? 0) > 0 };
   };
 
@@ -1627,9 +1748,16 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   function toolButton(t, extra = "") {
     const disabled = t.id !== "hand" && !S.may();
     const kd = toolKeyDisp(t);
-    return h(`button.tb${S.tool === t.id ? ".on" : ""}${extra}`, { title: `${t.name}${kd ? " — " + kd : ""}${t.id === "select" ? " (Alt+drag: lasso)" : ""}`, "aria-label": t.name, "aria-pressed": String(S.tool === t.id), disabled, "data-tool": t.id,
-      onclick: () => { if (t.id === "image") { S.setTool("image"); openPicker(); } else S.setTool(t.id); canvas.focus(); chromeDirty = true; } },
+    return h(`button.tb${toolOn(t.id) ? ".on" : ""}${extra}`, { title: `${t.name}${kd ? " — " + kd : ""}${t.id === "select" ? " (Alt+drag: lasso)" : ""}`, "aria-label": t.name, "aria-pressed": String(toolOn(t.id)), disabled, "data-tool": t.id,
+      onclick: () => { pickTool(t.id); if (t.id === "image") openPicker(); canvas.focus(); chromeDirty = true; } },
     h("span.ic", {}, icon(t.id, { size: 18 })), kd ? h("span.k", {}, kd) : null);
+  }
+
+  /** Comment mode's button, in the toolbar and the dock. While a lock or a mute turns it off, a press says why. */
+  function commentButton(content, attrs = {}) {
+    const on = ui.review === "comment", no = whyNotComment();
+    const key = effectiveKeybinds(userSettings)["action.comment"];
+    return h("button.tb" + (on ? ".on" : ""), { "aria-label": "Comment", title: no || `Comment${key ? " — " + formatCombo(key) : ""}`, "aria-pressed": String(on), "aria-disabled": no ? "true" : null, "data-review-toggle": "comment", ...attrs, onclick: toggleComment }, content);
   }
 
   // Share (PROTOCOL.md § Share dialog): offered only when the welcome said `can.share` (members.manage on the board); if that changed mid-session the server answers 403 and the dialog says so.
@@ -1798,6 +1926,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     if (S.role !== "presenter" || S.effective !== "presenter") return false;
     if (mode !== "draw" && mode !== "animate" && mode !== "present") return false;
     ui.modeMenuOpen = false;
+    if (mode !== "draw") setReview(null);
     if (ui.workspaceMode === mode) { closeModeMenuNow(); return true; }
     ui.workspaceMode = mode;
     syncWorkspaceModeAttr(mode);
@@ -2165,10 +2294,11 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
       ribbonTabs,
       showToolRail
         ? h("div.tools.desk-only.island.tool-rail", { "aria-label": "Drawing tools" }, core.map(t => toolButton(t)), extras.length ? h("span.sep") : null, extras.map(t => toolButton(t, ".new")),
+            commenter() ? commentButton([h("span.ic", {}, icon("comments", { size: 18 })), h("span.k", {}, formatCombo(effKeys["action.comment"]))]) : null,
             role !== "viewer" ? [h("span.sep"),
               h("button.tb" + (S.toolLock() ? ".on" : ""), { title: "Keep the tool after drawing (Q)", "aria-label": "Lock tool", "aria-pressed": String(S.toolLock()), disabled: !may, onclick: () => { S.toggleLock(); chromeDirty = true; } }, h("span.ic", {}, icon(S.toolLock() ? "lock" : "unlock", { size: 17 })), h("span.k", {}, "Q")),
-              h("button.tb", { title: "Undo (⌘Z)", "aria-label": "Undo", disabled: !may, onclick: () => { S.act(activeStream(), e => e.undo()); } }, h("span.ic", {}, icon("undo", { size: 17 }))),
-              h("button.tb", { title: "Redo (⌘⇧Z)", "aria-label": "Redo", disabled: !may, onclick: () => { S.act(activeStream(), e => e.redo()); } }, h("span.ic", {}, icon("redo", { size: 17 })))] : null)
+              h("button.tb", { title: "Undo (⌘Z)", "aria-label": "Undo", disabled: !may || !!ui.review, onclick: () => { S.act(activeStream(), e => e.undo()); } }, h("span.ic", {}, icon("undo", { size: 17 }))),
+              h("button.tb", { title: "Redo (⌘⇧Z)", "aria-label": "Redo", disabled: !may || !!ui.review, onclick: () => { S.act(activeStream(), e => e.redo()); } }, h("span.ic", {}, icon("redo", { size: 17 })))] : null)
         : null,
       h("span.spacer"),
       actions,
@@ -2249,7 +2379,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
           "aria-label": "Laser pointer",
           "aria-pressed": String(laserOn),
           title: "Toggle laser pointer",
-          onclick: () => { S.setTool(laserOn ? "select" : "laser"); chromeDirty = true; },
+          onclick: () => { pickTool(laserOn ? "select" : "laser"); chromeDirty = true; },
         }, icon("laser", { size: 15 }), h("span.present-lab", {}, "Laser")),
         h("button.btn.ghost" + (audienceLocked ? ".on" : ""), {
           type: "button",
@@ -2497,6 +2627,9 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   const T = id => toolsFor("presenter").find(t => t.id === id);
   // What a screen reader calls a tool in the phone's dock and sheet, where Select drags a loop.
   const phoneToolName = t => (t.id === "select" ? "Select, drag to lasso" : t.name);
+  // The tools that gave the dock's places to Comment come first in More.
+  /** @type {Record<string, string[]>} */
+  const TOP_OF_MORE = { presenter: ["arrow", "rectangle"], annotator: ["highlighter", "arrow"] };
   function dock() {
     const dockEl = $("#dock");
     const may = S.may(), role = S.role;
@@ -2504,16 +2637,16 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     if (dockEl.hidden) { replace(dockEl, []); return; }
     const btn = (icName, label, on, onclick, disabled = false, ariaLabel = label, extra = {}) => h("button.tb" + (on ? ".on" : ""), { onclick, disabled, "aria-label": ariaLabel, title: ariaLabel, ...(label === "More" ? { "data-dock-more": "1" } : {}), ...extra }, h("span.ic", {}, icon(icName, { size: 20 })), label);
     const sheetBtn = (icName, label, id) => btn(icName, label, ui.sheet === id, e => setSheet(ui.sheet === id ? null : id, { opener: e?.currentTarget }), false, label, { "aria-haspopup": "dialog", "aria-expanded": String(ui.sheet === id) });
-    const tool = id => btn(id, T(id).name, S.tool === id, () => { if (id === "image") openPicker(); S.setTool(id); chromeDirty = true; }, id !== "hand" && !may, phoneToolName(T(id)), { "aria-pressed": String(S.tool === id) });
+    const tool = id => btn(id, T(id).name, toolOn(id), () => { pickTool(id); if (id === "image") openPicker(); }, id !== "hand" && !may, phoneToolName(T(id)), { "aria-pressed": String(toolOn(id)) });
+    // At most 7 buttons (44 px each on a 386 px phone). The state after Comment has the seventh place.
+    const comment = () => (commenter() ? commentButton([h("span.ic", {}, icon("comments", { size: 20 })), "Comment"], { "data-dock-comment": "1", title: "Comment" }) : null);
+    const talking = ui.sheet === "notes" || ui.sheet === "comments";
+    const discuss = () => btn("note", "Discuss", talking, e => setSheet(talking ? null : "notes", { opener: e?.currentTarget }), false, "Notes and comments", { "aria-haspopup": "dialog", "aria-expanded": String(talking), "data-dock-discuss": "1" });
+    const more = () => sheetBtn("more", "More", "tools");
     let items;
-    if (role === "presenter") {
-      const discussBtn = isNarrowPhone()
-        ? [btn("comments", "Discuss", ui.sheet === "notes" || ui.sheet === "comments", e => setSheet(ui.sheet === "notes" || ui.sheet === "comments" ? null : "notes", { opener: e?.currentTarget }), false, "Notes and comments", { "aria-haspopup": "dialog", "aria-expanded": String(ui.sheet === "notes" || ui.sheet === "comments"), "data-dock-discuss": "1" })]
-        : [sheetBtn("note", "Notes", "notes"), sheetBtn("comments", "Comments", "comments")];
-      items = [...["hand", "select", "arrow", "rectangle"].map(id => id === "rectangle" ? btn(id, "Rect", S.tool === id, () => { S.setTool(id); chromeDirty = true; }, !may, T(id).name, { "aria-pressed": String(S.tool === id) }) : tool(id)), sheetBtn("more", "More", "tools"), sheetBtn("panel", "Style", "panel"), ...discussBtn];
-    }
-    else if (role === "annotator") items = [...["hand", "select", "note", "highlighter", "arrow"].map(tool), sheetBtn("more", "More", "tools"), sheetBtn("panel", "Style", "panel")];
-    else items = [btn("chevronLeft", "Prev", false, () => stepBoardFrame(-1)), btn("fit", "Fit", false, () => S.fit()), btn("chevronRight", "Next", false, () => stepBoardFrame(1)), sheetBtn("note", "Notes", "notes"), sheetBtn("comments", "Comments", "comments")];
+    if (role === "presenter") items = [tool("hand"), tool("select"), comment(), more(), sheetBtn("panel", "Style", "panel"), discuss()];
+    else if (role === "annotator") items = [tool("hand"), tool("select"), tool("note"), comment(), more(), discuss()];
+    else items = [btn("chevronLeft", "Prev", false, () => stepBoardFrame(-1)), btn("fit", "Fit", false, () => S.fit()), btn("chevronRight", "Next", false, () => stepBoardFrame(1)), comment(), sheetBtn("note", "Notes", "notes"), sheetBtn("comments", "Comments", "comments")];
     replace(dockEl, items);
   }
   const SHEET_DISMISS_PX = 72, SHEET_FLICK_VY = 0.55;
@@ -2598,7 +2731,8 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
             h("button.btn.sheet-action", { disabled: !may, "data-action": "media", "aria-label": "Insert photo or video", onclick: () => { openPicker(); setSheet(null, { restore: false }); } }, icon("image", { size: 18 }), "Photo / Video"))
         : null;
       const gridOn = Boolean(S.eds.board.grid);
-      body = h("div.scroll", {}, quickActions, h("div.tool-grid", {}, toolsFor(S.role).map(t => h("button.tb" + (S.tool === t.id ? ".on" : ""), { disabled: t.id !== "hand" && !may, "data-tool": t.id, "aria-label": phoneToolName(t), "aria-pressed": String(S.tool === t.id), onclick: () => { if (t.id === "image") openPicker(); S.setTool(t.id); setSheet(null, { restore: false }); } }, h("span.ic", {}, icon(t.id, { size: 20 })), t.name)),
+      body = h("div.scroll", {}, quickActions, h("div.tool-grid", {}, [...TOP_OF_MORE[S.role] ?? [], ...toolsFor(S.role).map(t => t.id)].filter((id, i, all) => all.indexOf(id) === i).map(T).map(t => h("button.tb" + (toolOn(t.id) ? ".on" : ""), { disabled: t.id !== "hand" && !may, "data-tool": t.id, "aria-label": phoneToolName(t), "aria-pressed": String(toolOn(t.id)), onclick: () => { pickTool(t.id); if (t.id === "image") openPicker(); setSheet(null, { restore: false }); } }, h("span.ic", {}, icon(t.id, { size: 20 })), t.name)),
+        S.role === "annotator" ? h("button.tb", { "aria-haspopup": "dialog", "aria-label": "Style and properties", onclick: () => setSheet("panel") }, h("span.ic", {}, icon("panel", { size: 20 })), "Style") : null,
         canRenameBoard() ? h("button.tb", { "aria-label": "Rename board", onclick: e => { startBoardRename(e?.currentTarget ?? null); } }, h("span.ic", {}, icon("edit", { size: 20 })), "Rename") : null,
         S.role === "presenter" ? [
           h("button.tb", { disabled: !may, "aria-haspopup": "dialog", onclick: () => openDialog("mermaid") }, h("span.ic", {}, icon("mermaid", { size: 20 })), "Mermaid"),
@@ -2627,7 +2761,8 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
         ?? (hitEl ? S.eds.board.toScreen({ x: hitEl.x + (hitEl.width ?? 0) / 2, y: hitEl.y + (hitEl.height ?? 0) / 2 }) : { x: S.eds.board.size.w / 2, y: S.eds.board.size.h / 2 });
       const items = buildMobileSelectionActions({
         canWrite,
-        canComment: Boolean(collab),
+        canComment: canComment(),
+        onBoard: actionSheetCtx?.empty === true,
         selected,
         actions: {
           duplicate: () => { S.act(targetStream, x => x.cloneSelection(20, 20)); chromeDirty = true; },
@@ -2654,6 +2789,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
       body = renderSelectionActionSheet({
         items,
         count: selected.length,
+        ...(actionSheetCtx?.empty ? { title: "Board" } : {}),
         onRun: item => {
           const run = () => { setSheet(null, { restore: false }); item.action?.(); };
           if (item.id === "comment") sheetHistory.handover(run); else run();   // the comment's sheet takes this one's place
@@ -2830,7 +2966,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   // Don't rebuild a panel or drawer the user is typing in.
   const busy = el => el.contains(document.activeElement) && /^(INPUT|TEXTAREA)$/.test(document.activeElement?.tagName);
   // What every part depends on from the page and the session (a change rebuilds them all, as chromeDirty does).
-  const envKey = () => [S.role, S.effective, S.readOnly, S.may(), S.tool, S.active, S.toolLock(), ui.theme, ui.workspaceMode, ui.timelineExpanded, isPhone(), isNarrowPhone(), isCompactPhone(), JSON.stringify(ui.panel), ui.ribbon.pinnedOpen, ui.ribbon.manualCollapsed, ui.ribbon.showAll, ui.drawer, ui.sheet, ui.dialog, ui.colorPicker, ui.library.length, S.canShare, canMove(), currentBoardTitle ?? "", ui.renamingBoard, serverCanRename, S.eds.board.grid, boardModeration().locked, ui.localView.soloLayerId ?? "", ui.localView.activeViewId ?? ""].join("|");
+  const envKey = () => [S.role, S.effective, S.readOnly, S.may(), S.tool, ui.review, whyNotComment(), S.active, S.toolLock(), ui.theme, ui.workspaceMode, ui.timelineExpanded, isPhone(), isNarrowPhone(), isCompactPhone(), JSON.stringify(ui.panel), ui.ribbon.pinnedOpen, ui.ribbon.manualCollapsed, ui.ribbon.showAll, ui.drawer, ui.sheet, ui.dialog, ui.colorPicker, ui.library.length, S.canShare, canMove(), currentBoardTitle ?? "", ui.renamingBoard, serverCanRename, S.eds.board.grid, boardModeration().locked, ui.localView.soloLayerId ?? "", ui.localView.activeViewId ?? ""].join("|");
   const notesRowsKey = () => {
     const { notes, labels } = notesInfo(S.eds.notes.doc);
     return JSON.stringify([notes.length, S.mine.size, notes.slice(0, 200).map(e => [e.id, e.text ?? labels.get(e.id)?.text ?? "", e.backgroundColor, e.strokeColor, S.isMine(e.id)])]);
@@ -2911,7 +3047,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
         if (ui.sheet === "actions") {
           const { stream: st, selected } = resolveActionSheetSelection();
           const ids = selected.map(e => `${e.id}:${e.locked ? 1 : 0}:${(e.groupIds ?? []).length}:${e.type}`);
-          return `actions:${st}:${canWriteSelection(st, selected) ? 1 : 0}:${ids.join(",")}`;
+          return `actions:${canComment()}:${st}:${canWriteSelection(st, selected) ? 1 : 0}:${ids.join(",")}`;
         }
         return notesRowsKey();
       },
@@ -2981,6 +3117,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     const ticking = expAt != null || S.limitedNextTry != null ? Math.floor(clock.now() / 1000) : "";
     const gate = [S.version(), S.status, S.pending, S.online, S.congested, S.limited, S.limitedNextTry, ticking, S.eds.board.play ? now : ""].join("|");
     if (!chromeDirty && gate === gateKey) return;
+    checkReview();
     if (chromeHeld) return;                                   // a press on the chrome: don't swap the button under it
     // Why: throttle mid-drag and incoming remote-op chrome rebuilds to CHROME_MS (250 ms), while
     // discrete local UI clicks (`chromeDirty && !S.gesture`) bypass throttling for instant feedback.

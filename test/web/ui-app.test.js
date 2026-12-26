@@ -248,11 +248,11 @@ test("1280px header keeps its board name rule with a six-digit viewer count and 
   expect(page.byId.topbar.all().filter(e => e.classList.contains("av")).length).toBeGreaterThanOrEqual(3);
 });
 
-test("phone dock uses visible Comments text in its accessible name", () => {
+test("phone dock uses visible Comment text in its accessible name", () => {
   rig = setup({ collab: true });
-  const comments = find(page.byId.dock, e => e.tagName === "BUTTON" && e.attrs["aria-label"] === "Comments");
-  expect(comments.textContent).toBe("Comments");
-  expect(comments.attrs.title).toBe("Comments");
+  const comment = find(page.byId.dock, e => e.tagName === "BUTTON" && e.attrs["aria-label"] === "Comment");
+  expect(comment.textContent).toBe("Comment");
+  expect(comment.attrs.title).toBe("Comment");
   expect(page.byId.dock.all().filter(e => e.tagName === "BUTTON").every(e => e.attrs["aria-label"] && e.attrs.title === e.attrs["aria-label"])).toBe(true);
 });
 

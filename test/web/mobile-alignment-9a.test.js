@@ -355,8 +355,8 @@ describe("Wave 9A Mounted Phone Integration", () => {
 
     expect(app.ui.sheet).toBe("actions");
     const actionIds = findAll(page.byId.sheet, e => e.hasAttribute("data-sheet-action")).map(e => e.getAttribute("data-sheet-action"));
-    // Viewer only sees Copy link & Add Comment — never write actions
-    expect(actionIds).toEqual(["copy-link", "comment"]);
+    // A viewer only sees Copy link: it can't write, and it can't comment either
+    expect(actionIds).toEqual(["copy-link"]);
   });
 
   test("annotator long-pressing own note sees write actions; other's note sees only Copy link", () => {
@@ -636,9 +636,8 @@ describe("The comment sheet and the browser's Back", () => {
     x.step(3);
     const openList = () => {
       x.app.collab.showDrawer("comments");
-      const tablet = opts?.narrow === false;                 // its dock has Notes and Comments apart
-      find(x.page.byId.dock, e => e.tagName === "BUTTON" && e.textContent.includes(tablet ? "Comments" : "Discuss")).click(); x.step(2);
-      if (!tablet) find(x.page.byId.sheet, e => e.tagName === "BUTTON" && e.textContent.startsWith("Comments")).click(); x.step(2);
+      find(x.page.byId.dock, e => e.tagName === "BUTTON" && e.textContent.includes("Discuss")).click(); x.step(2);
+      find(x.page.byId.sheet, e => e.tagName === "BUTTON" && e.textContent.startsWith("Comments")).click(); x.step(2);
       return find(x.page.byId.sheet, e => e.getAttribute("data-thread") === "t1");
     };
     return { ...x, history, openList };

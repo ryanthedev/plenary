@@ -581,6 +581,8 @@ test("bottom inset: a dock or sheet across the bottom counts, a side-rail dock d
   expect(bottomOverlap(r(0, 50, 386, 532), [r(0, 200, 386, 532), r(8, 466, 378, 522)])).toBe(332); // the sheet over it
   expect(bottomOverlap(r(52, 0, 844, 390), [hidden, r(784, 8, 836, 382)])).toBe(0);               // landscape rail
   expect(bottomOverlap(r(0, 50, 386, 532), [hidden, hidden])).toBe(0);
+  expect(bottomOverlap(r(0, 46, 1920, 1000), [r(600, 898, 1320, 942)], 0)).toBe(102);             // the desktop toolbar, however wide the page
+  expect(bottomOverlap(r(0, 46, 1920, 1000), [hidden], 0)).toBe(0);
 });
 
 test("the popover's CSS adds no bottom offset of its own: the host already ends above the dock", async () => {

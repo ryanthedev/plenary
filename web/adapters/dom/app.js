@@ -1229,6 +1229,9 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     }
     collabTick();
   });
+  // A finger's tap is followed by a click at the same place, which would land on the sheet the tap has just opened there
+  // (its backdrop: the composer would close again). Preventing touchend stops that click.
+  canvas.addEventListener("touchend", e => { if (ui.review && e.cancelable !== false) e.preventDefault(); }, { passive: false });
   canvas.addEventListener("pointercancel", e => {
     tapPan.cancel(e.pointerId ?? 0);
     longPress.onPointerCancel(e);
@@ -3135,7 +3138,10 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     restoreFocus(held);
     if (collab && isPhone()) {
       collab.setBottomInset(bottomOverlap(canvas.getBoundingClientRect(), [$("#sheet"), $("#dock")].map(el => el.getBoundingClientRect())));
-    } else collab?.setBottomInset(0);
+    } else if (collab) {
+      const rail = document.querySelector(".tool-rail");             // it lies over the canvas, and over a popover
+      collab.setBottomInset(rail ? bottomOverlap(canvas.getBoundingClientRect(), [rail.getBoundingClientRect()], 0) : 0);
+    }
   }
 
   // ── loop ──

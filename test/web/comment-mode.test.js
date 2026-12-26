@@ -60,6 +60,7 @@ test("tap, type, send: the other person gets the thread on the tapped spot; the 
   expect([x.ui.review, x.button().getAttribute("aria-pressed"), x.page.doc.body.getAttribute("data-review")]).toEqual(["comment", "true", "comment"]);
   x.tap(100, 75);
   expect(x.cls("draft").length).toBe(1);
+  expect(x.page.board.fire("touchend").defaultPrevented).toBe(true);             // no click follows onto the sheet's backdrop
   expect(x.page.doc.body.classList.contains("comment-field")).toBe(true);
   x.send("too small");
   expect(x.threads().map(t => [t.anchor.element, t.anchor.spot, t.comments[0].text])).toEqual([["shot", { x: 0.25, y: 0.25 }, "too small"]]);

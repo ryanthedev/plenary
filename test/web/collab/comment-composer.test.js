@@ -107,6 +107,23 @@ test("the Comments list's Add comment button is there for who may write, and its
   collab.destroy();
 });
 
+test("the composer's popover keeps off the new pin: on its right, else on its left, else over it", () => {
+  const { collab } = setup("commenter", { isMobile: () => false });
+  const box = (x, y) => {
+    collab.startComment({ x, y });
+    const s = byClass(dom.root, "collab-pop")[0].style, [left, top, width] = ["left", "top", "width"].map(k => Number.parseFloat(s.getPropertyValue(k)));
+    collab.dismiss();
+    return { left, top, width };
+  };
+  const w = dom.root.clientWidth, r = box(200, 300), l = box(w - 60, 300);
+  expect(r.left).toBeGreaterThanOrEqual(230);
+  expect(l.left + l.width).toBeLessThanOrEqual(w - 60);
+  dom.root.clientWidth = 420;                                                    // room on neither side
+  expect(box(200, 100).top).toBeGreaterThanOrEqual(100);
+  dom.root.clientWidth = w;
+  collab.destroy();
+});
+
 test("two pins on one spot, or close together, are set a finger apart; both open", () => {
   const { port, collab } = setup();
   for (const [id, x] of [["a", 300], ["b", 300], ["c", 320]]) port.remote({ do: "thread", id, anchor: { point: { x, y: 200 } }, text: id }, "maya", "Maya");

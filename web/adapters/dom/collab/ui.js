@@ -280,12 +280,19 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
   /** Where the new comment's spot is now: it follows its element. */
   const composeSpot = c => (c.on && port.spotAt(c.on.stream, c.on.element, c.spot)) || c;
   let bottomInset = 0;
-  function place(pop, world) {
+  /** `clear`: keep off the pin (30 px, right of and above its spot): on its right, else its left, else under or over it. */
+  function place(pop, world, { clear = false } = {}) {
     const p = screen(world), w = root.clientWidth || 1200, hgt = Math.max(0, (root.clientHeight || 800) - bottomInset);
     const width = Math.max(0, Math.min(300, w - 16));
     let left = Math.max(8, Math.min(p.x + 20, w - width - 8)), top = p.y - 30;
     pop.style.setProperty("width", `${width}px`);
     const height = Math.min(pop.offsetHeight || 340, Math.max(0, hgt - 16));
+    if (clear) {
+      const right = p.x + 30 + 12, before = p.x - width - 12;
+      if (right + width + 8 <= w) left = right;
+      else if (before >= 8) left = before;
+      else top = p.y + 12 + height + 8 <= hgt ? p.y + 12 : p.y - 28 - 12 - height;
+    }
     top = Math.max(8, Math.min(top, hgt - height - 8));
     pop.style.setProperty("left", `${left}px`); pop.style.setProperty("top", `${top}px`);
   }
@@ -296,7 +303,7 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
     replace(popHost, el);
     sizes?.disconnect?.(); sizes = null;
     if (typeof globalThis.ResizeObserver !== "function") return;
-    sizes = new globalThis.ResizeObserver(() => { if (S.compose?.el) place(S.compose.el, S.compose); else if (pop?.el) place(pop.el, pop.at); });
+    sizes = new globalThis.ResizeObserver(() => { if (S.compose?.el) place(S.compose.el, composeSpot(S.compose), { clear: true }); else if (pop?.el) place(pop.el, pop.at); });
     sizes.observe(root); sizes.observe(el);
   }
   /** Take the popover down. `refocus`: focus that was in it (or is nowhere) goes back to where it was opened from. */
@@ -512,7 +519,7 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
     if (c.why.textContent !== no) replace(c.why, no);
     if (!c.el) return;                                   // in the sheet, which places itself
     const fresh = c.el.parentNode !== popHost;
-    mount(c.el); place(c.el, composeSpot(c));
+    mount(c.el); place(c.el, composeSpot(c), { clear: true });
     if (fresh) c.field.focus?.();
   }
 

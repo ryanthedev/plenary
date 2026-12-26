@@ -9,7 +9,8 @@
 .pin::after { content: ""; position: absolute; inset: -9px; }
 /* Set apart from a pin on nearly the same spot (records-model.js spreadPins): round, with a line back to its spot. */
 .pin.apart { border-radius: 15px; }
-.pin.apart::before { content: ""; position: absolute; --far: hypot(var(--spot-x), var(--spot-y)); left: calc((var(--spot-x) - var(--far)) / 2 - 2px); bottom: calc(var(--spot-y) / -2 - 2px); width: var(--far); height: 2px; background: var(--fg); opacity: .55; rotate: atan2(var(--spot-y), var(--spot-x)); z-index: -1; pointer-events: none; }
+/* From the middle of the pin to its spot, drawn from the pin's edge on; its light and dark edges show on any fill. */
+.pin.apart::before { content: ""; position: absolute; --to-x: calc(var(--spot-x) - 15px); --to-y: calc(var(--spot-y) + 13px); --far: hypot(var(--to-x), var(--to-y)); left: calc(13px + (var(--to-x) - var(--far)) / 2); bottom: calc(11px - var(--to-y) / 2); width: var(--far); height: 4px; box-sizing: border-box; border: 1px solid var(--surface); background: var(--fg); -webkit-mask-image: linear-gradient(90deg, #0000 15px, #000 15px); mask-image: linear-gradient(90deg, #0000 15px, #000 15px); rotate: atan2(var(--to-y), var(--to-x)); z-index: -1; pointer-events: none; }
 /* The spot a new comment is being written about. */
 .pin.draft { pointer-events: none; outline: 3px solid var(--accent-soft-border); outline-offset: 2px; font-size: 17px; }
 .collab-layer .pin.draft { pointer-events: none; }

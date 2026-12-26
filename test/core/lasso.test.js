@@ -239,3 +239,89 @@ test("a move of the loop asks the spatial index, not the whole board", () => {
   expect(ids(ed)).toEqual(["near"]);
   expect(ed.region.pick.outlines.size).toBeLessThan(10);
 });
+
+// ── hidden elements ──
+
+const layer = (id, visible = true) => ({ id, name: id, visible, locked: false });
+const onLayer = (id, o = {}) => ({ ...FILL, customData: { layer: id, z: 1 }, ...o });
+
+test("a hidden member of a group is never selected, by click, box or loop, and Delete leaves it", () => {
+  const els = [rect("seen", 100, 100, onLayer("top", { groupIds: ["g"] })), rect("also", 200, 100, onLayer("top", { groupIds: ["g"] })), rect("hid", 600, 400, onLayer("low", { groupIds: ["g"] }))];
+  const around = [[80, 80], [180, 80], [180, 180], [80, 180]];
+  const picks = {
+    click: ed => tap(ed, [130, 130]), shift: ed => tap(ed, [130, 130], { shift: true }),
+    box: ed => lasso(ed, [around[0], around[2]], {}), loop: ed => lasso(ed, around),
+  };
+  for (const how of ["shared", "local"]) for (const [name, pick] of Object.entries(picks)) {
+    const ed = new Editor({ scene: { elements: els.map(e => structuredClone(e)), appState: { herdr: { layers: [layer("low", how !== "shared"), layer("top")] } } } });
+    ed.setSize(800, 600); ed.view = { x: 0, y: 0, scale: 1 };
+    if (how === "local") ed.doc.setLocalLayerFilter(id => id !== "low");
+    pick(ed);
+    expect([how, name, ids(ed)]).toEqual([how, name, ["also", "seen"]]);
+    ed.key("delete");
+    expect(ed.doc.live().map(e => e.id)).toEqual(["hid"]);
+  }
+});
+
+test("a layer hidden during the loop stays out of the restored selection, and out of what Shift adds to", () => {
+  const ed = board([rect("a", 100, 100, onLayer("low")), rect("b", 100, 200, onLayer("top")), rect("c", 400, 100, onLayer("top"))], {});
+  ed.receive({ appState: { layers: [layer("low"), layer("top")] } });
+  const round = [[380, 80], [480, 80], [480, 180], [380, 180]];
+  for (const end of ["cancel", "release"]) {
+    ed.select(["a", "b"]);
+    trace(ed, round, { lasso: true, shift: true });
+    expect(ids(ed)).toEqual(["a", "b", "c"]);
+    ed.receive({ appState: { layers: [layer("low", false), layer("top")] } });
+    ed.pointerMove({ x: 381, y: 170 }, { lasso: true, shift: true });
+    if (end === "cancel") ed.key("escape"); else ed.pointerUp({ x: 381, y: 170 });
+    expect([end, ids(ed)]).toEqual([end, end === "cancel" ? ["b"] : ["b", "c"]]);
+    ed.receive({ appState: { layers: [layer("low"), layer("top")] } });
+  }
+});
+
+// ── a cancelled gesture is not a tap ──
+
+test("a finger that moved past the drag slop makes no two- or three-finger tap; one that stayed put does", () => {
+  const f = (pointerId, isPrimary = false) => ({ ...TOUCH, pointerId, isPrimary, lasso: true });
+  // Where the first finger goes down: an empty spot (loop), on an element (move), and an empty spot with the Hand (pan).
+  const starts = { loop: [300, 300], move: [130, 150], hand: [300, 300], locked: [530, 430] };
+  for (const [kind, [x, y]] of Object.entries(starts)) for (const fingers of [2, 3]) for (const far of [0, 5, 8, 10]) {
+    const ed = board([rect("a", 100, 100, FILL), rect("lock", 500, 400, { ...FILL, locked: true })]);
+    ed.select(["a"]); ed.nudge(0, 40); if (fingers === 3) ed.undo();
+    ed.select([]); ed.setTool(kind === "hand" ? "hand" : "select");
+    const was = ed.doc.get("a").y;
+    ed.pointerDown({ x, y }, f(1, true)); ed.wait(20);
+    if (far) ed.pointerMove({ x: x + far, y }, f(1));
+    if (kind === "loop") expect(ed.g.dragged).toBe(far >= 8);
+    ed.wait(20);
+    for (let i = 2; i <= fingers; i++) ed.pointerDown({ x: x + 60 * i, y }, f(i));
+    ed.wait(40);
+    for (let i = 1; i <= fingers; i++) ed.pointerUp({ x: i === 1 ? x + far : x + 60 * i, y }, f(i));
+    const tapped = fingers === 2 ? 100 : 140;
+    expect([kind, fingers, far, ed.doc.get("a").y]).toEqual([kind, fingers, far, far >= 8 ? was : tapped]);
+  }
+});
+
+// ── cost ──
+
+test("a move looks at the new end of the loop only, however long it is and however much it encloses", () => {
+  const els = [];
+  for (let i = 0; i < 400; i++) els.push(rect(`e${i}`, 200 + (i % 20) * 20, 100 + Math.floor(i / 20) * 20, { width: 8, height: 8 }));
+  const ed = board(els), pick = new RegionPick(ed.doc);
+  let reads = 0;
+  const N = 1000, on = i => {   // a point on the loop that counts how often it is looked at
+    const a = i / N * Math.PI * 2, y = 300 + Math.sin(a) * 390;
+    return Object.defineProperty([400 + Math.cos(a) * 390, y], 1, { get: () => { reads++; return y; } });
+  };
+  const path = [];
+  for (let i = 0; i < N; i++) { path.push(on(i)); pick.inLoop(path, on(i + 1)); }
+  const move = () => { reads = 0; const n = pick.inLoop(path, on(N)).size; return { n, reads }; };
+  const quiet = move();
+  expect(quiet.n).toBe(400);
+  expect(quiet.reads).toBeLessThan(400 * 20);
+  // Someone else's edit does not start the windings over: at most one more pass along the loop.
+  ed.receive({ elements: [{ ...ed.doc.get("e7"), strokeColor: "#e03131", version: 50 }] });
+  const edited = move();
+  expect(edited.n).toBe(400);
+  expect(edited.reads).toBeLessThan(400 * 20 + N * 20);
+});

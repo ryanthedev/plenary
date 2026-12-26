@@ -310,16 +310,33 @@ export function createSession({ join, fetchSnapshot = null, uploadBlob = null, f
 
   // ── tools ──
   function applyTool() {
-    const t = s.tool, stream = streamFor(s.role, t);
+    const stream = streamFor(s.role, s.tool);
     const other = eds[stream === "board" ? "notes" : "board"];
     if (s.active !== stream) { other.select([]); if (other.text) other.commitText(); }
     s.active = stream;
-    const ed = eds[stream];
-    const core = t === "highlighter" ? "freedraw" : t === "note" || t === "image" ? "select" : t;
-    // The highlighter is the pen with a wide, translucent style; leaving it restores the pen's style.
-    if (s.penStyle && (t !== "highlighter" || s.penStyle.ed !== ed)) { const { ed: was, style } = s.penStyle; s.penStyle = null; was.setTool("select"); was.select([]); was.setStyle({ ...style }); }
-    if (t === "highlighter") { if (!s.penStyle) s.penStyle = { ed, style: { ...ed.style } }; ed.setTool(core); ed.setStyle({ ...HIGHLIGHT }); }
-    else ed.setTool(core);
+    if (s.penStyle && s.tool !== "highlighter") s.penStyle.ed.select([]);
+    holdTool(s.tool);
+    // The highlighter is the pen with a wide, translucent style; leaving it (holdTool) restores the pen's style.
+    if (s.tool === "highlighter") { const ed = eds[stream]; if (!s.penStyle) s.penStyle = { ed, style: { ...ed.style } }; ed.setStyle({ ...HIGHLIGHT }); }
+  }
+  const coreTool = id => (id === "highlighter" ? "freedraw" : id === "note" || id === "image" ? "select" : id);
+  // Every change of the tool ends here: both Editors hold the session's tool, so a press does what the toolbar says
+  // whichever stream it goes to. It leaves the stream in use, the selections and an open text alone.
+  function holdTool(id) {
+    s.tool = id;
+    if (s.penStyle && id !== "highlighter") {
+      const { ed, style } = s.penStyle, sel = ed.sel;
+      s.penStyle = null; ed.sel = new Set(); ed.setStyle({ ...style }); ed.sel = sel;   // the pen's style, not the selection's
+    }
+    for (const ed of Object.values(eds)) ed.setTool(coreTool(id));
+  }
+  // An Editor goes back to Select by itself (a shape is drawn, a text begins): then the session does, and the other Editor.
+  // Any other tool an Editor took on its own is taken back.
+  function followTool() {
+    const core = coreTool(s.tool), all = Object.values(eds);
+    if (all.every(ed => ed.tool === core)) return;
+    holdTool(s.tool !== "hand" && !s.toolLock() && all.some(ed => ed.tool === "select") ? "select" : s.tool);
+    onChange();
   }
   s.setTool = id => {
     if (!mayUseTool(s.role, id)) return false;
@@ -334,8 +351,8 @@ export function createSession({ join, fetchSnapshot = null, uploadBlob = null, f
     if (!s.canWriteStream(stream)) return false;
     if (settings && s.effective !== "presenter") return false;     // layers, grid: the moderators' (the room refuses others)
     if (stream === "notes" && s.effective !== "presenter") prune();
-    fn(eds[stream]);
-    prune(); s.syncView(stream);
+    mayCancel(() => fn(eds[stream]));                              // an undo drops a box or loop being drawn
+    followTool(); prune(); s.syncView(stream);
     return true;
   };
 
@@ -356,7 +373,7 @@ export function createSession({ join, fetchSnapshot = null, uploadBlob = null, f
   // A cancelled box or loop leaves both streams' selections as they were before the press.
   function restoreSelection() {
     if (!press) return;
-    for (const st of ["board", "notes"]) { const ed = eds[st]; ed.sel = new Set(press.sel[st]); ed.pruneSel(); ed.changed(); }
+    for (const st of ["board", "notes"]) eds[st].restoreSel(press.sel[st]);
     s.active = press.active; press = null;
     prune();
   }
@@ -404,6 +421,8 @@ export function createSession({ join, fetchSnapshot = null, uploadBlob = null, f
     eds.board.cancelCamera(); eds.notes.cancelCamera();
     const pan = m.button === "middle" || m.space || s.tool === "hand" || ro;
     if (pan) { s.gesture = s.active; const ed = eds[s.active]; const t = ed.tool; ed.tool = "hand"; ed.pointerDown(p, m); ed.tool = t; return; }
+    // A drawing tool has one stream; a menu or a note placed with the tool locked may have left the other one in use.
+    if (s.tool !== "select" && s.active !== streamFor(s.role, s.tool)) applyTool();
     if (s.tool === "note") { s.gesture = null; s.placeNote(world(p)); return; }
     if (s.tool === "image") { s.gesture = null; return; }
     // Presenters' Select reaches notes too (notes paint on top, so they win the hit).
@@ -444,12 +463,13 @@ export function createSession({ join, fetchSnapshot = null, uploadBlob = null, f
     } else if (fromBoard && eds.notes.sel.size && !eds.board.sel.size) s.active = "notes";   // the box or loop took notes
     if (!ed.g) press = null;
     if (ed.pointers.size === 0) s.gesture = null;
-    if (ed.tool === "select" && s.tool !== "select" && s.tool !== "highlighter" && !ed.toolLock && !["note", "image", "hand"].includes(s.tool)) { s.tool = "select"; onChange(); }
+    followTool();
   };
   s.pointerCancel = (p, m = {}) => {
     const ed = eds[s.gesture ?? s.active];
     mayCancel(() => ed.pointerCancel(p, m)); prune(); s.syncView(s.gesture ?? s.active);
     if (ed.pointers.size === 0) s.gesture = null;
+    followTool();
   };
   s.wheel = (d, p, m = {}) => { eds.board.cancelCamera(); eds.notes.cancelCamera(); eds[s.active].wheel(d, p, m); s.syncView(); };
   s.zoomAt = (scale, p) => { eds.board.cancelCamera(); eds.notes.cancelCamera(); eds.board.zoomAt(scale, p); s.syncView("board"); };
@@ -465,7 +485,7 @@ export function createSession({ join, fetchSnapshot = null, uploadBlob = null, f
     if (!host) return;
     n.beginText(host, at);
     if (text != null) { n.setText(text); n.commitText(); }
-    if (!n.toolLock) { s.tool = "select"; n.setTool("select"); }
+    if (!n.toolLock) holdTool("select");
     s.active = "notes";
   });
 
@@ -592,9 +612,11 @@ export function createSession({ join, fetchSnapshot = null, uploadBlob = null, f
       if (s.role !== "presenter" && /^[0-9a-z]$/.test(k) && !["c", "b", "s", "w", "g"].includes(k)) return true;   // others' tool keys: nothing
     }
     if (s.active === "notes" && s.effective !== "presenter") prune();
-    const r = ed.key(key, m);
+    if ((m.cmd || m.ctrl) && (k === "z" || k === "y")) s.cancelSelect();   // as Escape does, then undo in the stream that is back in use
+    const r = eds[s.active].key(key, m);
     prune(); s.syncView();
     if (k === "escape" && s.tool !== "hand") { s.tool = "select"; applyTool(); onChange(); }
+    else followTool();
     return r;
   };
   function toolKey(k) {

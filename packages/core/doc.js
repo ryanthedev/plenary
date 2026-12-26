@@ -138,6 +138,21 @@ export class Doc {
     this._visibleRev = this.rev;
     return vis;
   }
+  // The ids that picking `el` picks: its whole (outermost) group, but only the members a person can see, or it alone.
+  pickedWith(el) {
+    const g = el.groupIds?.[el.groupIds.length - 1];
+    if (!g) return [el.id];
+    if (!this._groups || this._groupsRev !== this.rev) {
+      /** @type {Map<string, string[]>} */
+      const groups = new Map();
+      for (const e of this.visible()) for (const id of e.groupIds ?? []) {
+        const ids = groups.get(id);
+        if (ids) ids.push(e.id); else groups.set(id, [e.id]);
+      }
+      this._groups = groups; this._groupsRev = this.rev;
+    }
+    return this._groups.get(g) ?? [el.id];
+  }
   editable(el) { const id = layerOf(el); const l = this.layer(id); return this.isLayerVisible(id) && !l.locked && !el.locked; }
 
   labelOf(shape) {

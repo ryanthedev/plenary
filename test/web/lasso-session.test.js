@@ -96,3 +96,94 @@ test("a cancel restores the earlier selection of both streams", () => {
     expect(ada.gesture).toBe(null);
   }
 });
+
+// ── one tool, both Editors ──
+
+const tools = s => [s.tool, s.eds.board.tool, s.eds.notes.tool];
+
+test("after Eraser, then a Note placed, Select selects: a drag from an unfilled note's middle erases nothing", () => {
+  for (const m of [L, {}]) {
+    const { net, ada, cy, add } = people();
+    add(cy, "notes", "ring", 100, 100, { width: 500, height: 400 }); add(ada, "board", "b", 200, 200);
+    ada.setTool("eraser"); ada.setTool("note");
+    ada.pointerDown({ x: 800, y: 600 }, m); ada.pointerUp({ x: 800, y: 600 }, m);
+    ada.eds.notes.setText("hi"); ada.eds.notes.commitText();
+    expect(tools(ada)).toEqual(["select", "select", "select"]);
+    loop(ada, [[150, 150], [300, 150], [300, 300], [150, 300]], m);
+    loop(ada, [[150, 150], [300, 300]], m);
+    net.settle();
+    expect(cy.eds.board.doc.get("b")).toBeTruthy();
+    expect(sel(ada).board).toEqual(["b"]);
+  }
+});
+
+test("both Editors hold the session's tool, however it changes", () => {
+  const { ada, cy, add } = people();
+  add(ada, "board", "b", 200, 200); add(cy, "notes", "n", 600, 400);
+  const agree = (tool, core = tool) => expect(tools(ada)).toEqual([tool, core, core]);
+  const drawRect = () => { ada.pointerDown({ x: 400, y: 100 }); ada.pointerMove({ x: 450, y: 150 }); ada.pointerUp({ x: 450, y: 150 }); };
+  ada.setTool("eraser"); agree("eraser");
+  ada.setTool("highlighter"); agree("highlighter", "freedraw");
+  ada.setTool("image"); agree("image", "select");
+  ada.setTool("rectangle"); agree("rectangle");
+  drawRect(); agree("select");                                            // the release
+  ada.setTool("text"); ada.pointerDown({ x: 700, y: 100 }); ada.pointerCancel({ x: 700, y: 100 }); agree("select");
+  ada.eds.board.cancelText();
+  ada.setTool("eraser"); ada.act("notes", n => n.beginText(n.doc.get("n"), { x: 630, y: 430 })); agree("select");   // a menu's "edit"
+  ada.eds.notes.cancelText();
+  ada.setTool("hand"); ada.key("escape"); agree("hand");
+  ada.setTool("select"); ada.key("r", { alt: true }); agree("select");    // not a tool key: the toolbar says Select
+  ada.setTool("arrow"); ada.pointerDown({ x: 50, y: 50 }); ada.pointerUp({ x: 50, y: 50 }); tap(ada, 90, 50, {}); ada.pointerMove({ x: 90, y: 90 }); ada.key("enter"); agree("select");
+});
+
+test("a note placed from a menu while highlighting gives the pen its own style back", () => {
+  const { ada } = people();
+  const pen = { ...ada.eds.notes.style };
+  ada.setTool("highlighter"); expect(ada.eds.notes.style.strokeWidth).toBe(16);
+  ada.placeNote({ x: 300, y: 300 });
+  expect(tools(ada)).toEqual(["select", "select", "select"]);
+  expect(ada.eds.notes.style).toEqual(pen);
+  expect(ada.eds.notes.text).toBeTruthy();                               // still typing in the new note
+});
+
+test("with the tool locked, a note placed from a menu leaves the Eraser on its own stream", () => {
+  const { ada, cy, add } = people();
+  add(cy, "notes", "n", 200, 200); add(ada, "board", "b", 200, 400);
+  ada.toggleLock(); ada.setTool("eraser"); ada.placeNote({ x: 700, y: 500 }, "hi");
+  expect(tools(ada)).toEqual(["eraser", "eraser", "eraser"]);
+  loop(ada, [[230, 150], [230, 440]], {});
+  expect(ada.eds.notes.doc.get("n")).toBeTruthy();
+  expect(ada.eds.board.doc.get("b")).toBe(null);
+});
+
+// ── cancels ──
+
+test("undo and redo during a loop cancel it as Escape does: one stream is selected, as before the press", () => {
+  const undos = {
+    cmdZ: s => s.key("z", { cmd: true }), ctrlY: s => s.key("y", { ctrl: true }),
+    button: s => s.act(s.active, ed => ed.undo()),
+  };
+  for (const [how, undo] of Object.entries(undos)) {
+    const { ada, cy, add } = people();
+    add(cy, "notes", "n", 700, 500); add(ada, "board", "b", 200, 200); add(ada, "board", "b2", 500, 100);
+    if (how === "ctrlY") { ada.key("z", { cmd: true }); }
+    tap(ada, 730, 530);
+    trace(ada, around(230, 230));
+    expect(sel(ada)).toEqual({ board: ["b"], notes: [] });
+    undo(ada);
+    expect([how, sel(ada), ada.active, ada.selecting()]).toEqual([how, { board: [], notes: ["n"] }, "notes", false]);
+    ada.pointerMove({ x: 100, y: 300 }, L); ada.pointerUp({ x: 100, y: 300 }, L);
+    expect([how, sel(ada)]).toEqual([how, { board: [], notes: ["n"] }]);
+    expect(ada.gesture).toBe(null);
+  }
+});
+
+test("a note whose layer was hidden during the loop does not come back with the cancel", () => {
+  const { ada, cy, add } = people();
+  add(cy, "notes", "n", 700, 500); add(ada, "board", "b", 200, 200);
+  tap(ada, 730, 530);
+  trace(ada, around(230, 230));
+  ada.eds.notes.doc.setLocalLayerFilter(() => false);
+  ada.key("escape");
+  expect(sel(ada)).toEqual({ board: [], notes: [] });
+});

@@ -25,6 +25,7 @@ export const SHORTCUTS = [
     ["⌘⇧Z or ⌘Y", "Redo", ["y", { cmd: true }, "redo"]],
     ["⌘C  ⌘X  ⌘V", "Copy, cut, paste (also images, Mermaid text)"],
     ["⌘D", "Duplicate", ["d", { cmd: true }, "sel"]],
+    ["⌥ drag", "On an empty spot: draw a loop round things, not a box"],
     ["⌘A", "Select all", ["a", { cmd: true }, "two"]],
     ["Delete", "Delete the selection", ["backspace", {}, "sel"]],
     ["arrows", "Nudge (⇧ = 20 px)", ["left", {}, "sel"]],

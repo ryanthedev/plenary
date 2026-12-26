@@ -923,6 +923,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   const countClick = e => { const p = at(e), now = clock.mono(); const n = now - last.t < 400 && Math.hypot(p.x - last.x, p.y - last.y) < 6 ? last.n + 1 : 1; last = { t: now, ...p, n }; return n; };
   const pmods = (e, base = e) => ({
     ...mods(base),
+    lasso: isPhone() || base.altKey,   // how Select drags from an empty spot: a loop on phones, a box elsewhere
     button: BUTTONS[e.button ?? base.button] ?? "left",
     clickCount: clicks,
     space,
@@ -1181,6 +1182,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
       return;
     }
     if (hasOpenDialog() || isEditable(t) || inDialog(t) || isSlider(t)) return;   // inputs, dialogs, sliders keep their keys
+    if (e.key === "Escape" && S.cancelSelect()) { e.preventDefault(); e.stopPropagation?.(); chromeDirty = true; return; }
     if (e.key === "Escape" && ui.colorPicker && !isPhone()) {
       e.preventDefault(); e.stopPropagation?.();
       cancelActiveSampler();
@@ -1640,7 +1642,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   function toolButton(t, extra = "") {
     const disabled = t.id !== "hand" && !S.may();
     const kd = toolKeyDisp(t);
-    return h(`button.tb${S.tool === t.id ? ".on" : ""}${extra}`, { title: `${t.name}${kd ? " — " + kd : ""}`, "aria-label": t.name, "aria-pressed": String(S.tool === t.id), disabled, "data-tool": t.id,
+    return h(`button.tb${S.tool === t.id ? ".on" : ""}${extra}`, { title: `${t.name}${kd ? " — " + kd : ""}${t.id === "select" ? " (Alt+drag: lasso)" : ""}`, "aria-label": t.name, "aria-pressed": String(S.tool === t.id), disabled, "data-tool": t.id,
       onclick: () => { if (t.id === "image") { S.setTool("image"); openPicker(); } else S.setTool(t.id); canvas.focus(); chromeDirty = true; } },
     h("span.ic", {}, icon(t.id, { size: 18 })), kd ? h("span.k", {}, kd) : null);
   }
@@ -2313,7 +2315,8 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
             },
           }, selCard ? `${selCard.providerName} ${selCard.kind === "File" ? `${selCard.kind} ${selCard.shortKey}`.trim() : selCard.shortKey} ↗` : "Open ↗"))
       : null;
-    const selPill = isPhone() && S.role !== "viewer" && may && sel.length > 0
+    // Not while a loop is being drawn: it would cover what the loop goes round.
+    const selPill = isPhone() && S.role !== "viewer" && may && sel.length > 0 && !S.selecting()
       ? h("div.grp.phone-only.phone-sel-pill", {
           "aria-label": "Selected shape actions",
           onclick: e => { if (e.target === e.currentTarget) openSelectionActionSheet({ opener: e.currentTarget }); },
@@ -2514,6 +2517,8 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   }
 
   const T = id => toolsFor("presenter").find(t => t.id === id);
+  // What a screen reader calls a tool in the phone's dock and sheet, where Select drags a loop.
+  const phoneToolName = t => (t.id === "select" ? "Select, drag to lasso" : t.name);
   function dock() {
     const dockEl = $("#dock");
     const may = S.may(), role = S.role;
@@ -2521,7 +2526,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     if (dockEl.hidden) { replace(dockEl, []); return; }
     const btn = (icName, label, on, onclick, disabled = false, ariaLabel = label, extra = {}) => h("button.tb" + (on ? ".on" : ""), { onclick, disabled, "aria-label": ariaLabel, title: ariaLabel, ...(label === "More" ? { "data-dock-more": "1" } : {}), ...extra }, h("span.ic", {}, icon(icName, { size: 20 })), label);
     const sheetBtn = (icName, label, id) => btn(icName, label, ui.sheet === id, e => setSheet(ui.sheet === id ? null : id, { opener: e?.currentTarget }), false, label, { "aria-haspopup": "dialog", "aria-expanded": String(ui.sheet === id) });
-    const tool = id => btn(id, T(id).name, S.tool === id, () => { if (id === "image") openPicker(); S.setTool(id); chromeDirty = true; }, id !== "hand" && !may, T(id).name, { "aria-pressed": String(S.tool === id) });
+    const tool = id => btn(id, T(id).name, S.tool === id, () => { if (id === "image") openPicker(); S.setTool(id); chromeDirty = true; }, id !== "hand" && !may, phoneToolName(T(id)), { "aria-pressed": String(S.tool === id) });
     let items;
     if (role === "presenter") {
       const discussBtn = isNarrowPhone()
@@ -2615,7 +2620,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
             h("button.btn.sheet-action", { disabled: !may, "data-action": "media", "aria-label": "Insert photo or video", onclick: () => { openPicker(); setSheet(null, { restore: false }); } }, icon("image", { size: 18 }), "Photo / Video"))
         : null;
       const gridOn = Boolean(S.eds.board.grid);
-      body = h("div.scroll", {}, quickActions, h("div.tool-grid", {}, toolsFor(S.role).map(t => h("button.tb" + (S.tool === t.id ? ".on" : ""), { disabled: t.id !== "hand" && !may, "data-tool": t.id, "aria-label": t.name, "aria-pressed": String(S.tool === t.id), onclick: () => { if (t.id === "image") openPicker(); S.setTool(t.id); setSheet(null, { restore: false }); } }, h("span.ic", {}, icon(t.id, { size: 20 })), t.name)),
+      body = h("div.scroll", {}, quickActions, h("div.tool-grid", {}, toolsFor(S.role).map(t => h("button.tb" + (S.tool === t.id ? ".on" : ""), { disabled: t.id !== "hand" && !may, "data-tool": t.id, "aria-label": phoneToolName(t), "aria-pressed": String(S.tool === t.id), onclick: () => { if (t.id === "image") openPicker(); S.setTool(t.id); setSheet(null, { restore: false }); } }, h("span.ic", {}, icon(t.id, { size: 20 })), t.name)),
         canRenameBoard() ? h("button.tb", { "aria-label": "Rename board", onclick: e => { startBoardRename(e?.currentTarget ?? null); } }, h("span.ic", {}, icon("edit", { size: 20 })), "Rename") : null,
         S.role === "presenter" ? [
           h("button.tb", { disabled: !may, "aria-haspopup": "dialog", onclick: () => openDialog("mermaid") }, h("span.ic", {}, icon("mermaid", { size: 20 })), "Mermaid"),

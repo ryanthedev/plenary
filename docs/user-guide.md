@@ -145,7 +145,7 @@ Users with share permission can open **Share board** from the top bar, Board men
 
 | Tool | Shortcut | Notes |
 | --- | --- | --- |
-| Select | `V` or `1` | Select, marquee-select, move, resize, rotate (`Shift` snaps 15°) |
+| Select | `V` or `1` | Select, move, resize, rotate (`Shift` snaps 15°). Drag from an empty spot for a selection box; hold `Alt`/`⌥` during the drag for a freehand loop (lasso), which takes everything it encloses or crosses. `Shift` adds to the selection, `Esc` cancels. The empty middle of an unfilled, unlabelled shape counts as an empty spot for a drag; a click there selects the shape |
 | Hand (pan) | `H` | Pan canvas (or hold `Space` + drag, or middle-mouse drag) |
 | Rectangle | `R` or `2` | Click for default size or drag; hold `Shift` for square |
 | Diamond | `D` or `3` | Hold `Shift` for equal width/height |
@@ -311,6 +311,7 @@ Presenters can switch modes in the top bar:
 - **Touch & Mobile:**
   - Pinch to zoom and pan with momentum.
   - **2-finger quick tap** = **Undo**; **3-finger quick tap** = **Redo** (alongside persistent Undo/Redo buttons in the mobile bottom bar).
+  - **Lasso:** with **Select**, drag from an empty spot to draw a loop: it takes everything it encloses or crosses. Drag an element to move it at once. A second finger drops the loop and zooms. A board opens with **Hand**, which pans.
   - **Apple Pencil:** pressure-sensitive Pen strokes with automatic palm rejection (`300 ms` grace window).
   - **Long-press** an element to open the mobile selection actions sheet; drag a sheet's top grabber downward to dismiss.
 

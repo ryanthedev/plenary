@@ -11,9 +11,10 @@ import {
 } from "./model.js";
 import { Doc } from "./doc.js";
 import {
-  bbox, unionBox, inBox, boxInBox, center, normalize, hits, hitTest, shapeAt, bindTargetAt, bindingAt as resolveBindingAt, resolvedPoints, drawnPoints, curveThrough, settle, fileScene, portAt, mapIntoBox, segmentsIntersect,
+  bbox, unionBox, inBox, center, normalize, hits, hitTest, shapeAt, bindTargetAt, bindingAt as resolveBindingAt, resolvedPoints, drawnPoints, curveThrough, settle, fileScene, portAt, mapIntoBox, segmentsIntersect,
   bounds, corners, rotate, rotateAbout, angleOf, centerOf, toLocal, toWorld as elToWorld, normAngle,
 } from "./geometry.js";
+import { RegionPick } from "./region.js";
 import { paintScene, cardSurfaceAt, topPaintAt, textLinkOf, shapeLinkOf, linkChipAt, paintedHitTest, project, rectCmds, withAlpha, paintSnapIndicator, paintHoverHighlight, outlineBoxCmds } from "./render.js";
 import {
   getPreset, getEasing, timelineEnd, stepTimeline, effectiveAnimTime,
@@ -55,6 +56,7 @@ const SNAP = 6;            // object snap distance, screen px
 const DRAG_SLOP = 3;       // px before a press becomes a drag
 const ROT_GAP = 24;        // the rotate handle sits this far above the selection, screen px
 const ROT_SNAP = Math.PI / 12;   // shift snaps rotation to 15°
+const LOOP_STEP = 3;       // a lasso keeps a point every this many screen px
 const PORT_SNAP = 12;      // how close an arrow end must come to a shape perimeter to snap to it, screen px
 const PORT_MAGNET = 7;     // gentle magnetic pull to cardinal ports along the perimeter, screen px
 const CORNER_MAGNET = 5;   // gentle magnetic pull to box corners along the perimeter, screen px
@@ -88,11 +90,13 @@ export class Editor {
     this.activeLayer = this.doc.layers[this.doc.layers.length - 1].id;
     this.undoStack = []; this.redoStack = [];
     this.g = null;               // the gesture in progress
+    /** @type {{ g: any, pick: RegionPick } | null} */
+    this.region = null;          // what the selection gesture in progress picks (see pickIn)
     this.pointers = new Map();   // M5: active pointers: pointerId → { x, y, type, pressure, t }
     this.mt = null;              // M5: multi-touch tap/pinch session state
     this.lastPointerType = "mouse";
     this.lastPenUpAt = -Infinity;
-    this.hover = null; this.guides = []; this.laser = []; this.erasing = new Set();
+    this.hover = null; this.hoverGrabs = false; this.guides = []; this.laser = []; this.erasing = new Set();
     this.hint = null; this.hintKey = ""; this.snapPreview = null;
     this.text = null;            // { id, value, isNew } while typing
     this.clipboard = null;
@@ -369,7 +373,7 @@ export class Editor {
         this.onOp({ elements: [], transient: true });
       }
     }
-    if (g.kind === "marquee" && g.base) this.sel = new Set(g.base);
+    if (g.kind === "marquee") { this.sel = new Set(g.prior); this.region = null; }
     if (g.kind === "erase") this.erasing.clear();
     if (g.kind === "laser" && g.laserStart != null) this.laser.length = Math.min(this.laser.length, g.laserStart);
     this.pruneSel();
@@ -424,6 +428,8 @@ export class Editor {
         const dt = now - (this.downAt?.t ?? 0);
         const moved = this.g.maxMove ?? Math.hypot((this.g.last?.x ?? p.x) - (this.downAt?.p.x ?? p.x), (this.g.last?.y ?? p.y) - (this.downAt?.p.y ?? p.y));
         if (this.g.kind === "pan") { this.g = null; this.clearSnapPreview(); if (moved >= MT_TAP_SLOP) committedPrev = true; }
+        // Two fingers pan and zoom: a box or loop begun by the first one was not meant.
+        else if (this.g.kind === "marquee") { this.cancelGesture(); if (moved >= MT_TAP_SLOP) committedPrev = true; }
         else if (dt < STRAY_DOT_MS && moved < STRAY_DOT_PX) { this.cancelGesture(); }
         else if (this.g.kind !== "poly") { const prev = this.g; this.g = null; this.guides = []; this.clearSnapPreview(); this.finishSingleGesture(prev, prev.last ?? p, {}); committedPrev = true; }
       }
@@ -548,23 +554,67 @@ export class Editor {
       }
       return;
     }
-    let hit = hitTest(this.doc, w, this.tol());
+    // What is under the press, and whether a drag may take it: the empty middle of an unfilled shape is a tap's only.
+    const under = hitTest(this.doc, w, this.tol()), solid = this.isSolidAt(under, w);
+    let hit = solid ? under : null, tap = solid ? null : under;
     // Inside the current selection's box, a press grabs the selection, even in the
     // empty middle of an unfilled shape, unless it lands on some other element.
-    if ((!hit || this.sel.has(hit.id)) && !m.shift && this.sel.size) {
-      const b = this.selBox();
-      if (b && inBox(w, b, this.tol())) hit = this.selected().find(e => !isLabel(e) && this.doc.editable(e)) ?? hit;
+    if ((!hit || this.sel.has(hit.id)) && !m.shift && this.inSelBox(w)) {
+      hit = this.selected().find(e => !isLabel(e) && this.doc.editable(e)) ?? hit;
+      if (tap && this.sel.has(tap.id)) tap = null;
     }
     if (hit) {
-      const ids = this.withGroup(hit);
-      if (m.shift) { if (this.sel.has(hit.id)) ids.forEach(id => this.sel.delete(id)); else ids.forEach(id => this.sel.add(id)); this.changed(); }
-      else if (!this.sel.has(hit.id)) this.select(ids);
+      if (m.shift || !this.sel.has(hit.id)) this.pick(hit, m.shift);
       if (!this.doc.editable(hit)) return;
-      this.g = { kind: "move", start: w, p, alt: !!m.alt, moved: false };
+      this.g = { kind: "move", start: w, p, alt: !!m.alt, moved: false, tap: tap?.id };
       return;
     }
+    // From empty space: a box, or a loop where the adapter asks for one (m.lasso, here or later in the drag).
+    const prior = new Set(this.sel);
     if (!m.shift) this.select([]);
-    this.g = { kind: "marquee", start: w, end: w, base: new Set(this.sel) };
+    this.g = { kind: "marquee", start: w, end: w, p, prior, base: new Set(this.sel), path: [[w.x, w.y]], lasso: !!m.lasso, dragged: false, tap: tap?.id, shift: !!m.shift };
+  }
+
+  // Is scene point w on `el` itself, the hit there, and not merely in the empty middle of an unfilled shape?
+  isSolidAt(el, w, pointerType = this.lastPointerType) { return !!el && hits(this.doc, el, w, this.tol(pointerType)); }
+  // Would a drag from scene point w take an element that is there?
+  grabsAt(w, pointerType = this.lastPointerType) { return this.isSolidAt(hitTest(this.doc, w, this.tol(pointerType)), w, pointerType); }
+  // Is scene point w in the box around the selection, from anywhere in which a drag moves it?
+  inSelBox(w, pointerType = this.lastPointerType) { const b = this.sel.size ? this.selBox() : null; return !!b && inBox(w, b, this.tol(pointerType)); }
+
+  // Click an element: it and its group become the selection; with shift they join or leave it.
+  pick(el, shift = false) {
+    const ids = this.withGroup(el);
+    if (!shift) return this.select(ids);
+    const had = this.sel.has(el.id);
+    for (const id of ids) if (had) this.sel.delete(id); else this.sel.add(id);
+    this.changed();
+  }
+
+  // Is a selection box or loop being drawn (or pressed for)?
+  selecting() { return this.g?.kind === "marquee"; }
+  // Has the press in progress, now at screen point p, stayed a tap on what a drag would not have taken?
+  isTap(p) {
+    const g = this.g;
+    return !!g && (g.kind === "marquee" ? !g.dragged : g.kind === "move" && !g.moved)
+      && Math.max(g.maxMove ?? 0, Math.hypot(p.x - g.p.x, p.y - g.p.y)) < this.dragSlop(g.pointerType);
+  }
+
+  dragSelect(g, p, w, m) {
+    if (!g.dragged && Math.hypot(p.x - g.p.x, p.y - g.p.y) < this.dragSlop(g.pointerType)) return;
+    g.dragged = true; g.end = w;
+    if (m.lasso) g.lasso = true;   // from here on: letting go of the key first must not undo the loop
+    const last = g.path[g.path.length - 1];
+    if (Math.hypot(w.x - last[0], w.y - last[1]) * this.view.scale >= LOOP_STEP) g.path.push([w.x, w.y]);
+    this.sel = new Set([...g.base, ...this.pickIn(g)]);
+    this.changed();
+  }
+
+  // The ids in this board that selection gesture `g` picks: this Editor's, or that of another one which shares its view.
+  pickIn(g) {
+    if (this.region?.g !== g) this.region = { g, pick: new RegionPick(this.doc) };
+    const { pick } = this.region;
+    return g.lasso ? pick.inLoop(g.path, [g.end.x, g.end.y]) : pick.inBox(normBox(g.start, g.end));
   }
 
   downCreate(p, w, m) {
@@ -637,13 +687,7 @@ export class Editor {
         this.view = { ...g.view, x: g.view.x + (p.x - g.start.x) / this.view.scale, y: g.view.y + (p.y - g.start.y) / this.view.scale };
         return this.changed();
       }
-      case "marquee": {
-        g.end = w;
-        const box = normBox(g.start, w);
-        this.sel = new Set(g.base);
-        for (const el of this.doc.visible()) if (!isLabel(el) && boxInBox(bounds(el, this.doc), box)) this.withGroup(el).forEach(id => this.sel.add(id));
-        return this.changed();
-      }
+      case "marquee": return this.dragSelect(g, p, w, m);
       case "move": return this.moveSel(g, p, w, m);
       case "resize": return g.solo ? this.resizeRotated(g, w, m) : this.resizeSel(g, w, m);
       case "rotate": return this.rotateSel(g, w, m);
@@ -696,6 +740,8 @@ export class Editor {
 
     const g = this.g; if (!g || g.kind === "poly") return;   // a click-by-click line keeps going
     if (g.pointerId != null && m.pointerId != null && g.pointerId !== pid) return;
+    const tapped = g.tap && this.isTap(p) ? this.doc.get(g.tap) : null;   // the empty middle of a shape: a tap selects it
+    if (tapped) this.pick(tapped, g.shift);
     this.g = null; this.guides = []; this.clearSnapPreview();
     this.finishSingleGesture(g, p, m);
     if (g.link && typeof this.onOpenLink === "function" && Math.max(g.maxMove ?? 0, Math.hypot(p.x - this.downAt.p.x, p.y - this.downAt.p.y)) < this.dragSlop(type)) {
@@ -764,6 +810,7 @@ export class Editor {
       case "create": return this.finishCreate(g, p);
       case "erase": return this.finishErase();
       case "laser": return;
+      case "marquee": this.region = null; return this.changed();
       case "pan": {
         if (g.prev && this.clock() - g.prev.t <= 80 && Math.hypot(g.vx ?? 0, g.vy ?? 0) > 120) this.flingCamera(g.vx, g.vy);
         return this.changed();
@@ -883,6 +930,7 @@ export class Editor {
     if (this.setSnapPreview(snap)) this.changed();
     const hit = this.tool === "select" ? hitTest(this.doc, w, this.tol()) : null;
     const id = hit?.id ?? null;
+    this.hoverGrabs = this.isSolidAt(hit, w);
     if (id !== this.hover) { this.hover = id; this.changed(); }
     // The cursor depends on what's under the pointer (handles, elements): the adapter asks cursor() on change.
     const c = this.cursor();
@@ -940,7 +988,8 @@ export class Editor {
     const h = this.handleAt(p);
     if (h) return h.kind === "rotate" ? "grab" : h.kind === "resize" ? RESIZE_CURSOR[h.dir] : "pointer";
     if (this.linkCardAt(p, { badgeOnly: true })) return "pointer";
-    return this.hover && this.doc.editable(this.doc.get(this.hover) ?? {}) ? "move" : "default";
+    // Over the empty middle of an unfilled shape a drag selects, unless the shape is selected already.
+    return this.hover && (this.hoverGrabs || this.sel.has(this.hover)) && this.doc.editable(this.doc.get(this.hover) ?? {}) ? "move" : "default";
   }
   // The binding the arrow being drawn or dragged would end with (shown while dragging).
   endHint() {
@@ -2454,7 +2503,7 @@ export class Editor {
     if (arrows) { const s = m.shift ? 20 : this.grid || 2; this.nudge(arrows[0] * s, arrows[1] * s); return true; }
     switch (k) {
       case "backspace": case "delete": this.deleteIds([...this.sel]); return true;
-      case "escape": if (this.g?.kind === "poly") this.finishPoly(); else { this.select([]); this.setTool("select"); this.stopPlay(); } return true;
+      case "escape": if (this.selecting()) this.cancelGesture(); else if (this.g?.kind === "poly") this.finishPoly(); else { this.select([]); this.setTool("select"); this.stopPlay(); } return true;
       case "enter": {
         if (this.g?.kind === "poly") { this.finishPoly(); return true; }
         const el = this.selected()[0]; if (el) { this.beginText(el, center(bbox(el))); return true; } return false;
@@ -2539,7 +2588,12 @@ export class Editor {
         items.push({ t: "path", cmds: rectCmds(h.x - r, h.y - r, r * 2, r * 2), stroke: acc, width: 1.5, dash: null });
       }
     }
-    if (this.g?.kind === "marquee") {
+    if (this.g?.kind === "marquee" && this.g.lasso && this.g.dragged) {
+      const { path, end } = this.g, line = [...path, [end.x, end.y]].map(([x, y], i) => [i ? "L" : "M", ...P(x, y)]);
+      items.push({ t: "path", cmds: line, fill: withAlpha(acc, 0.1) });
+      items.push({ t: "path", cmds: line, stroke: acc, width: 1.5, dash: null });
+      items.push({ t: "path", cmds: [["M", ...P(end.x, end.y)], ["L", ...P(path[0][0], path[0][1])]], stroke: withAlpha(acc, 0.7), width: 1, dash: [4, 4] });   // how it closes
+    } else if (this.g?.kind === "marquee" && this.g.dragged) {
       const a = P(this.g.start.x, this.g.start.y), z = P(this.g.end.x, this.g.end.y), b = normBox({ x: a[0], y: a[1] }, { x: z[0], y: z[1] });
       items.push({ t: "path", cmds: rectCmds(b.x, b.y, b.w, b.h).slice(0, 4), fill: withAlpha(acc, 0.1) });
       items.push({ t: "path", cmds: rectCmds(b.x, b.y, b.w, b.h), stroke: acc, width: 1, dash: null });

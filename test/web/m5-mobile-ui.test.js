@@ -7,6 +7,7 @@ import { createSession } from "../../web/core/session.js";
 import { memoryStore } from "../../web/adapters/storage/memory.js";
 import { syncCollabPort } from "../../web/adapters/collab/sync.js";
 import { mountApp } from "../../web/adapters/dom/app.js";
+import { makeElement } from "../../packages/core/model.js";
 
 // ── minimal DOM stub (same shape as ui-app.test.js, with visualViewport & media queries) ──
 class N {
@@ -467,4 +468,48 @@ test("commenting on a phone: the page's own #sheet closes and the comment sheet 
   expect(app.collab.state.compose).toBe(null);
   expect(commentSheets()).toEqual([]);
   expect(app.ui.sheet).toBe(null);
+});
+
+test("Select on a phone draws a loop, opens on Hand, and says what it does; a desktop keeps the box until Alt", () => {
+  const fill = { backgroundColor: "#a5d8ff", width: 40, height: 40 };
+  const seed = S => {
+    S.act("board", ed => ed.transact(tx => { tx.add(makeElement("rectangle", { id: "in", x: 100, y: 100, ...fill })); tx.add(makeElement("rectangle", { id: "corner", x: 190, y: 190, ...fill })); }));
+    for (const ed of Object.values(S.eds)) ed.view = { x: 0, y: 0, scale: 1 };
+  };
+  // A triangle round `in`; its box holds `corner` too, once it is closed at (260, 60).
+  const draw = (board, o) => {
+    const ev = (x, y) => ({ clientX: x, clientY: y, pointerId: 1, isPrimary: true, ...o });
+    board.fire("pointerdown", ev(60, 60)); board.fire("pointermove", ev(60, 260)); board.fire("pointermove", ev(100, 220)); board.fire("pointermove", ev(260, 60));
+    return ev(260, 60);
+  };
+  {
+    const { doc, byId, board, S, step } = setupMobile({ token: "t-ada", phone: true });
+    seed(S); step(1);
+    expect(S.tool).toBe("hand");
+    const btn = find(byId.dock, e => e.tagName === "BUTTON" && e.getAttribute("aria-label")?.startsWith("Select"));
+    expect(btn.getAttribute("aria-label")).toBe("Select, drag to lasso");
+    btn.click(); step(1);
+    expect(S.tool).toBe("select");
+    const up = draw(board, { pointerType: "touch" });
+    expect(S.ed.g.lasso).toBe(true);
+    const pill = () => find(doc.body, e => e.className.includes("phone-sel-pill"));
+    step(20);
+    expect([S.eds.board.sel.size, !!pill()]).toEqual([1, false]);   // no actions over the loop while it is drawn
+    board.fire("pointerup", up); step(1);
+    expect(!!pill()).toBe(true);
+    expect([...S.eds.board.sel]).toEqual(["in"]);
+  }
+  {
+    const { board, S, step } = setupMobile({ token: "t-ada", phone: false, coarse: false });
+    seed(S); step(1); S.setTool("select");
+    board.fire("pointerup", draw(board, { pointerType: "mouse" }));
+    expect(S.eds.board.sel.size).toBe(0);   // the box from (60, 60) to (260, 60) is flat
+    step(40);   // not a double-click
+    const up = draw(board, { pointerType: "mouse", altKey: true });
+    expect([...S.eds.board.sel]).toEqual(["in"]);
+    expect(S.cancelSelect()).toBe(true);
+    expect(S.eds.board.sel.size).toBe(0);
+    board.fire("pointerup", up);
+    expect(S.eds.board.sel.size).toBe(0);
+  }
 });

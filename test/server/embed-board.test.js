@@ -141,9 +141,20 @@ describe("Issue #23 — /embed/:board, /oembed, CSP frame-ancestors, and OG unfu
     ])).toBe("frame-ancestors 'self' https://notion.so https://*.acme.com");
 
     const csp = buildEmbedCsp(["https://notion.so"]);
-    expect(csp).toContain("frame-ancestors https://notion.so");
-    expect(csp).toContain("object-src 'none'");
-    expect(csp).toContain("base-uri 'none'");
+    const directives = csp.split("; ");
+    expect(directives).toContain("script-src 'self'");
+    expect(directives).toContain("img-src 'self' data: blob:");
+    expect(directives).toContain("style-src 'self' 'unsafe-inline'");
+    expect(directives).toContain("connect-src 'self' ws: wss:");
+    expect(directives).toContain("frame-ancestors https://notion.so");
+    expect(directives).toContain("object-src 'none'");
+    expect(directives).toContain("base-uri 'none'");
+    expect(csp).not.toContain("script-src 'self' 'unsafe-inline'");
+    expect(csp).not.toContain("img-src 'self' data: blob: https:");
+
+    const cspWithNonce = buildEmbedCsp(["https://notion.so"], "AbCdEf123456");
+    expect(cspWithNonce.split("; ")).toContain("script-src 'self' 'nonce-AbCdEf123456'");
+    expect(cspWithNonce.split("; ")).toContain("img-src 'self' data: blob:");
   });
 
   test("GET /embed/:board verifies read-only token, sets tenant frame-ancestors CSP, passes token via WS hello, and never logs token", async () => {
@@ -161,8 +172,26 @@ describe("Issue #23 — /embed/:board, /oembed, CSP frame-ancestors, and OG unfu
     expect(res.headers.get("content-security-policy")).toContain("frame-ancestors 'self' https://notion.so https://*.acme.com");
     expect(res.headers.get("content-security-policy")).not.toContain("insecure.example");
     expect(res.headers.get("content-security-policy")).not.toContain("evil.com");
+    const cspHeader = res.headers.get("content-security-policy") ?? "";
+    const cspParts = cspHeader.split("; ");
+    expect(cspParts).toContain("img-src 'self' data: blob:");
+    const scriptDirective = cspParts.find(d => d.startsWith("script-src "));
+    expect(scriptDirective).toMatch(/^script-src 'self' 'nonce-[A-Za-z0-9_-]{22}'$/);
+    expect(scriptDirective).not.toContain("'unsafe-inline'");
+    const headerNonce = scriptDirective.slice("script-src 'self' 'nonce-".length, -1);
 
     const html = await res.text();
+    const scriptTagMatch = /<script nonce="([^"]+)">/.exec(html);
+    expect(scriptTagMatch).not.toBeNull();
+    expect(scriptTagMatch[1]).toBe(headerNonce);
+
+    // Second response mints a fresh unpredictable nonce.
+    const res2 = await routes.handle(new Request(reqUrl), reqUrl);
+    const csp2 = res2.headers.get("content-security-policy") ?? "";
+    const script2 = csp2.split("; ").find(d => d.startsWith("script-src "));
+    const nonce2 = script2.slice("script-src 'self' 'nonce-".length, -1);
+    expect(nonce2).not.toBe(headerNonce);
+    expect(await res2.text()).toContain(`<script nonce="${nonce2}">`);
     expect(html).toContain('data-plenary-embed="readonly"');
     expect(html).toContain('t: "hello"');
     expect(html).toContain('scope: "embed"');

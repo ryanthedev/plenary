@@ -1,7 +1,7 @@
 // The checks every op passes before a room looks at the board (PROTOCOL.md § Limits, § The element op).
 import { test, expect } from "bun:test";
 import { direct } from "./world.js";
-import { opProblem, parseOpId, isSha1, blobRefsOf, canWrite, recordProblem, deeperThan, STREAMS, ELEMENT_STREAMS, PROTOCOL_VERSION, RULES_VERSION, MAX_OP_DEPTH, OP_RATE, CAPS, isTab, TAB_RE, MAX_WRITER_CONNS, MAX_TAB_CONNS } from "../packages/protocol/envelope.js";
+import { opProblem, appStateProblem, parseOpId, isSha1, isSha256, blobRefsOf, canWrite, recordProblem, deeperThan, utf8Bytes, STREAMS, ELEMENT_STREAMS, PROTOCOL_VERSION, RULES_VERSION, MAX_OP_DEPTH, MAX_TOKENS_BYTES, MAX_TOKENS_DEPTH, OP_RATE, CAPS, isTab, TAB_RE, MAX_WRITER_CONNS, MAX_TAB_CONNS } from "../packages/protocol/envelope.js";
 import { makeElement } from "../packages/core/model.js";
 
 const rect = (id, extra = {}) => makeElement("rectangle", { id, ...extra });
@@ -119,18 +119,74 @@ test("hello.tab format (§ Messages, hello.tab): 1-32 of [A-Za-z0-9_-]; caps 8 t
   expect([MAX_WRITER_CONNS, MAX_TAB_CONNS]).toEqual([8, 2]);
 });
 
-test("blobRefsOf (§ Blobs, References): the distinct SHA-1 fileIds of image elements across entries, deleted ones included; nothing else", () => {
-  const A = "a".repeat(40), B = "b".repeat(40);
+test("blobRefsOf (§ Blobs, References): the distinct SHA-1 fileIds of image/video elements and 64-hex artboard astSha256 across entries, deleted ones included; nothing else", () => {
+  const A = "a".repeat(40), B = "b".repeat(40), V = "c".repeat(40);
+  const AST1 = "1".repeat(64), AST2 = "2".repeat(64);
   const img = (id, fileId, extra = {}) => makeElement("image", { id, fileId, ...extra });
+  const vid = (id, fileId, extra = {}) => makeElement("video", { id, fileId, ...extra });
+  const art = (id, astSha256, extra = {}) => rect(id, { customData: { artboard: { astSha256 } }, ...extra });
   const entries = [
-    { seq: 1, op: { elements: [img("i1", A), img("i2", A), rect("r"), img("i3", B, { isDeleted: true })] } },
+    { seq: 1, op: { elements: [img("i1", A), img("i2", A), vid("v1", V), rect("r"), img("i3", B, { isDeleted: true }), art("a1", AST1), art("a2", AST1), art("a3", AST2, { isDeleted: true })] } },
     { seq: 2, op: { appState: { grid: 1 } } },                                           // no elements
     { seq: 3, op: { do: "thread", id: "t" } },                                           // a records action
-    { seq: 4, op: { elements: [img("i4", null), img("i5", "nope"), img("i6", A.toUpperCase()), { id: "x", type: "text", fileId: A }] } },   // not references
+    { seq: 4, op: { elements: [img("i4", null), img("i5", "nope"), img("i6", A.toUpperCase()), { id: "x", type: "text", fileId: A }, art("a4", AST1.toUpperCase()), art("a5", "short"), art("a6", null), rect("a7", { customData: { artboard: null } })] } },   // not references
     { seq: 5 }, null,                                                                    // malformed entries are skipped, never thrown on
   ];
-  expect(blobRefsOf(entries).sort()).toEqual([A, B]);
+  expect(blobRefsOf(entries).sort()).toEqual([AST1, AST2, A, B, V].sort());
   expect(blobRefsOf([])).toEqual([]);
+  // Malformed astSha256 does not refuse the op; fileId stays 40-hex SHA-1 only.
+  expect(opProblem(op({ op: { elements: [art("bad-ast", "not-64-hex")] } }))).toBe(null);
+  expect(opProblem(op({ op: { elements: [img("bad-fid", AST1)] } }))?.code).toBe("bad-op");
+  expect(isSha1(AST1)).toBe(false);
+  expect(isSha256(AST1)).toBe(true);
+});
+
+test("appState.tokens validates plain objects, JSON-only leaves, optional designMd, depth <= 4, <= 16384 UTF-8 bytes, and rejects prototype keys", () => {
+  expect([MAX_TOKENS_BYTES, MAX_TOKENS_DEPTH]).toEqual([16_384, 4]);
+  const tok = tokens => op({ op: { appState: { tokens }, appBase: { tokens: 0 } } });
+  // Valid shapes: empty, JSON leaves, optional designMd string, exact depth 4 (tokens=1 -> a=2 -> b=3 -> c=4)
+  expect(opProblem(tok({}))).toBeNull();
+  expect(opProblem(tok({ designMd: "# Brand", colors: { primary: "#112233", count: 4, dark: true, none: null }, scale: [1, 2, 4] }))).toBeNull();
+  expect(opProblem(tok({ a: { b: { c: { leaf: "ok" } } } }))).toBeNull();
+  expect(opProblem(tok({ a: { b: [{ leaf: 1 }] } }))).toBeNull();
+  // Exact 16,384 UTF-8 bytes passes; 16,385 fails (including multibyte UTF-8)
+  const prefix = '{"s":"', suffix = '"}';
+  const asciiExact = { s: "a".repeat(16_384 - prefix.length - suffix.length) };
+  expect(utf8Bytes(JSON.stringify(asciiExact))).toBe(16_384);
+  expect(opProblem(tok(asciiExact))).toBeNull();
+  const asciiOver = { s: "a".repeat(16_385 - prefix.length - suffix.length) };
+  expect(utf8Bytes(JSON.stringify(asciiOver))).toBe(16_385);
+  expect(appStateProblem({ tokens: asciiOver })).toBeTruthy();
+  expect(opProblem(tok(asciiOver))?.code).toBe("bad-op");
+  // Multibyte UTF-8: each "é" is 2 bytes
+  const utf8Over = { s: "é".repeat(8190) };
+  expect(utf8Bytes(JSON.stringify(utf8Over))).toBeGreaterThan(16_384);
+  expect(opProblem(tok(utf8Over))?.code).toBe("bad-op");
+  // Depth 5 fails (checked before stringifying — even a huge deep object returns bad-op without crashing)
+  expect(appStateProblem({ tokens: { a: { b: { c: { d: { e: 1 } } } } } })).toBeTruthy();
+  expect(opProblem(tok({ a: { b: { c: { d: { e: 1 } } } } }))?.code).toBe("bad-op");
+  expect(opProblem(tok({ a: { b: { c: [[]] } } }))?.code).toBe("bad-op");
+  // Arrays, null, primitives, non-plain objects, non-string designMd, non-JSON leaves
+  for (const bad of [
+    null, [], "str", 42, true, new Date(),
+    { designMd: null }, { designMd: 123 }, { designMd: {} },
+    { n: NaN }, { n: Infinity }, { u: undefined }, { fn: () => {} },
+    { arr: [NaN] }, { nested: { d: new Date() } },
+  ]) {
+    expect(appStateProblem({ tokens: bad })).toBeTruthy();
+    expect(opProblem(tok(bad))?.code).toBe("bad-op");
+  }
+  // Prototype-polluting keys at top level and nested levels
+  const protoTop = JSON.parse('{"__proto__":{"polluted":true}}');
+  const protoNested = JSON.parse('{"a":{"__proto__":{"polluted":true}}}');
+  const ctorTop = { constructor: { x: 1 } };
+  const ctorNested = { a: { constructor: "x" } };
+  const prototypeTop = { prototype: {} };
+  const prototypeNested = { a: { b: { prototype: 1 } } };
+  for (const bad of [protoTop, protoNested, ctorTop, ctorNested, prototypeTop, prototypeNested]) {
+    expect(appStateProblem({ tokens: bad })).toBeTruthy();
+    expect(opProblem(tok(bad))?.code).toBe("bad-op");
+  }
 });
 
 test("appState.timeline validates optional bounded cues without breaking duration-only ops", () => {

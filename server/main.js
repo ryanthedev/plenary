@@ -24,6 +24,7 @@
 //   PLENARY_BLOB_REAP_MS     how often a gateway node deletes the pictures no board references any more (PROTOCOL.md § Blobs, "References and purge"), integer ms from 1000 to 86400000, default 600000 (10 min). Safe beside other nodes (a conditional claim).
 //   PLENARY_TRASH_SWEEP_MS   how often this node purges boards past their 30 days in Trash (PROTOCOL.md § Trash and restore), integer ms from 1000 to 86400000, default 600000 (10 min). Every node sweeps; a sweep is idempotent and safe beside another node's.
 //   PLENARY_BLOB_QUOTA_BYTES   per-tenant picture storage, default 10 GiB (a positive integer, else the start is refused)
+//   PLENARY_BLOB_CACHE_BYTES   per-node in-memory LRU read cache for GET /blobs/*, default 134217728 (128 MiB); 0 disables (a non-negative integer, else the start is refused)
 //   PLENARY_METRICS_TOKEN  ≥ 16 chars of [A-Za-z0-9-._~+/] (+ trailing =); turns on GET /metrics (Bearer token, PROTOCOL.md § Metrics). Unset: 404, nothing recorded. Never logged.
 //   LOG_LEVEL            debug | info | warn | error
 //   PLENARY_MAX_CONNS_PER_USER   open sockets one user may hold (default 64). A load test that shares a few dev
@@ -99,7 +100,7 @@ import { natsBus } from "./adapters/driven/bus/nats.js";
 import { postgresRegistry } from "./adapters/driven/registry/postgres.js";
 import { checkLeaseTtl } from "./core/room-host.js";
 import { diskBlobs } from "./adapters/driven/blobs/disk.js";
-import { zlibDeflate } from "./adapters/driven/compress/zlib.js";
+import { zlibDeflate, zlibGzip } from "./adapters/driven/compress/zlib.js";
 import { s3Blobs } from "./adapters/driven/blobs/s3.js";
 import { authPort } from "./ports/auth.js";
 import { devAuth } from "./adapters/driven/auth/dev.js";
@@ -437,6 +438,8 @@ export async function start(env = {}, { fetch: fetchFn = globalThis.fetch, write
   const blobs = openBlobs(env, dataDir, cluster, log);
   const quotaRaw = env.PLENARY_BLOB_QUOTA_BYTES;
   if (quotaRaw !== undefined && !/^[1-9]\d{0,15}$/.test(quotaRaw)) throw new Error("PLENARY_BLOB_QUOTA_BYTES must be a positive integer");
+  const cacheRaw = env.PLENARY_BLOB_CACHE_BYTES;
+  if (cacheRaw !== undefined && !/^(0|[1-9]\d{0,15})$/.test(cacheRaw)) throw new Error("PLENARY_BLOB_CACHE_BYTES must be a non-negative integer");
   // Signed blob URLs & guest tokens: domain-separated subkeys of the shared cookie key, so every node verifies every
   // other node's tokens and the key itself never signs two kinds of thing.
   const rootHmacKey = await crypto.subtle.importKey("raw", new TextEncoder().encode(cookieKey), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
@@ -732,7 +735,7 @@ export async function start(env = {}, { fetch: fetchFn = globalThis.fetch, write
   /** @param {Request} req @param {URL} url */
   const http = (req, url) => url.pathname.startsWith("/api/v1/") ? api.handle(req, url) : signedIn(req, url);
   http.stats = signedIn.stats;
-  server = createServer({ auth, registry, store, bus, blobs, blobKey, snapshotTickets, ...(env.PUBLIC_URL || env.OIDC_REDIRECT_URI ? { publicUrl: origin } : {}), ...(quotaRaw ? { quotaBytes: Number(quotaRaw) } : {}), blobUsageTtlMs: Number(reapRaw ?? 600_000), log, limits, http, deflate: zlibDeflate(), onWelcomed: recentRecorder({ registry, log: log.child({ component: "home" }) }), port: Number(env.PORT ?? 8080), hostname: env.HOST || "127.0.0.1",
+  server = createServer({ auth, registry, store, bus, blobs, blobKey, snapshotTickets, ...(env.PUBLIC_URL || env.OIDC_REDIRECT_URI ? { publicUrl: origin } : {}), ...(quotaRaw ? { quotaBytes: Number(quotaRaw) } : {}), ...(cacheRaw !== undefined ? { blobCacheBytes: Number(cacheRaw) } : {}), blobUsageTtlMs: Number(reapRaw ?? 600_000), log, limits, http, deflate: zlibDeflate(), gzip: zlibGzip(), onWelcomed: recentRecorder({ registry, log: log.child({ component: "home" }) }), port: Number(env.PORT ?? 8080), hostname: env.HOST || "127.0.0.1",
     roles, node, host: { hostname: node, leaseTtlMs, onCommitted:dispatcher.onCommitted }, metrics, ...(prom ? { metricsEndpoint: { token: metricsToken, render: prom.render } } : {}),
     static: { cache: isProd || isPublicOrigin }, hideHealthStats, trustProxy, rateLimit });
   // The purge of Trash: every node sweeps on a timer (the claim is a conditional write and every delete a no-op the second time, so two nodes are safe). The timer is the only wall-clock wait; tests drive `sweep()` on an injected clock.

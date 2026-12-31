@@ -98,6 +98,10 @@ spec:
             - name: PLENARY_BLOB_QUOTA_BYTES
               value: {{ .Values.config.blobQuotaBytes | quote }}
             {{- end }}
+            {{- if and (not (kindIs "invalid" .Values.config.blobCacheBytes)) (ne (toString .Values.config.blobCacheBytes) "") }}
+            - name: PLENARY_BLOB_CACHE_BYTES
+              value: {{ .Values.config.blobCacheBytes | quote }}
+            {{- end }}
             {{- if eq .Values.mode "ha" }}
             - name: PLENARY_ROLES
               value: {{ .Values.config.roles | default "gateway,host" | quote }}

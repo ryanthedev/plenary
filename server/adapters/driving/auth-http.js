@@ -667,7 +667,11 @@ export function httpRoutes({ registry, sessions, oidc = null, providers = null, 
     const baseHeaders = { etag, "cache-control": cacheControl, vary: "Accept-Encoding" };
     if (req.headers.get("if-none-match") === etag) return new Response(null, { status: 304, headers: baseHeaders });
     const wantsGzip = /\bgzip\b/i.test(req.headers.get("accept-encoding") ?? "");
-    const gz = wantsGzip ? (typeof snap.gzip === "function" ? snap.gzip() : snap.gzip) : null;
+    let gz = null;
+    if (wantsGzip && snap.gzip != null) {
+      try { gz = typeof snap.gzip === "function" ? await snap.gzip() : snap.gzip; }
+      catch (e) { log.warn("snapshot gzip failed; serving plain", { board: p.board, seq: snap.seq, err: e }); gz = null; }
+    }
     if (gz) {
       return new Response(req.method === "HEAD" ? null : gz, {
         status: 200,

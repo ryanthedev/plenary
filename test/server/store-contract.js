@@ -890,6 +890,30 @@ export function storeContract(name, make) {
           expect(await code(f())).toBe("closed");
       });
 
+      test("64-hex SHA-256 blob refs work across append, pend, purge, condemned (with cursor), claim and reaped; other lengths are refused", async () => {
+        const { store, expire } = await fresh();
+        const S1 = "1".repeat(64), S2 = "2".repeat(64);
+        await store.blobPend(T, B, S1, LONG);
+        await put(store, B, [S1, S2]);
+        await put(store, B2, [S2]);
+        await store.purgeBoard(T, B);
+        // S2 is still referenced by B2; only S1 is condemned.
+        expect(await store.blobCondemned({ graceMs: 0, limit: 10 })).toEqual([{ tenant: T, sha1: S1 }]);
+        expect(await store.blobCondemned({ graceMs: 0, limit: 10, after: { tenant: T, sha1: S1 } })).toEqual([]);
+        expect(await store.blobClaim(T, S1, { graceMs: 0, claimMs: LONG })).toBe(true);
+        expect(await store.blobReaped(T, S1)).toBe(true);
+        expect(await store.blobReaped(T, S1, { deleted: true })).toBe(true);
+        await store.purgeBoard(T, B2);
+        expect(await store.blobCondemned({ graceMs: 0, limit: 10 })).toEqual([{ tenant: T, sha1: S2 }]);
+        // Non-40/64 hex lengths and uppercase 64-hex remain refused.
+        for (const bad of ["a".repeat(63), "a".repeat(65), "A".repeat(64)]) {
+          expect(await code(store.blobPend(T, B, bad, SHORT))).toBe("bad-id");
+          const e = await store.openEpoch(T, B3);
+          expect(await code(store.append(T, B3, [entry(1, { board: B3 })], 0, e, { blobRefs: [bad] }))).toBe("bad-entry");
+        }
+        void expire;
+      });
+
       test("purge, pend and a new reference racing on one hash never leave a condemned hash that is referenced AND claimable", async () => {
         const { store, raw } = await fresh();
         for (let i = 0; i < 8; i++) {

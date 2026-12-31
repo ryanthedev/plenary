@@ -137,6 +137,7 @@ config:
   trashSweepMs: "600000"
   blobReapMs: "600000"
   blobQuotaBytes: ""
+  blobCacheBytes: ""
 
   # Cluster-specific non-secret settings (used when mode == "ha").
   roles: "gateway,host"

@@ -8,6 +8,7 @@ import { tenancy as makeTenancy } from "../../server/core/auth/tenancy.js";
 import { devAuth } from "../../server/adapters/driven/auth/dev.js";
 import { authPort } from "../../server/ports/auth.js";
 import { createServer } from "../../server/adapters/driving/server.js";
+import { zlibGzip } from "../../server/adapters/driven/compress/zlib.js";
 import { sqliteStore } from "../../server/adapters/driven/store/sqlite.js";
 import { memoryBus } from "../../server/adapters/driven/bus/memory.js";
 import { Room } from "../../packages/protocol/room.js";
@@ -183,14 +184,14 @@ test("live E2E: welcome.snapshot + tail-only WS catch-up + HTTP snapshot fetch (
       issue: (b, s) => sess.issueSnapshotTicket(b, s),
       verify: tk => sess.verifySnapshotTicket(tk),
     };
-    const makeNode = (httpSnapshotBytes) => {
+    const makeNode = (httpSnapshotBytes, extra = {}) => {
       let srv;
       const http = httpRoutes({
         registry, sessions: sess, tenancy, config: BASE_CONFIG,
         snapshot: { get: (b, s) => srv.gateway.snapshot(b, s) },
         snapshotTickets,
       });
-      srv = createServer({ auth, registry, store, bus, http, snapshotTickets, limits: { httpSnapshotBytes }, static: false });
+      srv = createServer({ auth, registry, store, bus, http, snapshotTickets, gzip: zlibGzip(), limits: { httpSnapshotBytes }, static: false, ...extra });
       return srv;
     };
     // Gateway 1: low threshold (10 bytes) so our seeded checkpoint triggers HTTP offload.
@@ -253,6 +254,136 @@ test("live E2E: welcome.snapshot + tail-only WS catch-up + HTTP snapshot fetch (
     await srv2?.stop();
     await bus?.close();
     await store?.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Slice 4 async snapshot gzip: deduplicates warm & cold callers, retries on failure (serving plain), and does not block /health while gzip is held", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "plenary-snap-async-"));
+  let srvWarm, srvCold, rawStore, store, bus;
+  try {
+    rawStore = sqliteStore({ path: join(dir, "plenary.db") });
+    let cpLoads = 0;
+    store = { ...rawStore, getCheckpoint: async (...a) => { cpLoads++; return rawStore.getCheckpoint(...a); } };
+    bus = memoryBus();
+    const registry = memoryRegistry();
+    const sess = await makeSessions({ key: "k".repeat(32) });
+    const tenancy = makeTenancy({ registry });
+    const dev = devAuth({ enabled: true, tokens: { ed: { name: "ed", role: "editor" }, vw: { name: "vw", role: "viewer" } } });
+    const auth = authPort({ sessions: sess, dev, tenancy });
+    const tenant = await registry.createTenant({ domain: null });
+    const space = await registry.createSpace({ tenant: tenant.id, name: "Snap", generalRole: null });
+    const board = await registry.createBoard({ tenant: tenant.id, space: space.id, title: "async-gz", memberRole: null });
+    await registry.setGrant(board.id, "dev:ed", "editor");
+    await registry.setGrant(board.id, "dev:vw", "viewer");
+
+    const epoch = await rawStore.openEpoch(tenant.id, board.id);
+    const entries = [1, 2].map(i => ({
+      seq: i, board: board.id, tenant: tenant.id, stream: "board",
+      op: { elements: [{ id: `el-${i}`, type: "rectangle", version: 1, versionNonce: i, x: i * 10, y: 0, width: 50, height: 50, payload: "x".repeat(400) }] },
+      by: "dev:ed", id: `seed:${i}`, at: 1000 + i, rv: 1,
+    }));
+    await rawStore.append(tenant.id, board.id, entries, 0, epoch);
+    const room = Room.rebuild({ board: board.id, tenant: tenant.id, log: { append: () => {}, putCheckpoint: () => {} }, epoch, checkpoint: null, entries });
+    await rawStore.putCheckpoint(tenant.id, board.id, room.checkpoint(), epoch);
+
+    const snapshotTickets = { issue: (b, s) => sess.issueSnapshotTicket(b, s), verify: tk => sess.verifySnapshotTicket(tk) };
+    const realGzip = zlibGzip();
+    let warmGzCalls = 0, warmFail = true;
+    let holdResolve = null;
+    const warmLogs = [];
+    const warmLog = { debug() {}, info() {}, warn(msg, f) { warmLogs.push({ msg, f }); }, error(msg, f) { warmLogs.push({ msg, f }); } };
+    const warmGzip = async data => {
+      warmGzCalls++;
+      if (warmFail) throw new Error("zlib transient failure");
+      if (holdResolve) await new Promise(r => { holdResolve = r; });
+      return realGzip(data);
+    };
+
+    const httpWarm = httpRoutes({
+      registry, sessions: sess, tenancy, config: BASE_CONFIG, log: warmLog,
+      snapshot: { get: (b, s) => srvWarm.gateway.snapshot(b, s) },
+      snapshotTickets,
+    });
+    srvWarm = createServer({ auth, registry, store: rawStore, bus, http: httpWarm, snapshotTickets, gzip: warmGzip, log: warmLog, limits: { httpSnapshotBytes: 10 }, static: false });
+
+    // Open a viewer so srvWarm has a warm feed for board at seq 2.
+    const msgs = await wsCollect(
+      srvWarm.wsUrl,
+      { t: "hello", v: PROTOCOL_VERSION, token: "vw", board: board.id, since: 0, client: "v-warm", snap: "http" },
+      m => m.some(x => x.t === "here"),
+    );
+    const snapUrl = msgs.find(m => m.t === "welcome").snapshot.url;
+
+    // 1) Failed gzip is logged, serves plain body without Content-Encoding, and is retried by a later request.
+    const rPlain = await fetch(srvWarm.url + snapUrl, { headers: { "accept-encoding": "gzip" } });
+    expect(rPlain.status).toBe(200);
+    expect(rPlain.headers.get("content-encoding")).toBeNull();
+    const plainText = await rPlain.text();
+    expect(JSON.parse(plainText).seq).toBe(2);
+    expect(warmGzCalls).toBe(1);
+    expect(warmLogs.some(l => l.msg.includes("gzip failed"))).toBe(true);
+
+    // 2) Held compressor: /health answers 200 while gzip is pending; two concurrent callers share ONE gzip call!
+    warmFail = false;
+    let releaseHold;
+    const heldPromise = new Promise(r => { releaseHold = r; });
+    holdResolve = null;
+    // Swap to a held gzip on a fresh cold server for clean held + concurrent cold fallback test:
+    let coldGzCalls = 0;
+    const coldGzip = async data => {
+      coldGzCalls++;
+      await heldPromise;
+      return realGzip(data);
+    };
+    const httpCold = httpRoutes({
+      registry, sessions: sess, tenancy, config: BASE_CONFIG,
+      snapshot: { get: (b, s) => srvCold.gateway.snapshot(b, s) },
+      snapshotTickets,
+    });
+    srvCold = createServer({ auth, registry, store, bus, http: httpCold, snapshotTickets, gzip: coldGzip, limits: { httpSnapshotBytes: 10 }, static: false });
+
+    // Start two concurrent cold requests for (board, 2) with Accept-Encoding: gzip.
+    const p1 = fetch(srvCold.url + snapUrl, { headers: { "accept-encoding": "gzip" } });
+    const p2 = fetch(srvCold.url + snapUrl, { headers: { "accept-encoding": "gzip" } });
+    // Wait until coldGzip is entered, then prove /health still responds immediately!
+    const deadline = Date.now() + 2000;
+    while (coldGzCalls < 1 && Date.now() < deadline) await new Promise(r => setTimeout(r, 5));
+    expect(coldGzCalls).toBe(1);
+    const health = await fetch(srvCold.url + "/health");
+    expect(health.status).toBe(200);
+    expect((await health.json()).ok).toBe(true);
+
+    // Release the held gzip: both concurrent callers get gzipped 200, and only ONE checkpoint load + ONE gzip ran!
+    releaseHold();
+    const [c1, c2] = await Promise.all([p1, p2]);
+    expect([c1.status, c2.status]).toEqual([200, 200]);
+    expect([c1.headers.get("content-encoding"), c2.headers.get("content-encoding")]).toEqual(["gzip", "gzip"]);
+    expect(await c1.text()).toBe(plainText);
+    expect(await c2.text()).toBe(plainText);
+    expect(cpLoads).toBe(1);
+    expect(coldGzCalls).toBe(1);
+
+    // 3) Retry on warm feed now succeeds and caches the gzipped bytes for subsequent callers.
+    const [w1, w2] = await Promise.all([
+      fetch(srvWarm.url + snapUrl, { headers: { "accept-encoding": "gzip" } }),
+      fetch(srvWarm.url + snapUrl, { headers: { "accept-encoding": "gzip" } }),
+    ]);
+    expect([w1.status, w2.status]).toEqual([200, 200]);
+    expect([w1.headers.get("content-encoding"), w2.headers.get("content-encoding")]).toEqual(["gzip", "gzip"]);
+    expect(await w1.text()).toBe(plainText);
+    expect(await w2.text()).toBe(plainText);
+    expect(warmGzCalls).toBe(2); // 1 failed + 1 succeeded shared by both concurrent callers
+    // A 3rd caller reuses the cached gzipped result without calling gzip again.
+    const w3 = await fetch(srvWarm.url + snapUrl, { headers: { "accept-encoding": "gzip" } });
+    expect([w3.status, w3.headers.get("content-encoding")]).toEqual([200, "gzip"]);
+    expect(warmGzCalls).toBe(2);
+  } finally {
+    await srvWarm?.stop();
+    await srvCold?.stop();
+    await bus?.close();
+    await rawStore?.close?.();
+    await store?.close?.();
     rmSync(dir, { recursive: true, force: true });
   }
 });

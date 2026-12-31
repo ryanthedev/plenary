@@ -39,7 +39,7 @@
 // OPTIONAL capability: `clusterId()` (the Postgres adapter; a single node has no cluster). main.js asks for it only in
 // cluster mode and refuses a cluster store without it.
 
-import { needId, isSha1, PortError } from "../core/ids.js";
+import { needId, isBlobKey, PortError } from "../core/ids.js";
 
 /** The most entries one `read` returns, whatever `limit` asks. */
 export const MAX_READ = 10_000;
@@ -171,13 +171,13 @@ export function checkBeforeSeq(beforeSeq) {
 export function checkBlobRefs(opts) {
   const refs = opts?.blobRefs;
   if (refs === undefined) return [];
-  if (!Array.isArray(refs) || !refs.every(isSha1)) throw bad("blobRefs must be an array of lowercase SHA-1 hashes");   // never a cap: an append is never refused over its references
+  if (!Array.isArray(refs) || !refs.every(isBlobKey)) throw bad("blobRefs must be an array of lowercase 40- or 64-hex hashes");   // never a cap: an append is never refused over its references
   return [...new Set(refs)].sort();   // a fixed order, so two appends never lock overlapping hashes in opposite orders
 }
 
 /** `blobPend`'s hash and ttl. */
 export function checkPend(sha1, ttlMs) {
-  if (!isSha1(sha1)) throw new PortError("bad-id", "a blob id is a lowercase hex SHA-1");
+  if (!isBlobKey(sha1)) throw new PortError("bad-id", "a blob id is a lowercase 40- or 64-hex hash");
   if (!posInt(ttlMs) || ttlMs > MAX_PENDING_MS) throw bad(`ttlMs must be a positive integer up to ${MAX_PENDING_MS}`);
 }
 
@@ -190,5 +190,5 @@ export function checkReap({ graceMs, claimMs, limit, after } = {}, { claim = fal
   if (!Number.isSafeInteger(graceMs) || graceMs < 0) throw bad("graceMs must be a non-negative integer");
   if (claim) { if (!posInt(claimMs)) throw bad("claimMs must be a positive integer"); return; }
   if (!posInt(limit) || limit > MAX_CONDEMNED_PAGE) throw bad(`limit must be an integer from 1 to ${MAX_CONDEMNED_PAGE}`);
-  if (after != null) { needId(after.tenant, "tenant"); if (!isSha1(after.sha1)) throw new PortError("bad-id", "a blob id is a lowercase hex SHA-1"); }
+  if (after != null) { needId(after.tenant, "tenant"); if (!isBlobKey(after.sha1)) throw new PortError("bad-id", "a blob id is a lowercase 40- or 64-hex hash"); }
 }

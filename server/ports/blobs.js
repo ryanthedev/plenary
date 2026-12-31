@@ -28,11 +28,13 @@ export const BLOBS_METHODS = Object.freeze(["put", "get", "usage", "quarantine",
  * }} Blobs
  */
 
-import { isSha1, PortError } from "../core/ids.js";
+import { isSha1, isSha256, PortError } from "../core/ids.js";
 import { BLOB_PENDING_MS } from "../../packages/protocol/envelope.js";
 
 export const MAX_BLOB_BYTES = 10 * 1024 * 1024;
 export const MAX_VIDEO_BLOB_BYTES = 50 * 1024 * 1024;
+export const MAX_AST_BLOB_BYTES = 1024 * 1024;
+export const MAX_AST_DEPTH = 32;
 /** Where quarantined blobs live, outside every tenant's own folder or key prefix (get never finds them; usage() adds them in): `<QUARANTINE>/<tenant>/<sha1>`. */
 export const QUARANTINE = ".quarantine";
 export { BLOB_PENDING_MS };   // how long a pending reference protects an upload (defined in the protocol package: clients use it too)
@@ -47,6 +49,7 @@ export const BLOB_MIME = {
   mp4: "video/mp4",
   webm: "video/webm",
   mov: "video/quicktime",
+  ast: "application/octet-stream",
 };
 
 const MP4_BRANDS = new Set([
@@ -81,10 +84,39 @@ export function videoKind(b) {
   return null;
 }
 
-/** Image or video kind, or null. */
-export function blobKind(b) {
-  return imageKind(b) ?? videoKind(b);
+const PLAST1_PREFIX = [0x50, 0x4c, 0x41, 0x53, 0x54, 0x31, 0x00]; // "PLAST1\0"
+
+/** "ast" | null, from the PLAST1\0 binary prefix. */
+export function astKind(b) {
+  if (!(b instanceof Uint8Array) || b.length < PLAST1_PREFIX.length) return null;
+  for (let i = 0; i < PLAST1_PREFIX.length; i++) if (b[i] !== PLAST1_PREFIX[i]) return null;
+  return "ast";
 }
+
+/** Image, video, or AST kind, or null. */
+export function blobKind(b) {
+  return imageKind(b) ?? videoKind(b) ?? astKind(b);
+}
+
+/** Iterative JSON nesting depth check before JSON.parse so extremely deep input never overflows the stack. */
+function jsonDeeperThan(text, max) {
+  let depth = 0, inStr = false, esc = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (inStr) {
+      if (esc) { esc = false; continue; }
+      if (c === 0x5c) esc = true;
+      else if (c === 0x22) inStr = false;
+    } else {
+      if (c === 0x22) inStr = true;
+      else if (c === 0x7b || c === 0x5b) { if (++depth > max) return true; }
+      else if (c === 0x7d || c === 0x5d) { if (depth > 0) depth--; }
+    }
+  }
+  return false;
+}
+
+const utf8Fatal = new TextDecoder("utf-8", { fatal: true });
 
 /**
  * Parse a single HTTP byte-range header per RFC 9110 §14.1.2.
@@ -110,16 +142,32 @@ export function parseByteRange(rangeHeader, totalBytes) {
 }
 
 const sha1Hex = bytes => new Bun.CryptoHasher("sha1").update(bytes).digest("hex");
+const sha256Hex = bytes => new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
 
 /**
- * The checks every Blobs adapter runs before storing (disk.js, s3.js): size, hash, image/video type.
+ * The checks every Blobs adapter runs before storing (disk.js, s3.js): size, hash, and type bound to key length.
+ * 40-hex keys store only PNG/JPEG/GIF/WebP/MP4/WebM/QuickTime (checked against SHA-1).
+ * 64-hex keys store only PLAST1\0 + valid UTF-8 JSON <= 32 levels deep (checked against SHA-256).
  * @returns {Uint8Array} the bytes as a Uint8Array
  */
 export function checkBlob(sha1, bytes) {
-  if (!isSha1(sha1)) throw new PortError("bad-id", "a blob id is a lowercase hex SHA-1");
+  const is256 = isSha256(sha1);
+  if (!is256 && !isSha1(sha1)) throw new PortError("bad-id", "a blob id is a lowercase 40- or 64-hex hash");
   const b = bytes instanceof Uint8Array ? bytes : bytes instanceof ArrayBuffer ? new Uint8Array(bytes) : null;
   if (!b) throw new PortError("bad-entry", "blob bytes must be a Uint8Array");
   if (!b.byteLength) throw new PortError("bad-entry", "an empty blob");
+  if (is256) {
+    if (b.byteLength > MAX_AST_BLOB_BYTES) throw new PortError("too-large", `an AST blob is limited to ${MAX_AST_BLOB_BYTES} bytes`);
+    if (sha256Hex(b) !== sha1) throw new PortError("hash-mismatch", "the bytes don't match the SHA-256");
+    if (!astKind(b)) throw new PortError("not-image", "64-hex blob keys store only PLAST1 AST blobs");
+    let text;
+    try { text = utf8Fatal.decode(b.subarray(PLAST1_PREFIX.length)); }
+    catch { throw new PortError("bad-ast", "PLAST1 body must be valid UTF-8"); }
+    if (jsonDeeperThan(text, MAX_AST_DEPTH)) throw new PortError("bad-ast", `PLAST1 JSON nests at most ${MAX_AST_DEPTH} levels deep`);
+    try { JSON.parse(text); }
+    catch { throw new PortError("bad-ast", "PLAST1 body must be valid JSON"); }
+    return b;
+  }
   const vKind = videoKind(b);
   const maxBytes = vKind ? MAX_VIDEO_BLOB_BYTES : MAX_BLOB_BYTES;
   if (b.byteLength > maxBytes) throw new PortError("too-large", `a blob is limited to ${maxBytes} bytes`);

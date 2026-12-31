@@ -3,8 +3,12 @@
 // Every test uses its own tenant ids, so adapters that share one store across tests (one bucket) stay isolated.
 // Adapter-specific checks (file layout, object keys) live in that adapter's own test file.
 import { test, expect } from "bun:test";
-import { MAX_BLOB_BYTES } from "../../server/adapters/driven/blobs/disk.js";
+import { createHash } from "node:crypto";
+import { MAX_BLOB_BYTES, MAX_AST_BLOB_BYTES } from "../../server/adapters/driven/blobs/disk.js";
 import { fakePng, sha1 } from "./helpers.js";
+
+const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
+const plast1 = json => new TextEncoder().encode("PLAST1\0" + json);
 
 const code = async p => { try { await p; return "resolved"; } catch (e) { return e.code ?? `threw ${e.message}`; } };
 let n = 0;
@@ -178,6 +182,52 @@ export function blobsContract(label, makeBlobs, { skip = false } = {}) {
     for (const f of ["quarantine", "restore"]) {
       for (const bad of ["..", "a/b", "", null, "T-A", ".quarantine"]) expect(await code(blobs[f](bad, h))).toBe("bad-id");
       for (const x of ["../outside", "", h.toUpperCase(), `${ta}/${h}`, null]) expect(await code(blobs[f](ta, x))).toBe("bad-id");
+    }
+  });
+
+  t(`${label}: PLAST1 AST blobs (64-hex SHA-256) store, get, quarantine, restore, usage, and validate strictly`, async () => {
+    const blobs = await makeBlobs(), ta = freshTenant();
+    const ok = plast1(JSON.stringify({ version: 1, tree: { type: "frame", children: [] } }));
+    const h = sha256(ok);
+    expect(await blobs.put(ta, h, ok)).toBe(true);
+    expect(await blobs.put(ta, h, ok)).toBe(false);
+    expect(await blobs.get(ta, h)).toEqual(ok);
+    expect(await blobs.usage(ta)).toBe(ok.byteLength);
+    // Quarantine + usage + restore + delete
+    await blobs.quarantine(ta, h);
+    expect(await blobs.get(ta, h)).toBe(null);
+    expect(await blobs.usage(ta)).toBe(ok.byteLength);
+    await blobs.restore(ta, h);
+    expect(await blobs.get(ta, h)).toEqual(ok);
+    await blobs.delete(ta, h);
+    expect(await blobs.get(ta, h)).toBe(null);
+    expect(await blobs.usage(ta)).toBe(0);
+
+    // Depth 32 passes; depth 33 and extremely deep (100,000) fail with bad-ast without crashing.
+    const d32 = plast1("[".repeat(32) + "]".repeat(32));
+    expect(await blobs.put(ta, sha256(d32), d32)).toBe(true);
+    const d33 = plast1("[".repeat(33) + "]".repeat(33));
+    expect(await code(blobs.put(ta, sha256(d33), d33))).toBe("bad-ast");
+    const dHuge = plast1("[".repeat(100_000) + "]".repeat(100_000));
+    expect(await code(blobs.put(ta, sha256(dHuge), dHuge))).toBe("bad-ast");
+    // Invalid JSON and invalid UTF-8 fail with bad-ast.
+    const badJson = plast1("{nope");
+    expect(await code(blobs.put(ta, sha256(badJson), badJson))).toBe("bad-ast");
+    const badUtf8 = new Uint8Array([0x50, 0x4c, 0x41, 0x53, 0x54, 0x31, 0x00, 0xff, 0xfe]);
+    expect(await code(blobs.put(ta, sha256(badUtf8), badUtf8))).toBe("bad-ast");
+    // Wrong hash -> hash-mismatch.
+    expect(await code(blobs.put(ta, "0".repeat(64), ok))).toBe("hash-mismatch");
+    // Over 1 MiB -> too-large.
+    const over = plast1('"' + "a".repeat(MAX_AST_BLOB_BYTES) + '"');
+    expect(await code(blobs.put(ta, sha256(over), over))).toBe("too-large");
+    // Key length binds blob class: PNG under 64-hex -> not-image; PLAST1 under 40-hex -> not-image.
+    const png = fakePng(64, 1);
+    expect(await code(blobs.put(ta, sha256(png), png))).toBe("not-image");
+    expect(await code(blobs.put(ta, sha1(ok), ok))).toBe("not-image");
+    // HTML and SVG refused under both 40-hex and 64-hex.
+    for (const payload of [new TextEncoder().encode("<html><body>hi</body></html>"), new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"></svg>')]) {
+      expect(await code(blobs.put(ta, sha1(payload), payload))).toBe("not-image");
+      expect(await code(blobs.put(ta, sha256(payload), payload))).toBe("not-image");
     }
   });
 }

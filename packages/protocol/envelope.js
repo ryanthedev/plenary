@@ -32,6 +32,8 @@ export const MAX_CLIENT_CHARS = 128;
 export const MAX_ID_CHARS = 64;
 export const MAX_TIMELINE_CUES = 50;
 export const MAX_CUE_LABEL_CHARS = 80;
+export const MAX_TOKENS_BYTES = 16_384;
+export const MAX_TOKENS_DEPTH = 4;
 
 // Op-id table (§ Op ids), fixed per rules version: a room replays old entries under the rules they were
 // accepted with. W = pairs kept per client, H = entries a client may stay silent before it is forgotten,
@@ -74,10 +76,19 @@ export const BLOB_PENDING_MS = 10 * 60_000;
 /** A blob's key and an image's `fileId`: a SHA-1 as exactly 40 lowercase hex characters (§ Blobs). */
 export const isSha1 = v => typeof v === "string" && /^[0-9a-f]{40}$/.test(v);
 
-/** The distinct blob hashes the image and video elements of these entries' ops name (§ Blobs, "References and purge"): deleted elements count (an undo brings them back). */
+/** A SHA-256 blob key (used for PLAST1 AST blobs): exactly 64 lowercase hex characters (§ Blobs). */
+export const isSha256 = v => typeof v === "string" && /^[0-9a-f]{64}$/.test(v);
+
+/** The distinct blob hashes the image/video elements and artboard ASTs of these entries' ops name (§ Blobs, "References and purge"): deleted elements count (an undo brings them back). */
 export function blobRefsOf(entries) {
   const out = new Set();
-  for (const e of entries) for (const el of e?.op?.elements ?? []) if ((el?.type === "image" || el?.type === "video") && isSha1(el.fileId)) out.add(el.fileId);
+  for (const e of entries) {
+    for (const el of e?.op?.elements ?? []) {
+      if ((el?.type === "image" || el?.type === "video") && isSha1(el.fileId)) out.add(el.fileId);
+      const ast = el?.customData?.artboard?.astSha256;
+      if (isSha256(ast)) out.add(ast);
+    }
+  }
   return [...out];
 }
 
@@ -248,6 +259,52 @@ function isValidTimeline(v) {
   return true;
 }
 
+const isPlainObj = v => {
+  if (!isObj(v)) return false;
+  const proto = Object.getPrototypeOf(v);
+  return proto === Object.prototype || proto === null;
+};
+
+/**
+ * Validate `appState.tokens`: a plain object with JSON-only leaves (string, finite number, boolean, null),
+ * at most MAX_TOKENS_DEPTH (4) levels deep (checked before stringifying), at most MAX_TOKENS_BYTES (16,384)
+ * UTF-8 bytes of JSON, optional `designMd` string, and no `__proto__`, `constructor` or `prototype` key at any level.
+ * @returns {string | null}
+ */
+export function tokensProblem(v) {
+  if (!isPlainObj(v)) return "tokens must be a plain object";
+  /** @type {Array<{ node: any, depth: number }>} */
+  const stack = [{ node: v, depth: 1 }];
+  while (stack.length) {
+    const { node, depth } = /** @type {{ node: any, depth: number }} */ (stack.pop());
+    if (depth > MAX_TOKENS_DEPTH) return `tokens nests at most ${MAX_TOKENS_DEPTH} levels deep`;
+    if (Array.isArray(node)) {
+      for (let i = 0; i < node.length; i++) {
+        if (!(i in node)) return "tokens may contain only JSON values";
+        const val = node[i];
+        if (val === null || typeof val === "string" || typeof val === "boolean" || (typeof val === "number" && Number.isFinite(val))) continue;
+        if (Array.isArray(val) || isPlainObj(val)) {
+          if (depth + 1 > MAX_TOKENS_DEPTH) return `tokens nests at most ${MAX_TOKENS_DEPTH} levels deep`;
+          stack.push({ node: val, depth: depth + 1 });
+        } else return "tokens may contain only JSON values";
+      }
+    } else {
+      for (const k of Object.getOwnPropertyNames(node)) {
+        if (k === "__proto__" || k === "constructor" || k === "prototype") return `tokens may not contain key ${JSON.stringify(k)}`;
+        const val = node[k];
+        if (depth === 1 && k === "designMd" && typeof val !== "string") return "tokens.designMd must be a string";
+        if (val === null || typeof val === "string" || typeof val === "boolean" || (typeof val === "number" && Number.isFinite(val))) continue;
+        if (Array.isArray(val) || isPlainObj(val)) {
+          if (depth + 1 > MAX_TOKENS_DEPTH) return `tokens nests at most ${MAX_TOKENS_DEPTH} levels deep`;
+          stack.push({ node: val, depth: depth + 1 });
+        } else return "tokens may contain only JSON values";
+      }
+    }
+  }
+  if (utf8Bytes(JSON.stringify(v)) > MAX_TOKENS_BYTES) return `tokens is limited to ${MAX_TOKENS_BYTES} bytes of UTF-8 JSON`;
+  return null;
+}
+
 // Board settings a patch may set (appState.herdr), each checked, so a patch can't put junk in front of
 // every client. Unknown keys are refused.
 const APP_KEYS = {
@@ -263,6 +320,7 @@ const APP_KEYS = {
   snap: v => typeof v === "boolean",
   timeline: isValidTimeline,
   moderation: v => moderationProblem(v) === null,
+  tokens: v => tokensProblem(v) === null,
 };
 export function appStateProblem(patch) {
   if (!isObj(patch)) return "appState must be an object";
@@ -271,6 +329,9 @@ export function appStateProblem(patch) {
     if (!Object.prototype.hasOwnProperty.call(APP_KEYS, k)) return `unknown board setting ${JSON.stringify(k)}`;
     if (k === "moderation") {
       const why = moderationProblem(v);
+      if (why) return why;
+    } else if (k === "tokens") {
+      const why = tokensProblem(v);
       if (why) return why;
     } else if (!APP_KEYS[k](v)) return `bad value for ${k}`;
   }

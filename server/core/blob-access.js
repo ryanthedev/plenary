@@ -21,36 +21,71 @@
 // limits). A blob the tenant already has costs nothing, even at the limit.
 
 import { b64url, unb64url, utf8, fromUtf8 } from "./auth/util.js";
-import { isId, isSha1, PortError } from "./ids.js";
+import { isId, isBlobKey, isSha256, PortError } from "./ids.js";
 import { quietLogger } from "./log.js";
-import { blobKind, videoKind, BLOB_MIME, MAX_BLOB_BYTES, MAX_VIDEO_BLOB_BYTES } from "../ports/blobs.js";
+import { blobKind, videoKind, BLOB_MIME, MAX_BLOB_BYTES, MAX_VIDEO_BLOB_BYTES, MAX_AST_BLOB_BYTES } from "../ports/blobs.js";
 
 export const TYPES = BLOB_MIME;
 export const DEFAULT_QUOTA_BYTES = 10 * 1024 ** 3;
+export const DEFAULT_CACHE_BYTES = 128 * 1024 * 1024;
 export const URL_TTL_MS = 5 * 60_000;
 const VERBS = ["GET", "PUT"];
 const MAX_TOKEN_CHARS = 1024;
 
 // A PortError from the adapter, as the code a client sees. Anything else is a bug or an outage: logged, "unavailable".
-const CODES = { "too-large": "too-large", "hash-mismatch": "hash-mismatch", "not-image": "not-image", "bad-entry": "bad-length" };
+const CODES = { "too-large": "too-large", "hash-mismatch": "hash-mismatch", "not-image": "not-image", "bad-ast": "bad-ast", "bad-entry": "bad-length" };
 
 /**
  * @param {{ blobs: { put: Function, get: Function, usage: Function }, key: Uint8Array, origin?: string,
- *           now?: () => number, quotaBytes?: number, ttlMs?: number, usageTtlMs?: number, log?: { error(msg: string, fields?: object): void } }} o
+ *           now?: () => number, quotaBytes?: number, cacheBytes?: number, ttlMs?: number, usageTtlMs?: number, log?: { error(msg: string, fields?: object): void } }} o
  *   usageTtlMs: a tenant's cached usage is read again when it is older than this (other nodes' puts and the reaper's deletes change it; default never, main.js passes the reap interval)
+ *   cacheBytes: in-memory LRU read cache bound in total bytes (default 128 MiB; 0 disables)
  *   key: ≥ 32 bytes (derive it from the shared key; never the key itself). origin: where browsers reach this server
  *   (PUBLIC_URL, no trailing slash); "" (the default) makes every URL the path /blobs/<token>, which the client resolves
  *   against the origin it connected to.
  */
-export function blobAccess({ blobs, key, origin = "", now = Date.now, quotaBytes = DEFAULT_QUOTA_BYTES, ttlMs = URL_TTL_MS, usageTtlMs = Infinity, log = quietLogger }) {
+export function blobAccess({ blobs, key, origin = "", now = Date.now, quotaBytes = DEFAULT_QUOTA_BYTES, cacheBytes = DEFAULT_CACHE_BYTES, ttlMs = URL_TTL_MS, usageTtlMs = Infinity, log = quietLogger }) {
   if (!blobs || typeof blobs.put !== "function" || typeof blobs.get !== "function" || typeof blobs.usage !== "function") throw new TypeError("blobAccess needs a Blobs port (put, get, usage)");
   if (!(key instanceof Uint8Array) || key.length < 32) throw new TypeError("blobAccess: key must be at least 32 bytes");
   if (typeof origin !== "string") throw new TypeError("blobAccess: origin must be a string");
   if (!Number.isFinite(quotaBytes) || quotaBytes < 0) throw new TypeError("blobAccess: quotaBytes must be a number ≥ 0");
+  if (!Number.isSafeInteger(cacheBytes) || cacheBytes < 0) throw new TypeError("blobAccess: cacheBytes must be a non-negative integer");
   const mac = crypto.subtle.importKey("raw", /** @type {BufferSource} */ (key), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
 
   /** @type {Map<string, { used: number, reserved: number, ready: Promise<void> | null, at: number, seq: number, sinceRead: number, reading: boolean }>} at: when the last read of usage answered; seq: the newest read's number; sinceRead: bytes put while it was in flight */
   const tenants = new Map();
+
+  /** @type {Map<string, { bytes: Uint8Array, type: string, kind: string }>} LRU keyed by `${tenant}/${sha1}`, oldest first */
+  const cache = new Map();
+  let cacheUsed = 0;
+  /** @type {Map<string, Promise<{ ok: true, bytes: Uint8Array, type: string, kind: string } | { ok: false, code: string }>>} single-flight miss fetches keyed by `${tenant}/${sha1}` */
+  const inFlight = new Map();
+  /** @type {Map<string, number>} per-tenant invalidation generation bumped on recount(tenant) so an in-flight read cannot refill a cleared cache */
+  const tenantGen = new Map();
+
+  function cacheGet(k) {
+    if (!cacheBytes) return null;
+    const hit = cache.get(k);
+    if (!hit) return null;
+    cache.delete(k);
+    cache.set(k, hit);
+    return hit;
+  }
+
+  function cacheSet(k, entry) {
+    const size = entry.bytes.byteLength;
+    if (!cacheBytes || size > cacheBytes) return;
+    const prev = cache.get(k);
+    if (prev) { cacheUsed -= prev.bytes.byteLength; cache.delete(k); }
+    while (cacheUsed + size > cacheBytes && cache.size > 0) {
+      const oldest = /** @type {string} */ (cache.keys().next().value);
+      const old = /** @type {{ bytes: Uint8Array }} */ (cache.get(oldest));
+      cacheUsed -= old.bytes.byteLength;
+      cache.delete(oldest);
+    }
+    cache.set(k, entry);
+    cacheUsed += size;
+  }
 
   /**
    * The signed claims of a token for `verb`, or { ok: false, code }.
@@ -70,7 +105,7 @@ export function blobAccess({ blobs, key, origin = "", now = Date.now, quotaBytes
       claims = JSON.parse(fromUtf8(body));
     } catch { return { ok: false, code: "bad-token" }; }
     const { tenant, board, sha1, exp } = claims ?? {};
-    if (!isId(tenant) || !isId(board) || !isSha1(sha1) || !VERBS.includes(claims.verb) || !Number.isFinite(exp) || exp <= now()) return { ok: false, code: "bad-token" };
+    if (!isId(tenant) || !isId(board) || !isBlobKey(sha1) || !VERBS.includes(claims.verb) || !Number.isFinite(exp) || exp <= now()) return { ok: false, code: "bad-token" };
     if (claims.user !== undefined && (typeof claims.user !== "string" || !claims.user || claims.user.length > 128)) return { ok: false, code: "bad-token" };
     if (claims.verb !== verb) return { ok: false, code: "wrong-verb" };
     return { ok: true, tenant, board, sha1, user: claims.user ?? null };
@@ -103,16 +138,71 @@ export function blobAccess({ blobs, key, origin = "", now = Date.now, quotaBytes
   /** @returns {{ ok: false, code: string }} */
   const unavailable = (what, tenant, err) => { log.error(`blob ${what} failed`, { tenant, code: err?.code, err }); return { ok: false, code: "unavailable" }; };
 
+  /** @returns {Promise<{ ok: true, bytes: Uint8Array, type: string, kind: string } | { ok: false, code: string }>} */
+  function fetchBlob(tenant, sha1) {
+    const k = `${tenant}/${sha1}`;
+    const hit = cacheGet(k);
+    if (hit) return Promise.resolve({ ok: true, bytes: hit.bytes, type: hit.type, kind: hit.kind });
+    const pending = inFlight.get(k);
+    if (pending) return pending;
+    const gen = tenantGen.get(tenant) ?? 0;
+    /** @type {Promise<{ ok: true, bytes: Uint8Array, type: string, kind: string } | { ok: false, code: string }>} */
+    const p = (async () => {
+      try {
+        const bytes = await blobs.get(tenant, sha1);
+        if (!bytes) return /** @type {const} */ ({ ok: false, code: "not-found" });
+        const kind = blobKind(bytes);
+        if (!kind) return unavailable("get", tenant, new PortError("not-image", "a stored blob is not a supported image, video, or AST"));
+        const entry = { bytes, type: TYPES[kind], kind };
+        if ((tenantGen.get(tenant) ?? 0) === gen) cacheSet(k, entry);
+        return /** @type {{ ok: true, bytes: Uint8Array, type: string, kind: string }} */ ({ ok: true, bytes, type: entry.type, kind });
+      } catch (err) { return unavailable("get", tenant, err); }
+    })().finally(() => { inFlight.delete(k); });
+    inFlight.set(k, p);
+    return p;
+  }
+
   return {
-    /** The tenant's quota count is stale (blobs were deleted): the next put reads `usage` again. A put in flight finishes against the old count, which only errs towards refusing. */
-    recount(tenant) { const st = tenants.get(tenant); if (st) st.ready = null; },
+    /** The tenant's quota count is stale (blobs were deleted): the next put reads `usage` again, and this tenant's cached read entries on this node are dropped. */
+    recount(tenant) {
+      tenantGen.set(tenant, (tenantGen.get(tenant) ?? 0) + 1);
+      const st = tenants.get(tenant);
+      if (st) st.ready = null;
+      const prefix = `${tenant}/`;
+      for (const [k, entry] of cache) {
+        if (k.startsWith(prefix)) {
+          cacheUsed -= entry.bytes.byteLength;
+          cache.delete(k);
+        }
+      }
+    },
 
     /** The claims of a token for `verb`, or { ok: false, code }: the HTTP adapter checks it before it reads a body. */
     verify,
 
+    /** True when `token` is a valid GET token whose blob is currently in the in-memory read cache (no I/O, no LRU mutation). */
+    async isCached(token) {
+      if (!cacheBytes) return false;
+      const v = await verify(token, "GET");
+      if (!v.ok || "code" in v) return false;
+      return cache.has(`${v.tenant}/${v.sha1}`);
+    },
+
+    /** Cache lookup for an already-verified (tenant, sha1); updates LRU recency on hit, returns null on miss. */
+    peek(tenant, sha1) {
+      const hit = cacheGet(`${tenant}/${sha1}`);
+      return hit ? { ok: true, bytes: hit.bytes, type: hit.type, kind: hit.kind } : null;
+    },
+
+    /** Read for an already-verified (tenant, sha1), sharing an in-flight miss fetch when one is running. */
+    getVerified: fetchBlob,
+
+    /** Cache telemetry (used by tests/diagnostics). */
+    cacheStats: () => ({ entries: cache.size, bytes: cacheUsed, maxBytes: cacheBytes }),
+
     /** A signed URL for (tenant, board, sha1, verb); `user` (the requester, a string) rides in the token so the HTTP side can cap one user's uploads. The caller has checked the role. */
     async url(tenant, board, sha1, verb, user = null) {
-      if (!isId(tenant) || !isId(board) || !isSha1(sha1) || !VERBS.includes(verb)) throw new PortError("bad-id", "bad blob url scope");
+      if (!isId(tenant) || !isId(board) || !isBlobKey(sha1) || !VERBS.includes(verb)) throw new PortError("bad-id", "bad blob url scope");
       if (user !== null && (typeof user !== "string" || !user || user.length > 128)) throw new PortError("bad-id", "bad blob url user");
       const payload = b64url(utf8(JSON.stringify({ tenant, board, sha1, verb, ...(user !== null ? { user } : {}), exp: now() + ttlMs })));
       return `${origin}/blobs/${payload}.${b64url(await crypto.subtle.sign("HMAC", await mac, utf8("b1." + payload)))}`;
@@ -123,12 +213,14 @@ export function blobAccess({ blobs, key, origin = "", now = Date.now, quotaBytes
       const v = await verify(token, "PUT");
       if (!v.ok || "code" in v) return "code" in v ? v : { ok: false, code: "bad-token" };
       if (!(bytes instanceof Uint8Array) || !bytes.byteLength) return { ok: false, code: "bad-length" };
-      if (bytes.byteLength > (videoKind(bytes) ? MAX_VIDEO_BLOB_BYTES : MAX_BLOB_BYTES)) return { ok: false, code: "too-large" };
+      const maxBytes = isSha256(v.sha1) ? MAX_AST_BLOB_BYTES : (videoKind(bytes) ? MAX_VIDEO_BLOB_BYTES : MAX_BLOB_BYTES);
+      if (bytes.byteLength > maxBytes) return { ok: false, code: "too-large" };
       let st;
       try { st = await seed(v.tenant); } catch (err) { return unavailable("usage", v.tenant, err); }
       const n = bytes.byteLength;
       if (st.used + st.reserved + n > quotaBytes) {
         // Over, but a blob the tenant already holds costs nothing: look before refusing (rare: only at the limit).
+        // Always reads the Blobs port directly, never the in-memory read cache.
         try { if (await blobs.get(v.tenant, v.sha1)) return { ok: true, created: false }; } catch (err) { return unavailable("get", v.tenant, err); }
         return { ok: false, code: "quota" };
       }
@@ -142,17 +234,11 @@ export function blobAccess({ blobs, key, origin = "", now = Date.now, quotaBytes
       } finally { st.reserved -= n; }
     },
 
-    /** @returns {Promise<{ ok: true, bytes: Uint8Array, type: string } | { ok: false, code: string }>} */
+    /** @returns {Promise<{ ok: true, bytes: Uint8Array, type: string, kind: string } | { ok: false, code: string }>} */
     async get(token) {
       const v = await verify(token, "GET");
       if (!v.ok || "code" in v) return "code" in v ? v : { ok: false, code: "bad-token" };
-      try {
-        const bytes = await blobs.get(v.tenant, v.sha1);
-        if (!bytes) return { ok: false, code: "not-found" };
-        const kind = blobKind(bytes);
-        if (!kind) return unavailable("get", v.tenant, new PortError("not-image", "a stored blob is not a supported image or video"));
-        return { ok: true, bytes, type: TYPES[kind] };
-      } catch (err) { return unavailable("get", v.tenant, err); }
+      return fetchBlob(v.tenant, v.sha1);
     },
   };
 }

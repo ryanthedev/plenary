@@ -1,8 +1,13 @@
 // The blob path of the server (PROTOCOL.md § Blobs): the gateway's `blob` request over a real socket and the
 // `/blobs/<token>` HTTP route, with real roles (test/server/rig.js). The unit rules (signing, quota) are in blob-access.test.js.
 import { test, expect, afterAll } from "bun:test";
+import { createHash } from "node:crypto";
 import { rig, tokenOf } from "./rig.js";
-import { cleanup, fakePng, sha1, until } from "./helpers.js";
+import { cleanup, deferred, fakePng, sha1, until } from "./helpers.js";
+import { MAX_AST_BLOB_BYTES } from "../../server/ports/blobs.js";
+
+const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
+const plast1 = json => new TextEncoder().encode("PLAST1\0" + json);
 
 afterAll(cleanup);
 const SIG = "a".repeat(40);
@@ -92,7 +97,7 @@ test("HTTP: put 201 then 200, get 200 with type, nosniff, no-store; the bytes ro
   expect(g.status).toBe(200);
   expect(g.headers.get("content-type")).toBe("image/png");
   expect(g.headers.get("x-content-type-options")).toBe("nosniff");
-  expect(g.headers.get("cache-control")).toBe("no-store");
+  expect(g.headers.get("cache-control")).toBe("private, max-age=300, immutable");
   expect(g.headers.get("content-security-policy")).toContain("sandbox");
   expect(new Uint8Array(await g.arrayBuffer())).toEqual(bytes);
   expect((await ask(s, sha1(fakePng(30, 2)))).url).toBeTruthy();
@@ -293,4 +298,166 @@ test("HTTP Range requests on /blobs/: 206, 416 with security headers, bytes=0-, 
   expect(rHead.status).toBe(200);
   expect(rHead.headers.get("content-length")).toBe("64");
   expect(rHead.headers.get("accept-ranges")).toBe("bytes");
+  expect(rHead.headers.get("content-disposition")).toBeNull();
+});
+
+test("Slice 2 PLAST1 AST blobs over HTTP: 201/200, GET headers, 413 before body read, 422 hash-mismatch/bad-ast, 415 not-image, HTML/SVG refused under both key lengths", async () => {
+  const r = await rig({ limits: { blobRate: 1e6, blobPutsPerMin: 1e6 } }), s = await as(r, "editor");
+  const putUrl = async h => r.server.url + "/blobs/" + tok((await ask(s, h, true)).url);
+  const getUrl = async h => r.server.url + "/blobs/" + tok((await ask(s, h)).url);
+
+  // Valid PLAST1: 201 then 200; GET returns exact bytes with octet-stream + attachment + nosniff + sandbox CSP.
+  const ast = plast1(JSON.stringify({ kind: "artboard", nodes: [{ id: "n1" }] }));
+  const h = sha256(ast);
+  expect((await fetch(await putUrl(h), { method: "PUT", body: ast })).status).toBe(201);
+  expect((await fetch(await putUrl(h), { method: "PUT", body: ast })).status).toBe(200);
+  const g = await fetch(await getUrl(h));
+  expect(g.status).toBe(200);
+  expect(g.headers.get("content-type")).toBe("application/octet-stream");
+  expect(g.headers.get("content-disposition")).toBe("attachment");
+  expect(g.headers.get("x-content-type-options")).toBe("nosniff");
+  expect(g.headers.get("content-security-policy")).toBe("default-src 'none'; sandbox");
+  expect(new Uint8Array(await g.arrayBuffer())).toEqual(ast);
+
+  // Image responses have no Content-Disposition.
+  const png = fakePng(120, 4), hp = sha1(png);
+  expect((await fetch(await putUrl(hp), { method: "PUT", body: png })).status).toBe(201);
+  const gp = await fetch(await getUrl(hp));
+  expect(gp.status).toBe(200);
+  expect(gp.headers.get("content-disposition")).toBeNull();
+
+  // Over 1 MiB: refused 413 from Content-Length BEFORE the body is read (stalledPut sends only 10 bytes!).
+  const overToken = tok((await ask(s, "f".repeat(64), true)).url);
+  const overStalled = await stalledPut(r, overToken, MAX_AST_BLOB_BYTES + 1, 10);
+  await until(() => overStalled.reply().startsWith("HTTP/1.1 413"), "413 before body is read");
+  expect(overStalled.reply()).toContain("too-large");
+  overStalled.end();
+
+  // Wrong hash -> 422 hash-mismatch.
+  const wrongHash = await fetch(await putUrl("0".repeat(64)), { method: "PUT", body: ast });
+  expect([wrongHash.status, (await wrongHash.json()).error]).toEqual([422, "hash-mismatch"]);
+
+  // Invalid JSON and excess depth -> 422 bad-ast (never 503).
+  const badJson = plast1("{not json");
+  const rBadJson = await fetch(await putUrl(sha256(badJson)), { method: "PUT", body: badJson });
+  expect([rBadJson.status, (await rBadJson.json()).error]).toEqual([422, "bad-ast"]);
+  const deepAst = plast1("[".repeat(33) + "]".repeat(33));
+  const rDeep = await fetch(await putUrl(sha256(deepAst)), { method: "PUT", body: deepAst });
+  expect([rDeep.status, (await rDeep.json()).error]).toEqual([422, "bad-ast"]);
+
+  // Wrong type for key length -> 415 not-image.
+  const pngAs64 = await fetch(await putUrl(sha256(png)), { method: "PUT", body: png });
+  expect([pngAs64.status, (await pngAs64.json()).error]).toEqual([415, "not-image"]);
+  const astAs40 = await fetch(await putUrl(sha1(ast)), { method: "PUT", body: ast });
+  expect([astAs40.status, (await astAs40.json()).error]).toEqual([415, "not-image"]);
+
+  // Correctly hashed HTML and SVG -> 415 under BOTH 40-hex and 64-hex.
+  for (const raw of ["<!doctype html><html><script>alert(1)</script></html>", '<svg xmlns="http://www.w3.org/2000/svg"><script/></svg>']) {
+    const bytes = new TextEncoder().encode(raw);
+    const r40 = await fetch(await putUrl(sha1(bytes)), { method: "PUT", body: bytes });
+    expect([r40.status, (await r40.json()).error]).toEqual([415, "not-image"]);
+    const r64 = await fetch(await putUrl(sha256(bytes)), { method: "PUT", body: bytes });
+    expect([r64.status, (await r64.json()).error]).toEqual([415, "not-image"]);
+  }
+});
+
+test("Slice 3 concurrency: MAX_CONCURRENT_GETS applies only to misses, single-flight shares one blobs.get and slot, released on ok/not-found/error", async () => {
+  const gates = new Map();
+  let getCalls = 0, failHash = null;
+  const r = await rig({
+    server: { blobHttp: { maxGets: 1 } },
+    wrapBlobs: b => ({
+      ...b,
+      get: async (tenant, h) => {
+        getCalls++;
+        const g = gates.get(h);
+        if (g) await g.promise;
+        if (h === failHash) throw new Error("boom");
+        return b.get(tenant, h);
+      },
+    }),
+  });
+  const s = await as(r, "editor");
+  const putUrl = async h => r.server.url + "/blobs/" + tok((await ask(s, h, true)).url);
+  const getUrl = async h => r.server.url + "/blobs/" + tok((await ask(s, h)).url);
+
+  const a = fakePng(200, 1), b = fakePng(200, 2), c = fakePng(200, 3);
+  const ha = sha1(a), hb = sha1(b), hc = sha1(c);
+  expect((await fetch(await putUrl(ha), { method: "PUT", body: a })).status).toBe(201);
+  expect((await fetch(await putUrl(hb), { method: "PUT", body: b })).status).toBe(201);
+  expect((await fetch(await putUrl(hc), { method: "PUT", body: c })).status).toBe(201);
+
+  // Warm cache for A (200 + immutable cache-control).
+  const ga = await getUrl(ha), gb = await getUrl(hb), gc = await getUrl(hc);
+  const warm = await fetch(ga);
+  expect([warm.status, warm.headers.get("cache-control")]).toEqual([200, "private, max-age=300, immutable"]);
+  expect(getCalls).toBe(1);
+
+  // Hold the single miss slot on B; start TWO concurrent misses for B -> share 1 slot & 1 blobs.get!
+  const gateB = deferred();
+  gates.set(hb, gateB);
+  const pB1 = fetch(gb), pB2 = fetch(gb);
+  await until(() => getCalls === 2, "B miss in flight");
+
+  // While the miss slot is held:
+  // 1) Cached GET for A still returns 200 (and HEAD + Range work from cache too).
+  const cachedA = await fetch(ga);
+  expect([cachedA.status, cachedA.headers.get("cache-control")]).toEqual([200, "private, max-age=300, immutable"]);
+  const rangeA = await fetch(ga, { headers: { range: "bytes=0-15" } });
+  expect([rangeA.status, rangeA.headers.get("cache-control"), rangeA.headers.get("content-range")]).toEqual([206, "private, max-age=300, immutable", "bytes 0-15/200"]);
+  const headA = await fetch(ga, { method: "HEAD" });
+  expect([headA.status, headA.headers.get("cache-control"), headA.headers.get("content-length")]).toEqual([200, "private, max-age=300, immutable", "200"]);
+  // 2) Miss for a DIFFERENT key (C) gets 503 busy with no-store.
+  const busyC = await fetch(gc);
+  expect([busyC.status, (await busyC.json()).error, busyC.headers.get("cache-control")]).toEqual([503, "busy", "no-store"]);
+
+  // Release B: both concurrent callers get 200 from the single blobs.get, and the slot is freed.
+  gateB.resolve();
+  gates.delete(hb);
+  const [rb1, rb2] = await Promise.all([pB1, pB2]);
+  expect([rb1.status, rb2.status, getCalls]).toEqual([200, 200, 2]);
+
+  // Slot is also released on not-found (404 no-store) and error (503 no-store).
+  const missingUrl = await getUrl("9".repeat(40));
+  const r404 = await fetch(missingUrl);
+  expect([r404.status, r404.headers.get("cache-control")]).toEqual([404, "no-store"]);
+  failHash = hc;
+  const r503 = await fetch(gc);
+  expect([r503.status, r503.headers.get("cache-control")]).toEqual([503, "no-store"]);
+  failHash = null;
+  // Slot was released after both 404 and 503, so C succeeds now.
+  expect((await fetch(gc)).status).toBe(200);
+});
+
+test("Slice 3 rate limit: cached GET/HEAD bypass apiLimiter, while uncached GETs, bad tokens and PUTs beyond burst return 429 no-store", async () => {
+  const r = await rig({ server: { rateLimit: { apiBurst: 3, apiRefillPerSec: 0.0001 } } });
+  const s = await as(r, "editor");
+  const putUrl = async h => r.server.url + "/blobs/" + tok((await ask(s, h, true)).url);
+  const getUrl = async h => r.server.url + "/blobs/" + tok((await ask(s, h)).url);
+
+  const a = fakePng(150, 10), b = fakePng(150, 11);
+  const ha = sha1(a), hb = sha1(b);
+  // 1st token spent: PUT a
+  expect((await fetch(await putUrl(ha), { method: "PUT", body: a })).status).toBe(201);
+  // 2nd token spent: cold GET a (warms cache)
+  const ga = await getUrl(ha);
+  expect((await fetch(ga)).status).toBe(200);
+
+  // Beyond the burst (10 cached GETs + 5 cached HEADs): ALL return 200, taking nothing from apiLimiter.
+  for (let i = 0; i < 10; i++) expect((await fetch(ga)).status).toBe(200);
+  for (let i = 0; i < 5; i++) expect((await fetch(ga, { method: "HEAD" })).status).toBe(200);
+
+  // 3rd (last) token spent: uncached GET for missing hash -> 404
+  const gb = await getUrl(hb);
+  expect((await fetch(gb)).status).toBe(404);
+
+  // Now apiLimiter is exhausted (burst 3 spent): uncached GET, bad token, and PUT all return 429 with Cache-Control: no-store.
+  const rlMiss = await fetch(gb);
+  expect([rlMiss.status, rlMiss.headers.get("cache-control")]).toEqual([429, "no-store"]);
+  const rlBad = await fetch(r.server.url + "/blobs/bad.token");
+  expect([rlBad.status, rlBad.headers.get("cache-control")]).toEqual([429, "no-store"]);
+  const rlPut = await fetch(await putUrl(hb), { method: "PUT", body: b });
+  expect([rlPut.status, rlPut.headers.get("cache-control")]).toEqual([429, "no-store"]);
+  // Even while exhausted, a cached GET still returns 200!
+  expect((await fetch(ga)).status).toBe(200);
 });

@@ -27,14 +27,15 @@ const EMPTY = { seq: 0, id: null, by: null, at: null, streams: { board: { elemen
 /**
  * @param {{ tenant: string, board: string, store: Pick<import("../ports/store.js").Store, "read"|"getCheckpoint"|"epoch">, bus: Pick<import("../ports/bus.js").Bus, "subscribe">, onLive: (e: { from: number, to: number, at?: number, data: string }) => void,
  *   log?: { info?(msg: string, f?: object): void, warn(msg: string, f?: object): void, error(msg: string, f?: object): void },
- *   codec?: { encode(v: any): any, decode(v: any): any }, deflate?: ((data: string | Uint8Array) => Promise<Uint8Array | null>) | null, pollMs?: number, chunkBytes?: number, pageSize?: number, pageBytes?: number, rebaseEvery?: number, rebaseBytes?: number, zSlack?: number, random?: () => number, now?: () => number, timers?: Record<string, any> }} o
+ *   codec?: { encode(v: any): any, decode(v: any): any }, deflate?: ((data: string | Uint8Array) => Promise<Uint8Array | null>) | null, gzip?: ((data: string | Uint8Array) => Promise<Uint8Array | null>) | null, pollMs?: number, chunkBytes?: number, pageSize?: number, pageBytes?: number, rebaseEvery?: number, rebaseBytes?: number, zSlack?: number, random?: () => number, now?: () => number, timers?: Record<string, any> }} o
  *   deflate: compresses one catch-up text once (PROTOCOL.md § Joining); absent, or answering null for a frame, joiners get it plain.
+ *   gzip: asynchronously gzips the base snapshot once per base for HTTP snapshot serving (F9); absent, HTTP snapshots go plain.
  *   zSlack: bytes of new entries after which the open last chunk's compressed prefix is made again (default 16 KiB).
  *   random: the backoff's jitter source, [0, 1) (tests pass a fixed one).
  *   now, timers: the clock and the `setInterval`/`clearInterval` of the silence poll (tests pass a virtual clock).
  *   onLive: called for every run of new resolved entries, in seq order, with the encoded `entries` frame.
  */
-export function boardFeed({ tenant, board, store, bus, onLive, log = quietLogger, codec = jsonCodec, deflate = null, pollMs = 5_000, chunkBytes = 1024 * 1024,
+export function boardFeed({ tenant, board, store, bus, onLive, log = quietLogger, codec = jsonCodec, deflate = null, gzip = null, pollMs = 5_000, chunkBytes = 1024 * 1024,
   pageSize = 1_000, pageBytes = 4 * 1024 * 1024, rebaseEvery = 1_000, rebaseBytes = 4 * 1024 * 1024, zSlack = 16 * 1024, random = Math.random, now = Date.now, timers = globalThis }) {
   const { setInterval, clearInterval } = timers;
   const key = `${tenant}/${board}`;
@@ -218,20 +219,27 @@ export function boardFeed({ tenant, board, store, bus, onLive, log = quietLogger
     return chunks;
   }
 
-  /** The base snapshot, encoded once per base and lazily gzipped for HTTP snapshot serving (F9). */
+  /** The base snapshot, encoded once per base and lazily gzipped asynchronously for HTTP snapshot serving (F9). */
   self.snapshot = () => {
     if (!self.snap) {
       const data = codec.encode(snapshotOf(self.base));
-      self.snap = { seq: self.base.seq, data, bytes: utf8Length(data), shared: `${key}/s${self.base.seq}`, gz: null };
+      self.snap = { seq: self.base.seq, data, bytes: utf8Length(data), shared: `${key}/s${self.base.seq}`, gz: null, gzp: null };
     }
+    const snap = self.snap;
     return {
-      seq: self.snap.seq,
-      data: self.snap.data,
-      bytes: self.snap.bytes,
+      seq: snap.seq,
+      data: snap.data,
+      bytes: snap.bytes,
       gzip: () => {
-        if (!self.snap.gz && typeof Bun !== "undefined" && typeof Bun.gzipSync === "function")
-          self.snap.gz = Bun.gzipSync(Buffer.from(self.snap.data, "utf8"));
-        return self.snap.gz;
+        if (snap.gz) return Promise.resolve(snap.gz);
+        if (!gzip) return Promise.resolve(null);
+        if (!snap.gzp) {
+          snap.gzp = Promise.resolve().then(() => gzip(snap.data)).then(
+            z => { snap.gzp = null; if (z) snap.gz = z; return z ?? null; },
+            err => { snap.gzp = null; log.warn("feed: snapshot gzip failed; serving plain", { tenant, board, seq: snap.seq, err }); return null; },
+          );
+        }
+        return snap.gzp;
       },
     };
   };

@@ -7,6 +7,7 @@ import { randomId } from "./auth/util.js";
 
 const CLUSTER = /^c-[a-z0-9]{16}$/;
 const SHA1 = /^[0-9a-f]{40}$/;
+const SHA256 = /^[0-9a-f]{64}$/;
 
 /** Is this a tenant, board or gateway id? */
 export const isId = v => typeof v === "string" && ID.test(v);
@@ -16,6 +17,10 @@ export const isClusterId = v => typeof v === "string" && CLUSTER.test(v);
 export const mintClusterId = () => "c-" + randomId(16);
 /** Is this a lowercase hex SHA-1? */
 export const isSha1 = v => typeof v === "string" && SHA1.test(v);
+/** Is this a lowercase hex SHA-256? */
+export const isSha256 = v => typeof v === "string" && SHA256.test(v);
+/** Is this a valid blob key (40-hex SHA-1 for media, or 64-hex SHA-256 for PLAST1 AST blobs)? */
+export const isBlobKey = v => typeof v === "string" && (SHA1.test(v) || SHA256.test(v));
 
 export class PortError extends Error {
   /** @param {string} code e.g. "conflict", "bad-id", "too-large", "hash-mismatch", "not-image", "bad-entry", "closed" */

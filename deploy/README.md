@@ -310,7 +310,8 @@ Pictures: with `S3_ENDPOINT` set (all five `S3_*` required) their bytes go to th
 **refuses to start** (another node could not read what this one stored); `PLENARY_BLOBS=local-disk` opts a cluster with
 a single gateway into the node's own disk (the start warns). Signed picture URLs are keyed from `COOKIE_KEY` (same on
 every node) and name `PUBLIC_URL` when it is set. `PLENARY_BLOB_QUOTA_BYTES` sets the per-tenant limit (default 10 GiB;
-enforced per node, see PROTOCOL.md Known limits). A gateway node deletes the pictures no board references any more (the board was purged from Trash, and 60 minutes passed) every `PLENARY_BLOB_REAP_MS` (default 600000; 1000 to 86400000); with `PLENARY_BLOBS=local-disk` run it on the node whose disk holds the pictures (the one gateway).
+enforced per node, see PROTOCOL.md Known limits). `PLENARY_BLOB_CACHE_BYTES` sets each gateway node's in-memory LRU
+read cache for `GET /blobs/*` (default `134217728`, 128 MiB; `0` disables). A gateway node deletes the pictures no board references any more (the board was purged from Trash, and 60 minutes passed) every `PLENARY_BLOB_REAP_MS` (default 600000; 1000 to 86400000); with `PLENARY_BLOBS=local-disk` run it on the node whose disk holds the pictures (the one gateway).
 
 Put the four required secrets in `deploy/.env` (git-ignored) or your shell, with your own values. Use letters and
 digits for `POSTGRES_PASSWORD`, because it goes into `DATABASE_URL` unescaped. `COOKIE_KEY` is one value that Compose

@@ -7,9 +7,10 @@
 //   GET  200 bytes with the sniffed type, nosniff, no-store; 404 not-found
 // Anything else on /blobs/ is 404 (an unknown path) or 405 (a verb the route doesn't have).
 
-import { MAX_VIDEO_BLOB_BYTES, parseByteRange } from "../../ports/blobs.js";
+import { MAX_VIDEO_BLOB_BYTES, MAX_AST_BLOB_BYTES, parseByteRange } from "../../ports/blobs.js";
+import { isSha256 } from "../../core/ids.js";
 
-const STATUS = { "bad-token": 401, "wrong-verb": 405, "bad-length": 400, "too-large": 413, "not-image": 415, "hash-mismatch": 422, quota: 507, "not-found": 404, unavailable: 503 };
+const STATUS = { "bad-token": 401, "wrong-verb": 405, "bad-length": 400, "too-large": 413, "not-image": 415, "hash-mismatch": 422, "bad-ast": 422, quota: 507, "not-found": 404, unavailable: 503 };
 const json = (status, body, headers = {}) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store", ...headers } });
 const fail = code => json(STATUS[code] ?? 500, { error: code }, code === "wrong-verb" ? { allow: "GET, PUT" } : {});
 
@@ -54,7 +55,7 @@ const busy = () => json(503, { error: "busy" }, { "retry-after": "2" });
  */
 export function blobRoutes({ access, maxPuts = MAX_CONCURRENT_PUTS, maxPutsPerUser = MAX_PUTS_PER_USER, maxGets = MAX_CONCURRENT_GETS, bodyDeadlineMs = BODY_DEADLINE_MS, timers = { set: (f, ms) => setTimeout(f, ms), clear: h => clearTimeout(h) } }) {
   let puts = 0, gets = 0;
-  const byUser = new Map(), tokens = new Set();
+  const byUser = new Map(), tokens = new Set(), inFlightGets = new Map();
   return {
     /** @returns {Promise<Response | undefined>} undefined when the path isn't ours. */
     async handle(req, url) {
@@ -62,41 +63,55 @@ export function blobRoutes({ access, maxPuts = MAX_CONCURRENT_PUTS, maxPutsPerUs
       const token = url.pathname.slice("/blobs/".length);
       if (!token || token.includes("/")) return json(404, { error: "not-found" });
       if (req.method === "GET" || req.method === "HEAD") {
-        if (gets >= maxGets) return busy();
-        gets++;
-        try {
-          const r = await access.get(token);
-          if (!r.ok || "code" in r) return fail("code" in r ? r.code : "unavailable");
-          const baseHeaders = {
-            "accept-ranges": "bytes",
-            "x-content-type-options": "nosniff",
-            "cache-control": "no-store",
-            "content-security-policy": "default-src 'none'; sandbox",
-          };
-          const parsedRange = req.method === "GET" ? parseByteRange(req.headers.get("range"), r.bytes.byteLength) : null;
-          if (parsedRange) {
-            if (parsedRange.unsatisfiable) {
-              return new Response(null, { status: 416, headers: { ...baseHeaders, "content-range": `bytes */${r.bytes.byteLength}` } });
-            }
-            const { start, end } = parsedRange;
-            const slice = r.bytes.subarray(start, end + 1);
-            return new Response(/** @type {BodyInit} */ (slice), {
-              status: 206,
-              headers: {
-                ...baseHeaders,
-                "content-type": r.type,
-                "content-length": String(slice.byteLength),
-                "content-range": `bytes ${start}-${end}/${r.bytes.byteLength}`,
-              },
-            });
+        // Verify token before any cache lookup or miss slot reservation.
+        const v = await access.verify(token, "GET");
+        if (!v.ok || "code" in v) return fail("code" in v ? v.code : "bad-token");
+        let r = access.peek(v.tenant, v.sha1);
+        if (!r) {
+          const key = `${v.tenant}/${v.sha1}`;
+          let pending = inFlightGets.get(key);
+          if (!pending) {
+            if (gets >= maxGets) return busy();
+            gets++;
+            pending = Promise.resolve()
+              .then(() => access.getVerified(v.tenant, v.sha1))
+              .finally(() => { inFlightGets.delete(key); gets--; });
+            inFlightGets.set(key, pending);
           }
-          return new Response(req.method === "HEAD" ? null : /** @type {BodyInit} */ (r.bytes), {
-            status: 200,
-            headers: { ...baseHeaders, "content-type": r.type, "content-length": String(r.bytes.byteLength) },
-          });
-        } finally {
-          gets--;
+          r = await pending;
         }
+        if (!r.ok || "code" in r) return fail("code" in r ? r.code : "unavailable");
+        const baseHeaders = {
+          "accept-ranges": "bytes",
+          "x-content-type-options": "nosniff",
+          "content-security-policy": "default-src 'none'; sandbox",
+        };
+        const okHeaders = {
+          ...baseHeaders,
+          "cache-control": "private, max-age=300, immutable",
+          ...(r.kind === "ast" ? { "content-disposition": "attachment" } : {}),
+        };
+        const parsedRange = req.method === "GET" ? parseByteRange(req.headers.get("range"), r.bytes.byteLength) : null;
+        if (parsedRange) {
+          if (parsedRange.unsatisfiable) {
+            return new Response(null, { status: 416, headers: { ...baseHeaders, "cache-control": "no-store", "content-range": `bytes */${r.bytes.byteLength}` } });
+          }
+          const { start, end } = parsedRange;
+          const slice = r.bytes.subarray(start, end + 1);
+          return new Response(/** @type {BodyInit} */ (slice), {
+            status: 206,
+            headers: {
+              ...okHeaders,
+              "content-type": r.type,
+              "content-length": String(slice.byteLength),
+              "content-range": `bytes ${start}-${end}/${r.bytes.byteLength}`,
+            },
+          });
+        }
+        return new Response(req.method === "HEAD" ? null : /** @type {BodyInit} */ (r.bytes), {
+          status: 200,
+          headers: { ...okHeaders, "content-type": r.type, "content-length": String(r.bytes.byteLength) },
+        });
       }
       if (req.method === "PUT") {
         const v = await access.verify(token, "PUT");     // before a byte of body is read: no token, no upload
@@ -105,7 +120,8 @@ export function blobRoutes({ access, maxPuts = MAX_CONCURRENT_PUTS, maxPutsPerUs
         if (!raw || !/^\d{1,12}$/.test(raw) || req.headers.has("transfer-encoding")) return fail("bad-length");
         const len = Number(raw);
         if (!len) return fail("bad-length");
-        if (len > MAX_VIDEO_BLOB_BYTES) return fail("too-large");
+        const maxLen = isSha256(v.sha1) ? MAX_AST_BLOB_BYTES : MAX_VIDEO_BLOB_BYTES;
+        if (len > maxLen) return fail("too-large");
         // Key by user alone across all tenants/boards so creating multiple personal orgs cannot multiply upload slots.
         const who = v.user === null ? `${v.tenant}/` : v.user, cap = v.user === null ? 1 : maxPutsPerUser;
         if (tokens.has(token)) return json(409, { error: "in-flight" });

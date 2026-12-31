@@ -8,6 +8,10 @@
 
 import { isId } from "../../core/ids.js";
 import { quietLogger } from "../../core/log.js";
+import { b64url } from "../../core/auth/util.js";
+
+const SAFE_NONCE_RE = /^[A-Za-z0-9+/_-]+={0,2}$/;
+const mintNonce = () => b64url(crypto.getRandomValues(new Uint8Array(16)));
 
 const DEFAULT_OEMBED_WIDTH = 800;
 const DEFAULT_OEMBED_HEIGHT = 500;
@@ -89,16 +93,21 @@ export function buildFrameAncestorsDirective(allowAncestors) {
 
 /**
  * Build the full Content-Security-Policy header for `/embed/:board`.
+ * Callable with one argument (`allowAncestors`) or with an optional per-response script `nonce`.
  * @param {readonly string[] | null | undefined} allowAncestors
+ * @param {string} [nonce]
  * @returns {string}
  */
-export function buildEmbedCsp(allowAncestors) {
+export function buildEmbedCsp(allowAncestors, nonce) {
   const frameAncestors = buildFrameAncestorsDirective(allowAncestors);
+  const scriptSrc = typeof nonce === "string" && SAFE_NONCE_RE.test(nonce)
+    ? `script-src 'self' 'nonce-${nonce}'`
+    : "script-src 'self'";
   return [
     "default-src 'self'",
-    "script-src 'self' 'unsafe-inline'",
+    scriptSrc,
     "style-src 'self' 'unsafe-inline'",
-    "img-src 'self' data: blob: https:",
+    "img-src 'self' data: blob:",
     "connect-src 'self' ws: wss:",
     "object-src 'none'",
     "base-uri 'none'",
@@ -170,7 +179,7 @@ function extractBoardFromUrl(targetUrl) {
 }
 
 /** Render the minimal, chrome-free read-only iframe HTML shell. */
-function renderEmbedShellHtml({ board, title, description, canonicalUrl, oembedUrl, imageUrl, token, wsPath = "/ws" }) {
+function renderEmbedShellHtml({ board, title, description, canonicalUrl, oembedUrl, imageUrl, token, nonce, wsPath = "/ws" }) {
   const safeTitle = escapeHtml(title);
   const metaTags = renderUnfurlMetaTags({
     title,
@@ -199,7 +208,7 @@ function renderEmbedShellHtml({ board, title, description, canonicalUrl, oembedU
     <canvas id="plenary-embed-canvas" aria-label="${safeTitle}"></canvas>
     <div id="plenary-embed-badge" role="status">Plenary · Live Read-only</div>
   </div>
-  <script>
+  <script nonce="${escapeHtml(nonce)}">
     (function () {
       var cfg = ${bootPayload};
       try {
@@ -371,7 +380,8 @@ export function embedRoutes({
       }
 
       const allowedAncestors = board.embedPolicy?.frameAncestors ?? frameAncestors;
-      const csp = buildEmbedCsp(allowedAncestors);
+      const nonce = mintNonce();
+      const csp = buildEmbedCsp(allowedAncestors, nonce);
       const origin = baseOrigin || url.origin;
       const canonicalUrl = `${origin}/embed/${boardId}`;
       const oembedUrl = `${origin}/oembed?url=${encodeURIComponent(canonicalUrl)}&format=json`;
@@ -383,6 +393,7 @@ export function embedRoutes({
         oembedUrl,
         imageUrl: board.imageUrl ?? null,
         token,
+        nonce,
       });
 
       return new Response(req.method === "HEAD" ? null : html, {

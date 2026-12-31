@@ -133,11 +133,12 @@ function clientIpOf(req, srv, trustProxy) {
  *   log?: { debug?(msg: string, f?: object): void, info(msg: string, f?: object): void, warn(msg: string, f?: object): void, error(msg: string, f?: object): void },
  *   port?: number, hostname?: string,
  *   http?: (((req: Request, url: URL) => Response | undefined | Promise<Response | undefined>) & { stats?: () => object }) | null,
- *   blobKey?: Uint8Array, quotaBytes?: number, blobUsageTtlMs?: number, publicUrl?: string, maxBlobPuts?: number, blobHttp?: Record<string, any>, idleTimeoutSec?: number,
+ *   blobKey?: Uint8Array, quotaBytes?: number, blobCacheBytes?: number, blobUsageTtlMs?: number, publicUrl?: string, maxBlobPuts?: number, blobHttp?: Record<string, any>, idleTimeoutSec?: number,
  *   metrics?: import("../../ports/metrics.js").Metrics, metricsEndpoint?: { token: string, render: () => string } | null,
  *   limits?: Record<string, any>, host?: Record<string, any>, static?: false | { mounts?: readonly { url: string, dir: string }[], cache?: boolean },
  *   roles?: { gateway: boolean, host: boolean }, node?: string, now?: () => number, timers?: Record<string, any>,
  *   deflate?: ((data: string | Uint8Array) => Promise<Uint8Array | null>) | null,
+ *   gzip?: ((data: string | Uint8Array) => Promise<Uint8Array | null>) | null,
  *   onWelcomed?: ((user: string, board: string) => void) | null,
  *   snapshotTickets?: { issue(board: string, seq: number): Promise<string> } | null,
  *   hideHealthStats?: boolean,
@@ -149,7 +150,7 @@ function clientIpOf(req, srv, trustProxy) {
  *   (names a gateway-only node's open requests). `onWelcomed(user, board)`: told when a connection is welcomed (Recent). `now`, `timers`: the gateway's clock and timers; tests inject virtual ones (default Date.now and the globals).
  */
 export function createServer({ auth, registry, store, bus, blobs = null, log = quietLogger, port = 0, hostname = "127.0.0.1", http, limits, metrics = noopMetrics, metricsEndpoint, host = {}, static: web = {},
-  roles = { gateway: true, host: true }, node = "node", now, timers, deflate, blobKey, quotaBytes, blobUsageTtlMs, publicUrl, maxBlobPuts, blobHttp: blobHttpOpts, onWelcomed, idleTimeoutSec = 30, snapshotTickets = null,
+  roles = { gateway: true, host: true }, node = "node", now, timers, deflate, gzip, blobKey, quotaBytes, blobCacheBytes, blobUsageTtlMs, publicUrl, maxBlobPuts, blobHttp: blobHttpOpts, onWelcomed, idleTimeoutSec = 30, snapshotTickets = null,
   hideHealthStats = false, trustProxy = false, rateLimit = false }) {
   if (!roles || (!roles.gateway && !roles.host)) throw new TypeError("createServer needs at least one role (gateway, host)");
   const started = Date.now();
@@ -167,9 +168,9 @@ export function createServer({ auth, registry, store, bus, blobs = null, log = q
   const guestLimiter = rlOpts ? createIpRateLimiter({ burst: rlOpts.guestBurst ?? 8, refillPerSec: rlOpts.guestRefillPerSec ?? (8 / 60), now: clock }) : null;
   const wsLimiter = rlOpts ? createIpRateLimiter({ burst: rlOpts.wsBurst ?? 120, refillPerSec: rlOpts.wsRefillPerSec ?? 10, now: clock }) : null;
   const apiLimiter = rlOpts ? createIpRateLimiter({ burst: rlOpts.apiBurst ?? 180, refillPerSec: rlOpts.apiRefillPerSec ?? 20, now: clock }) : null;
-  const access = blobs && roles.gateway ? blobAccess({ blobs, key: blobKey ?? crypto.getRandomValues(new Uint8Array(32)), origin, log, ...(now ? { now } : {}), ...(quotaBytes !== undefined ? { quotaBytes } : {}), ...(blobUsageTtlMs ? { usageTtlMs: blobUsageTtlMs } : {}) }) : null;
+  const access = blobs && roles.gateway ? blobAccess({ blobs, key: blobKey ?? crypto.getRandomValues(new Uint8Array(32)), origin, log, ...(now ? { now } : {}), ...(quotaBytes !== undefined ? { quotaBytes } : {}), ...(blobCacheBytes !== undefined ? { cacheBytes: blobCacheBytes } : {}), ...(blobUsageTtlMs ? { usageTtlMs: blobUsageTtlMs } : {}) }) : null;
   const blobHttp = access ? blobRoutes({ access, ...(maxBlobPuts ? { maxPuts: maxBlobPuts } : {}), ...(blobHttpOpts ?? {}) }) : null;
-  const gw = roles.gateway ? makeGateway({ auth, registry, store, bus, rooms, log, limits, metrics, snapshotTickets, ...(deflate ? { deflate } : {}), ...(access ? { blobUrl: access.url } : {}), ...(now ? { now } : {}), ...(timers ? { timers } : {}), ...(onWelcomed ? { onWelcomed } : {}) }) : null;
+  const gw = roles.gateway ? makeGateway({ auth, registry, store, bus, rooms, log, limits, metrics, snapshotTickets, ...(deflate ? { deflate } : {}), ...(gzip ? { gzip } : {}), ...(access ? { blobUrl: access.url } : {}), ...(now ? { now } : {}), ...(timers ? { timers } : {}), ...(onWelcomed ? { onWelcomed } : {}) }) : null;
 
   const metricsHttp = metricsRoute({ ...metricsEndpoint, log });
   const finish = (res, pathname) => hardenResponse(res, { https: isHttps, isEmbed: pathname.startsWith("/embed/") });
@@ -217,8 +218,15 @@ export function createServer({ auth, registry, store, bus, blobs = null, log = q
           if (!rl.ok) return finish(json(429, { error: "rate-limited", retryAfter: rl.retryAfterSec }, { "retry-after": String(rl.retryAfterSec) }), path);
         }
         if (apiLimiter && (path.startsWith("/boards") || path.startsWith("/tenants") || path.startsWith("/admin/") || path.startsWith("/blobs/") || path.startsWith("/spaces") || path.startsWith("/groups") || path.startsWith("/teams") || path.startsWith("/roles") || path.startsWith("/home") || path.startsWith("/access/") || path.startsWith("/members/") || path.startsWith("/trash") || path === "/directory")) {
-          const rl = apiLimiter.take(clientIpOf(req, srv, trustProxy));
-          if (!rl.ok) return finish(json(429, { error: "rate-limited", retryAfter: rl.retryAfterSec }, { "retry-after": String(rl.retryAfterSec) }), path);
+          let bypassBlobCache = false;
+          if (access && path.startsWith("/blobs/") && (req.method === "GET" || req.method === "HEAD")) {
+            const token = path.slice("/blobs/".length);
+            if (token && !token.includes("/")) bypassBlobCache = await access.isCached(token);
+          }
+          if (!bypassBlobCache) {
+            const rl = apiLimiter.take(clientIpOf(req, srv, trustProxy));
+            if (!rl.ok) return finish(json(429, { error: "rate-limited", retryAfter: rl.retryAfterSec }, { "retry-after": String(rl.retryAfterSec) }), path);
+          }
         }
         if (blobHttp) { const res = await blobHttp.handle(req, url); if (res) return finish(res, path); }
         if (http) { const res = await http(req, url); if (res) return finish(res, path); }

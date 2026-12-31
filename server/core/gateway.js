@@ -29,7 +29,7 @@ import { ROLES, MAX_CLIENT_CHARS, PROTOCOL_VERSION, RULES_VERSION, MAX_WRITER_CO
 import { presenceProblem, presenceLimiter, presenceCoalescer, EMOTES } from "../../packages/protocol/presence.js";
 import { subjects, busBytes, MAX_BUS_BYTES } from "../ports/bus.js";
 import { boardFeed } from "./feed.js";
-import { isId, isSha1 } from "./ids.js";
+import { isId, isBlobKey } from "./ids.js";
 import { quietLogger } from "./log.js";
 import { breathe } from "./breather.js";
 import { noopMetrics, FANOUT_BUCKETS } from "../ports/metrics.js";
@@ -145,6 +145,7 @@ const OP_ID = /^\s*\{\s*"t"\s*:\s*"op"\s*,\s*"id"\s*:\s*"([^"\\]{1,256})"/;
  *   log?: { debug?(msg: string, f?: object): void, info(msg: string, f?: object): void, warn(msg: string, f?: object): void, error(msg: string, f?: object): void },
  *   codec?: { encode(v: any): any, decode(v: any): any },
  *   deflate?: ((data: string | Uint8Array) => Promise<Uint8Array | null>) | null,
+ *   gzip?: ((data: string | Uint8Array) => Promise<Uint8Array | null>) | null,
  *   id?: string, limits?: Partial<typeof LIMITS>, now?: () => number,
  *   feedOf?: typeof boardFeed, timers?: Record<string, any>,
  *   blobUrl?: ((tenant: string, board: string, sha1: string, verb: "GET" | "PUT", user: string) => Promise<string>) | null,
@@ -152,7 +153,7 @@ const OP_ID = /^\s*\{\s*"t"\s*:\s*"op"\s*,\s*"id"\s*:\s*"([^"\\]{1,256})"/;
  *   snapshotTickets?: { issue(board: string, seq: number): Promise<string> } | null,
  * }} o
  */
-export function gateway({ auth, registry, store, bus, rooms, log = quietLogger, codec = jsonCodec, id = mintId("gw"), limits = {}, now = Date.now, feedOf = boardFeed, timers = globalThis, deflate = null, blobUrl = null, onWelcomed = null, metrics = noopMetrics, snapshotTickets = null }) {
+export function gateway({ auth, registry, store, bus, rooms, log = quietLogger, codec = jsonCodec, id = mintId("gw"), limits = {}, now = Date.now, feedOf = boardFeed, timers = globalThis, deflate = null, gzip = null, blobUrl = null, onWelcomed = null, metrics = noopMetrics, snapshotTickets = null }) {
   // Every timer of the gateway runs on `timers` (tests pass fake ones, with `now` moved in step); the names shadow the globals here.
   const { setTimeout, clearTimeout, setInterval, clearInterval } = timers;
   const lim = { ...LIMITS, ...limits };
@@ -165,6 +166,8 @@ export function gateway({ auth, registry, store, bus, rooms, log = quietLogger, 
   const tabConns = new Map();
   /** @type {Map<string, any>} conn id → ws */
   const conns = new Map();
+  /** @type {Map<string, Promise<any>>} cold Store snapshot single-flight/cache keyed by `${board}:${seq}` */
+  const coldSnapshots = new Map();
   const counts = { accepted: 0, refusedAuth: 0, badFrames: 0, cut: 0, turnedAway: 0 };
   const hbFrame = codec.encode({ t: "hb" });   // § Pacing: downstream heartbeat, encoded once per gateway
   const sizeOf = data => (typeof data === "string" ? data.length : data?.byteLength ?? 0);   // inbound: chars
@@ -510,7 +513,7 @@ export function gateway({ auth, registry, store, bus, rooms, log = quietLogger, 
       b = { key, tenant, board, conns: new Set(), writers: new Set(), viewers: new Set(), forwarded: new Set(), refs: 0, coalescer: presenceCoalescer(), viewerCoalescer: presenceCoalescer(), viewerPresenceAt: 0, mine: {}, sums: new Map(), unsubs: [], rc: newRecheck(),
         // `here` (§ Presence): this gateway's writer users and viewer connections, the latest `.here` per gateway, what was sent.
         hw: new Map(), hv: 0, hvTabs: new Map(), hFrom: new Map(), hChanged: false, hPubAt: 0, hText: null, hCountText: null, hKey: null, hVer: 0, hOut: false, hSentAt: 0, hSending: false };
-      b.feed = feedOf({ tenant, board, store, bus, log, codec, deflate, now, timers, onLive: e => onLive(b, e), ...lim.feed });
+      b.feed = feedOf({ tenant, board, store, bus, log, codec, deflate, gzip, now, timers, onLive: e => onLive(b, e), ...lim.feed });
       b.unsubs.push(bus.subscribe(subjects.gateway(tenant, board, id), m => onGatewayReply(b, m)));
       b.unsubs.push(bus.subscribe(subjects.presence(tenant, board), m => {
         if (!m || typeof m.user !== "string" || typeof m.client !== "string") return;
@@ -1155,7 +1158,7 @@ export function gateway({ auth, registry, store, bus, rooms, log = quietLogger, 
     c.blobTokens = Math.min(lim.blobRate, (c.blobTokens ?? lim.blobRate) + ((t - (c.blobAt ?? t)) / 1000) * lim.blobRate); c.blobAt = t;
     if (c.blobTokens < 1) return no("limit", "too many blob requests: ask again shortly");
     c.blobTokens -= 1;
-    if (!isSha1(msg.sha1) || (msg.put !== undefined && msg.put !== true)) return no("bad-op", "a blob request is { sha1: 40 lowercase hex, put?: true }");
+    if (!isBlobKey(msg.sha1) || (msg.put !== undefined && msg.put !== true)) return no("bad-op", "a blob request is { sha1: 40 or 64 lowercase hex, put?: true }");
     const put = msg.put === true;
     if (put && c.isGuest) return no("forbidden", "anonymous guests can't upload files");
     if (put ? !(canWrite(c.role, "board") || canWrite(c.role, "notes")) : !c.role) return no("forbidden", put ? `${c.role} can't upload pictures` : "no role on this board");
@@ -1291,30 +1294,55 @@ export function gateway({ auth, registry, store, bus, rooms, log = quietLogger, 
       for (const b of boards.values()) {
         if (b.board === board && b.feed.base.seq === seq) return b.feed.snapshot();
       }
-      const rec = await registry.board(board);
-      if (!rec || rec.id !== board || !isId(rec.tenant)) return null;
-      const pack = (s, data) => ({
-        seq: s, data, bytes: bytesOf(data),
-        gzip: () => (typeof Bun !== "undefined" && typeof Bun.gzipSync === "function" ? Bun.gzipSync(Buffer.from(data, "utf8")) : null),
-      });
-      if (seq === 0) {
-        const data = codec.encode(snapshotOf({ seq: 0, streams: { board: { elements: [], appState: {} }, notes: { elements: [], appState: {} } }, appSeq: { board: {}, notes: {} }, records: { threads: [] }, noteAuthor: [] }));
-        return pack(0, data);
-      }
-      for (let before; ;) {
-        const cp = await store.getCheckpoint(rec.tenant, rec.id, before);
-        if (!cp || !(cp.seq > 0) || cp.seq < seq) return null;
-        if (cp.seq === seq) {
-          const [e] = await store.read(rec.tenant, rec.id, cp.seq, 1);
-          if (e && e.seq === cp.seq && e.id === cp.id && e.by === cp.by && e.at === cp.at) return pack(cp.seq, codec.encode(snapshotOf(cp)));
-          return null;
+      const coldKey = `${board}:${seq}`;
+      const existing = coldSnapshots.get(coldKey);
+      if (existing) return existing;
+      const pack = (s, data) => {
+        let gz = null, gzp = null;
+        return {
+          seq: s, data, bytes: bytesOf(data),
+          gzip: () => {
+            if (gz) return Promise.resolve(gz);
+            if (!gzip) return Promise.resolve(null);
+            if (!gzp) {
+              gzp = Promise.resolve().then(() => gzip(data)).then(
+                z => { gzp = null; if (z) gz = z; return z ?? null; },
+                err => { gzp = null; log.warn("gateway: cold snapshot gzip failed; serving plain", { board, seq: s, err }); return null; },
+              );
+            }
+            return gzp;
+          },
+        };
+      };
+      const load = (async () => {
+        const rec = await registry.board(board);
+        if (!rec || rec.id !== board || !isId(rec.tenant)) return null;
+        if (seq === 0) {
+          const data = codec.encode(snapshotOf({ seq: 0, streams: { board: { elements: [], appState: {} }, notes: { elements: [], appState: {} } }, appSeq: { board: {}, notes: {} }, records: { threads: [] }, noteAuthor: [] }));
+          return pack(0, data);
         }
-        before = cp.seq;
-      }
+        for (let before; ;) {
+          const cp = await store.getCheckpoint(rec.tenant, rec.id, before);
+          if (!cp || !(cp.seq > 0) || cp.seq < seq) return null;
+          if (cp.seq === seq) {
+            const [e] = await store.read(rec.tenant, rec.id, cp.seq, 1);
+            if (e && e.seq === cp.seq && e.id === cp.id && e.by === cp.by && e.at === cp.at) return pack(cp.seq, codec.encode(snapshotOf(cp)));
+            return null;
+          }
+          before = cp.seq;
+        }
+      })().then(
+        res => { if (!res) coldSnapshots.delete(coldKey); return res; },
+        err => { coldSnapshots.delete(coldKey); throw err; },
+      );
+      if (coldSnapshots.size >= 8) coldSnapshots.delete(coldSnapshots.keys().next().value);
+      coldSnapshots.set(coldKey, load);
+      return load;
     },
     /** Re-check every connection's role on a board now: `grants` (what a grants message does) or `timed` (the timer). */
     recheck: async (board, kind = "grants") => { for (const b of [...boards.values()]) if (b.board === board) await requestRecheck(b, kind === "timed" ? "timed" : "grants"); },
     async close() {
+      coldSnapshots.clear();
       clearInterval(sweep); clearInterval(presenceTimer); clearInterval(emoteTimer); clearInterval(listTimer); clearInterval(roleTimer); clearInterval(hereTimer);
       for (const b of boards.values()) { clearTimeout(b.rc.retryTimer); b.rc.retryTimer = null; }
       for (const ws of [...conns.values()]) end(ws, 1001, "server closing");

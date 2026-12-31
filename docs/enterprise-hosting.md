@@ -317,5 +317,6 @@ Every variable read by `server/main.js`:
 | `PLENARY_REQUEST_DEADLINE_MS` | `8000` | No | Per-request HTTP deadline in ms (must exceed `5000 ms` on single-node SQLite `SQLITE_BUSY_MS`, and `queueTimeoutMs + 5000 + 1000` — `> 7050 ms` at the default `queueTimeoutMs = 1050 ms` — in Postgres HA cluster mode). |
 | `PLENARY_MAX_CONNS_PER_USER` | `64` | No | Maximum concurrent WebSocket connections per user. |
 | `PLENARY_BLOB_QUOTA_BYTES` | `10737418240` (10 GiB) | No | Per-tenant blob storage quota in bytes. |
+| `PLENARY_BLOB_CACHE_BYTES` | `134217728` (128 MiB) | No | Per-node in-memory LRU read cache size in bytes for `GET /blobs/*` (`0` disables). |
 | `PLENARY_BLOB_REAP_MS` | `600000` (10 min) | No | Gateway unreferenced-blob reaper interval in ms (`1000`–`86400000`). |
 | `PLENARY_TRASH_SWEEP_MS` | `600000` (10 min) | No | Expired-Trash board purge interval in ms (`1000`–`86400000`). |

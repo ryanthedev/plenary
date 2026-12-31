@@ -13,12 +13,12 @@
 
 import { mkdir, open, link, unlink, rename, readFile, stat, readdir } from "node:fs/promises";
 import { join } from "node:path";
-import { needId, isSha1, PortError } from "../../../core/ids.js";
+import { needId, isBlobKey, PortError } from "../../../core/ids.js";
 
 import { checkBlob, QUARANTINE } from "../../../ports/blobs.js";
 
 // The port's shared checks live in ./port.js; re-exported for callers that import them from here (tests).
-export { MAX_BLOB_BYTES, MAX_VIDEO_BLOB_BYTES, BLOB_MIME, imageKind, videoKind, blobKind, checkBlob } from "../../../ports/blobs.js";
+export { MAX_BLOB_BYTES, MAX_VIDEO_BLOB_BYTES, MAX_AST_BLOB_BYTES, BLOB_MIME, imageKind, videoKind, astKind, blobKind, checkBlob } from "../../../ports/blobs.js";
 
 /** @param {{ dir: string }} o — the root directory; created on first put. */
 export function diskBlobs({ dir }) {
@@ -26,7 +26,7 @@ export function diskBlobs({ dir }) {
   let n = 0;
   const place = (tenant, sha1) => {
     needId(tenant, "tenant");
-    if (!isSha1(sha1)) throw new PortError("bad-id", "a blob id is a lowercase hex SHA-1");
+    if (!isBlobKey(sha1)) throw new PortError("bad-id", "a blob id is a lowercase 40- or 64-hex hash");
     const folder = join(dir, tenant, sha1.slice(0, 2));
     return { folder, file: join(folder, sha1) };
   };
@@ -67,10 +67,10 @@ export function diskBlobs({ dir }) {
       const list = async d => { try { return await readdir(d, { withFileTypes: true }); } catch (err) { if (err?.code === "ENOENT") return []; throw err; } };
       for (const shard of await list(join(dir, tenant)))
         if (shard.isDirectory()) for (const f of await list(join(dir, tenant, shard.name)))
-          if (f.isFile() && isSha1(f.name)) total += (await stat(join(dir, tenant, shard.name, f.name)).catch(() => null))?.size ?? 0;
+          if (f.isFile() && isBlobKey(f.name)) total += (await stat(join(dir, tenant, shard.name, f.name)).catch(() => null))?.size ?? 0;
       // Quarantined blobs still take the space (and may come back): a count taken mid-reap must not miss them.
       for (const f of await list(join(dir, QUARANTINE, tenant)))
-        if (f.isFile() && isSha1(f.name)) total += (await stat(join(dir, QUARANTINE, tenant, f.name)).catch(() => null))?.size ?? 0;
+        if (f.isFile() && isBlobKey(f.name)) total += (await stat(join(dir, QUARANTINE, tenant, f.name)).catch(() => null))?.size ?? 0;
       return total;
     },
 

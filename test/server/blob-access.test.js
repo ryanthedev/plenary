@@ -15,7 +15,7 @@ function make(o = {}) {
   const inner = o.blobs ?? diskBlobs({ dir: join(tempDir(), "blobs") });
   const calls = { usage: 0, put: 0 };
   const blobs = { put: (...a) => { calls.put++; return inner.put(...a); }, get: (...a) => inner.get(...a), usage: (...a) => { calls.usage++; return inner.usage(...a); }, ...(o.wrap ?? {}) };
-  const access = blobAccess({ blobs, key: o.key ?? KEY, origin: "http://h.test", now: () => clock.t, ...(o.quotaBytes !== undefined ? { quotaBytes: o.quotaBytes } : {}), ...(o.usageTtlMs ? { usageTtlMs: o.usageTtlMs } : {}) });
+  const access = blobAccess({ blobs, key: o.key ?? KEY, origin: "http://h.test", now: () => clock.t, ...(o.quotaBytes !== undefined ? { quotaBytes: o.quotaBytes } : {}), ...(o.cacheBytes !== undefined ? { cacheBytes: o.cacheBytes } : {}), ...(o.usageTtlMs ? { usageTtlMs: o.usageTtlMs } : {}) });
   return { access, clock, calls, inner };
 }
 const putUrl = (a, tenant, bytes, board = "b1") => a.url(tenant, board, sha1(bytes), "PUT").then(tokenOf);
@@ -250,4 +250,136 @@ test("#92 follow-up: a failing current read still fails the put closed (unavaila
   const { access } = make({ quotaBytes: 1000, wrap: { usage: async () => { throw new Error("walk failed"); } } });
   const a = fakePng(100, 73);
   expect(await access.put(await putUrl(access, "t1", a), a)).toEqual({ ok: false, code: "unavailable" });
+});
+
+test("Slice 3 LRU cache: hit skips blobs.get, LRU eviction respects recency and byte bound, oversized served uncached, 0 disables, tenant-isolated, errors uncached", async () => {
+  let getCalls = 0;
+  const { access, inner } = make({
+    cacheBytes: 250,
+    wrap: { get: async (...a) => { getCalls++; return inner.get(...a); } },
+  });
+  const a = fakePng(100, 81), b = fakePng(100, 82), c = fakePng(100, 83), big = fakePng(300, 84);
+  for (const x of [a, b, c, big]) await inner.put("t1", sha1(x), x);
+  await inner.put("t2", sha1(a), a);
+
+  const tok = async (tenant, bytes) => (await access.url(tenant, "b1", sha1(bytes), "GET")).split("/").pop();
+  // First GET misses (1), second GET hits cache (still 1).
+  expect((await access.get(await tok("t1", a))).ok).toBe(true);
+  expect(getCalls).toBe(1);
+  expect((await access.get(await tok("t1", a))).ok).toBe(true);
+  expect(getCalls).toBe(1);
+  expect(access.cacheStats().bytes).toBe(100);
+
+  // Load b (total 200 <= 250), touch a (making b LRU), then load c -> b evicted, a & c remain (total 200 <= 250).
+  expect((await access.get(await tok("t1", b))).ok).toBe(true);
+  expect(getCalls).toBe(2);
+  expect((await access.get(await tok("t1", a))).ok).toBe(true); // refreshes a
+  expect(getCalls).toBe(2);
+  expect((await access.get(await tok("t1", c))).ok).toBe(true); // evicts b
+  expect(getCalls).toBe(3);
+  expect(access.cacheStats().bytes).toBeLessThanOrEqual(250);
+  expect((await access.get(await tok("t1", a))).ok).toBe(true); // a still cached
+  expect(getCalls).toBe(3);
+  expect((await access.get(await tok("t1", b))).ok).toBe(true); // b was evicted -> miss
+  expect(getCalls).toBe(4);
+  expect(access.cacheStats().bytes).toBeLessThanOrEqual(250);
+
+  // Oversized blob (> 250 bytes) is served but not cached.
+  expect((await access.get(await tok("t1", big))).ok).toBe(true);
+  expect(getCalls).toBe(5);
+  expect((await access.get(await tok("t1", big))).ok).toBe(true);
+  expect(getCalls).toBe(6);
+
+  // Two tenants never share an entry for the same hash.
+  expect((await access.get(await tok("t2", a))).ok).toBe(true);
+  expect(getCalls).toBe(7);
+
+  // Not-found, failed, and unrecognised reads are never cached.
+  const missingTok = (await access.url("t1", "b1", "9".repeat(40), "GET")).split("/").pop();
+  expect(await access.get(missingTok)).toEqual({ ok: false, code: "not-found" });
+  expect(await access.get(missingTok)).toEqual({ ok: false, code: "not-found" });
+  expect(getCalls).toBe(9);
+
+  // cacheBytes: 0 disables cache; invalid cacheBytes throws.
+  let zeroGets = 0;
+  const z = make({ cacheBytes: 0, wrap: { get: async (...x) => { zeroGets++; return z.inner.get(...x); } } });
+  await z.inner.put("t1", sha1(a), a);
+  const zt = (await z.access.url("t1", "b1", sha1(a), "GET")).split("/").pop();
+  expect((await z.access.get(zt)).ok).toBe(true);
+  expect((await z.access.get(zt)).ok).toBe(true);
+  expect(zeroGets).toBe(2);
+  for (const bad of [-1, 1.5, NaN, Infinity, "100"]) expect(() => make({ cacheBytes: bad })).toThrow(TypeError);
+});
+
+test("Slice 3 cache safety: token verified before lookup, PUT quota reads Blobs port not cache, recount drops tenant cache only", async () => {
+  let getCalls = 0;
+  const { access, clock, inner } = make({
+    quotaBytes: 100,
+    cacheBytes: 10_000,
+    wrap: { get: async (...a) => { getCalls++; return inner.get(...a); } },
+  });
+  const a = fakePng(100, 91), b = fakePng(100, 92);
+  await inner.put("t1", sha1(a), a);
+  await inner.put("t2", sha1(a), a);
+  const g1 = (await access.url("t1", "b1", sha1(a), "GET")).split("/").pop();
+  const g2 = (await access.url("t2", "b1", sha1(a), "GET")).split("/").pop();
+  const p1 = (await access.url("t1", "b1", sha1(a), "PUT")).split("/").pop();
+
+  // Populate cache for t1 and t2.
+  expect((await access.get(g1)).ok).toBe(true);
+  expect((await access.get(g2)).ok).toBe(true);
+  expect(getCalls).toBe(2);
+
+  // Wrong verb and forged token still rejected when cached.
+  expect(await access.get(p1)).toEqual({ ok: false, code: "wrong-verb" });
+  expect(await access.get(g1.slice(0, -2) + "AA")).toEqual({ ok: false, code: "bad-token" });
+
+  // PUT quota existing-blob check reads Blobs port, NEVER cache:
+  // Delete a from underlying store while it's still in cache, put b so quota (100) is full, then PUT a -> must hit Blobs port (returns null) -> quota!
+  await inner.delete("t1", sha1(a));
+  await inner.put("t1", sha1(b), b);
+  const putRes = await access.put(p1, a);
+  expect(putRes).toEqual({ ok: false, code: "quota" });
+  expect(getCalls).toBe(3); // quota path called blobs.get directly
+
+  // recount("t1") drops t1's cache entries but keeps t2's.
+  await inner.put("t1", sha1(a), a);
+  access.recount("t1");
+  expect((await access.get(g2)).ok).toBe(true); // t2 still cached
+  expect(getCalls).toBe(3);
+  expect((await access.get(g1)).ok).toBe(true); // t1 evicted by recount -> miss
+  expect(getCalls).toBe(4);
+
+  // Expired token rejected even when cached.
+  clock.t += 5 * 60_000 + 1;
+  expect(await access.get(g1)).toEqual({ ok: false, code: "bad-token" });
+});
+
+test("Slice 3 cache safety: recount(tenant) prevents an in-flight blobs.get from refilling the cache", async () => {
+  const gate = deferred();
+  let getCalls = 0;
+  const { access, inner } = make({
+    cacheBytes: 10_000,
+    wrap: {
+      get: async (...a) => {
+        const n = ++getCalls;
+        if (n === 1) await gate.promise;
+        return inner.get(...a);
+      },
+    },
+  });
+  const a = fakePng(100, 95);
+  await inner.put("t1", sha1(a), a);
+  const g1 = (await access.url("t1", "b1", sha1(a), "GET")).split("/").pop();
+
+  const first = access.get(g1);
+  await new Promise(r => setTimeout(r, 5));
+  access.recount("t1");
+  gate.resolve();
+  expect((await first).ok).toBe(true);
+  expect(access.cacheStats().entries).toBe(0);
+
+  // Subsequent GET must miss and hit blobs.get again.
+  expect((await access.get(g1)).ok).toBe(true);
+  expect(getCalls).toBe(2);
 });

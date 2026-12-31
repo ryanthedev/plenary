@@ -84,6 +84,37 @@ test("appState keys follow the room's order, not arrival order; a client's own p
   for (const c of w.clients) expect(c.r.streams.board.appState.herdr.grid).toBe(g);
 });
 
+test("appState.tokens converges across two replicas and a room rebuilt from checkpoint plus log, and refuses stale appBase with stale-setting", () => {
+  const w = world(["editor", "editor", "viewer"], 17);
+  const [e1, e2, v] = w.clients;
+  const t1 = { colors: { brand: "#0055ff" }, designMd: "# Initial" };
+  w.send(e1, "board", { appState: { tokens: t1 } });
+  w.settle();
+  expect(w.room.streams.board.appState.herdr.tokens).toEqual(t1);
+  for (const c of [e1, e2, v]) expect(c.r.streams.board.appState.herdr.tokens).toEqual(t1);
+
+  // Checkpoint after t1, then send t2 and t3 concurrently from the same base (seq 1).
+  w.room.checkpoint();
+  const t2 = { colors: { brand: "#11aa22" }, designMd: "# Updated" };
+  const t3 = { colors: { brand: "#ff0000" } };
+  let gotStale = false;
+  const origRecv = e2.r.receive.bind(e2.r);
+  e2.r.receive = msg => { if (msg.t === "error" && msg.code === "stale-setting") gotStale = true; return origRecv(msg); };
+  // Both e1 and e2 build ops against the same confirmed appSeq (1); flush e1 to the room first so e2's base is stale.
+  w.send(e1, "board", { appState: { tokens: t2 } });
+  w.send(e2, "board", { appState: { tokens: t3 } });
+  w.flush(e1);
+  w.settle();
+
+  expect(gotStale).toBe(true);
+  expect(w.room.streams.board.appState.herdr.tokens).toEqual(t2);
+  for (const c of [e1, e2, v]) expect(c.r.streams.board.appState.herdr.tokens).toEqual(t2);
+  // Room rebuilt from checkpoint + log agrees on tokens.
+  const rebuilt = w.rebuild({ keep: true });
+  expect(rebuilt.streams.board.appState.herdr.tokens).toEqual(t2);
+  expect(rebuilt.state()).toEqual(w.room.state());
+});
+
 // Where every pin is on one copy, from that copy's own elements and records, as the page computes it.
 function pinsOf(streams, threads) {
   const at = (s, id) => { const el = streams[s].get(id); return el && !el.isDeleted ? el : null; };

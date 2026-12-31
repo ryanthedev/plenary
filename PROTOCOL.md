@@ -55,7 +55,7 @@ element document each); `records` is not.
 
 | Stream | Holds | Merge | Who may write |
 |---|---|---|---|
-| `board` | the drawing (elements, `appState.herdr`: layers, views, grid, snap, timeline, moderation) | herdr-draw's: version, then `seq` for appState | owner, editor |
+| `board` | the drawing (elements, `appState.herdr`: layers, views, grid, snap, timeline, moderation, tokens) | herdr-draw's: version, then `seq` for appState | owner, editor |
 | `notes` | annotations: sticky notes, highlighter strokes, pins, pictures | same | owner, editor, annotator |
 | `records` | comment threads, replies, reactions | applied in `seq` order by the room (§ Records) | owner, editor, annotator, commenter |
 
@@ -118,8 +118,13 @@ Excalidraw's `version` and `versionNonce`; `appState` is a shallow patch of `app
   `snap` (boolean), `timeline` (`{duration, cues?}`: `duration` 0–3,600,000 ms; optional `cues` array of up to 50
   unique-id `{id, at, label}` pause markers with `id` 1–64 chars, finite `at` 0–3,600,000 ms, `label` string ≤ 80 chars),
   `moderation` (`{locked: boolean, mutedUsers: string[]}`,
-  up to 200 unique user ids of 1–128 characters; § Audience moderation). Unknown and prototype keys are refused.
-  Only owners and editors set them, on either stream.
+  up to 200 unique user ids of 1–128 characters; § Audience moderation), `tokens` (a plain object with JSON-only leaves —
+  string, finite number, boolean, or null — at most 4 levels deep where the `tokens` object is level 1, at most 16,384
+  UTF-8 bytes of JSON, optional `designMd` string, and no `__proto__`, `constructor`, or `prototype` key at any level).
+  Unknown and prototype keys are refused (`bad-op`). Only owners and editors set them, on either stream.
+  **Upgrade order:** `PROTOCOL_VERSION` and `RULES_VERSION` stay `1`, but every node in a deployment must run this
+  version before clients write `tokens` or 64-hex blob keys, because older hosts refuse `tokens` (`bad-op`) and refuse
+  or drop 64-hex blob references and requests.
 - **`appState` keys merge by `seq`**: a key takes the value of the highest-`seq` op that set it. `appSeq[stream][key]`
   is that `seq` (0 for a key never set). The room only logs a settings op whose bases are current (below), so the
   highest `seq` is also the latest value its writer had seen.
@@ -276,7 +281,7 @@ Client → server
 | `hello` | `v: 1`, `token`, `board`, `since`, `client`, `tab?`, `snap?` | first message; the token travels here, never in a header (Herdr refuses credential headers). `client` = name + per-session part, no colon, ≤ 128 chars. `tab` = the browser tab this connection belongs to (§ Messages, `hello.tab`). `snap: "http"` opts into off-WS HTTP snapshot catch-up (§ Recovery, HTTP snapshots). Unknown `v` → `version`, closed |
 | `op` | `id` (`client:counter`), `sentAt`, `stream`, `op` | durable change; `counter` is a positive safe integer, larger than every earlier counter of this client; `sentAt` = the `seq` the client had applied when it first sent this op. Encoded with `t` then `id` first (§ Limits) |
 | `presence` | `k`, kind fields (§ Presence) | never logged, may drop |
-| `blob` | `sha1` (40 lowercase hex), `put?` | asks for a signed blob URL (§ Blobs) |
+| `blob` | `sha1` (40 or 64 lowercase hex), `put?` | asks for a signed blob URL (§ Blobs) |
 
 Server → client
 
@@ -530,7 +535,9 @@ above the gateway's threshold (`httpSnapshotBytes`, default 1 MiB), `welcome` ca
 WebSocket catch-up sends only the tail `entries` after `snapshot.seq`. The ticket is an offline-verifiable
 HMAC-SHA256 token (`snap1.<payload>.<mac>`, 5 min TTL, scoped to `(board, seq)`, no user PII, never accepted as a
 session token). `GET`/`HEAD /boards/:board/snapshot?ticket=...` verifies the ticket with zero Registry lookups,
-serves the snapshot JSON (gzip-compressed once per `(board, seq)` when `Accept-Encoding: gzip` is sent), and sets
+serves the snapshot JSON (asynchronously gzip-compressed once per `(board, seq)` via `node:zlib` when
+`Accept-Encoding: gzip` is sent, deduplicating concurrent callers and falling back to the plain body if compression
+fails), and sets
 `ETag: "snap-<board>-<seq>"` + `Cache-Control: private, max-age=300, immutable` (with `304 Not Modified` on
 `If-None-Match`). Clients that omit `hello.snap` receive the snapshot over the WebSocket as before.
 
@@ -1987,8 +1994,11 @@ What one live frame costs a gateway for N viewers, measured by `scripts/fanout-b
   `{ t: "blob", sha1, put?: true }`; the gateway checks the role and answers `{ t: "blob", sha1, url }`, a signed URL
   scoped to (tenant, board, sha1, GET or PUT), valid 5 minutes. The tenant and board are the connection's, never the
   message's. Works for `<img>`, browsers and Herdr alike, and keeps the token out of headers and URLs.
-- **`sha1` is exactly 40 lowercase hex characters, and `put` is `true` or absent.** Anything else is answered
-  `bad-op` before the server signs anything or calls Blobs, so no adapter ever sees a key like `../other-tenant/x`.
+- **`sha1` is a blob key: either 40 lowercase hex characters (SHA-1 for images/videos) or 64 lowercase hex characters
+  (SHA-256 for `PLAST1` AST blobs), and `put` is `true` or absent.** The wire field, token claim, and SQL columns keep
+  the name `sha1` with no schema change. Anything else is answered `bad-op` before the server signs anything or calls
+  Blobs, so no adapter ever sees a key like `../other-tenant/x`. Every node must run this version before clients use
+  64-hex keys, because older hosts refuse or drop them.
 - **Refusals** are an `error` with no `id` and the request's `sha1` (echoed as given when it is a string of at most 64 characters, even a malformed one), so the client matches it
   to its request; nothing else is dropped for it. `bad-op` (shape), `forbidden` (role), `limit` (rate), `unavailable`
   (this node has no blob store, signing is down, the pending reference could not be recorded, or the hash is being deleted: ask again later), `auth` (before `welcome`; the connection stays).
@@ -2008,16 +2018,28 @@ What one live frame costs a gateway for N viewers, measured by `scripts/fanout-b
 - **A signed PUT URL ends at our server**, never directly at S3: the server must hash and type-check the bytes
   before they are stored.
 - **`PUT /blobs/<token>`** (a put URL): the body is the bytes, with a `Content-Length` (chunked bodies are refused).
-  The server refuses before reading more than 10 MB, hashes the bytes and refuses a mismatch, checks they are a
-  PNG, JPEG, GIF or WebP (SVG refused), then reserves quota and stores. The first bytes for a hash are kept: a put
-  of a stored blob succeeds without storing. `201` stored now, `200` already stored, `400 bad-length` (no or
-  zero length), `413 too-large`, `415 not-image`, `422 hash-mismatch`, `507 quota`, `503 unavailable`
-  (the store failed or took too long; safe to retry), `503 busy` (a node reads at most 8 PUT bodies at once and one account (per tenant, across its boards) at most 2; retry), `409 in-flight` (a second PUT on a token already being read), `408 timeout` (the whole body must arrive within 120 s however slowly it drips; retryable), `401`.
+  The key length binds the blob class: 40-hex keys store only PNG, JPEG, GIF, WebP (≤ 10 MiB) or MP4, WebM, QuickTime
+  (≤ 50 MiB), checked against SHA-1; 64-hex keys store only `PLAST1` AST blobs (≤ 1 MiB, `MAX_AST_BLOB_BYTES = 1048576`,
+  prefix included: bytes starting with `PLAST1\0` followed by valid UTF-8 JSON at most 32 levels deep), checked against
+  SHA-256 of all bytes. The server refuses over-limit bodies from `Content-Length` before reading the body, hashes the
+  bytes and refuses a mismatch, validates the media/AST type (HTML and SVG are always refused `415` under both key
+  lengths), then reserves quota and stores. The first bytes for a hash are kept: a put of a stored blob succeeds without
+  storing. `201` stored now, `200` already stored, `400 bad-length` (no or zero length), `413 too-large`,
+  `415 not-image` (wrong type for the key length, or unsupported media), `422 hash-mismatch`, `422 bad-ast` (a `PLAST1`
+  body with invalid UTF-8/JSON or depth > 32), `507 quota`, `503 unavailable` (the store failed or took too long; safe
+  to retry), `503 busy` (a node reads at most 8 PUT bodies at once and one account (per tenant, across its boards) at most
+  2; retry), `409 in-flight` (a second PUT on a token already being read), `408 timeout` (the whole body must arrive
+  within 120 s however slowly it drips; retryable), `401`.
   The body is read as it arrives (memory follows the bytes sent, not the `Content-Length` claimed). Bodies are JSON `{ "error": code }`.
-- **`GET /blobs/<token>`** (a get URL): `200` with the bytes, `Content-Type` of the sniffed kind, `X-Content-Type-Options:
-  nosniff`, `Cache-Control: no-store`, and a `Content-Security-Policy: default-src 'none'; sandbox`; `404 not-found`
+- **`GET /blobs/<token>`** (a get URL): `200` (or `206` for a valid byte range) with the bytes, `Content-Type` of the
+  sniffed kind (`application/octet-stream` for `PLAST1` AST blobs, plus `Content-Disposition: attachment`; image and
+  video responses carry no `Content-Disposition`), `X-Content-Type-Options: nosniff`,
+  `Cache-Control: private, max-age=300, immutable` (all error responses — including `404`, `416`, `429`, and `503` —
+  keep `Cache-Control: no-store`), and `Content-Security-Policy: default-src 'none'; sandbox`; `404 not-found`
   (nothing stored under that hash yet: an element's op can arrive before its upload finishes, so a client retries);
-  `503 unavailable`; `401`.
+  `503 unavailable`; `401`. Gateways cache immutable GET bodies in a bounded per-node in-memory LRU keyed by
+  `${tenant}/${hash}` (`PLENARY_BLOB_CACHE_BYTES`, default 128 MiB; `0` disables); `MAX_CONCURRENT_GETS` applies only to
+  cache misses, and cached GET/HEAD requests with a valid token bypass `apiLimiter`.
 - Upload needs write on `board` or `notes` (not `records`: commenters can't place images); reading needs any role
   on the board, a viewer included. Cap **10 MB**.
 - **Quota** (default 10 GB per tenant, `PLENARY_BLOB_QUOTA_BYTES`): a node reads `usage(tenant)` once (its first put
@@ -2042,7 +2064,7 @@ What one live frame costs a gateway for N viewers, measured by `scripts/fanout-b
 #### References and purge (#92)
 
 Blobs are per-Unit and content-addressed, so a hash may be used by several boards. The Store keeps the index that says which.
-- **References.** `pl_blob_refs (tenant, sha1, board)` (SQLite `blob_refs`; indexed by `(tenant, board)`). The room host reads the image `fileId`s of the entries it appends (`blobRefsOf`, `packages/protocol/envelope.js`: every element with `type: "image"` and a SHA-1 `fileId`, deleted ones too, since an undo brings them back) and hands them to `Store.append`, which writes them in the entries' own transaction: an acknowledged op always has its references, and no number of references ever refuses an append. References are only removed by `purgeBoard`. They **survive Trash**, so a Restore never misses a blob. The log is never pruned and checkpoints are folded from it, so a checkpoint holds no reference the entries do not, and the room host is the only writer of entries.
+- **References.** `pl_blob_refs (tenant, sha1, board)` (SQLite `blob_refs`; indexed by `(tenant, board)`). The room host reads the blob references of the entries it appends (`blobRefsOf`, `packages/protocol/envelope.js`: the distinct union of every `image`/`video` element's 40-hex SHA-1 `fileId` and every element's 64-hex lowercase `customData.artboard.astSha256`, deleted elements included, since an undo brings them back; missing or malformed `astSha256` is ignored) and hands them to `Store.append`, which writes them in the entries' own transaction: an acknowledged op always has its references, and no number of references ever refuses an append. References are only removed by `purgeBoard`. They **survive Trash**, so a Restore never misses a blob. The log is never pruned and checkpoints are folded from it, so a checkpoint holds no reference the entries do not, and the room host is the only writer of entries.
 - **Pending references.** `pl_blob_pending (tenant, sha1, board, until_at)` (indexed by `(tenant, board)` and by `until_at`). The gateway records one (`blobPend`, 10 minutes, `BLOB_PENDING_MS`) before it signs a PUT URL, so an upload that lands before its op is not condemned. The op's append replaces it; the reaper's `blobPrune` deletes expired ones (looping until a short page or its time budget).
 - **Condemned.** `pl_blob_condemned (tenant, sha1, condemned_at, claimed_until, revived)`. `purgeBoard` condemns each hash that was this board's and now has no reference and no live pending one (a hash shared with another board is kept). A new reference (`append`, `blobPend`) ends an **unclaimed** condemnation. Under a **claim** (live or lapsed) the row is never deleted by a reference: it is marked `revived` and stays, because the reaper may already have moved the bytes.
 - **The reaper** (`server/blob-reaper.js`, a timer on every gateway node, `PLENARY_BLOB_REAP_MS`, default 10 minutes) works on an injected Clock: per sweep it prunes pending references, then reads at most `limit` condemned items per page after a cursor it keeps (a stuck item never holds the head), within a time budget. Per item, in two phases:

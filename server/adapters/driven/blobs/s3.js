@@ -28,10 +28,10 @@
 // "bad-config") if a session token would come from the environment.
 // The per-tenant quota is enforced above the port (server/blob-access.js), from usage() and put()'s answer.
 
-import { needId, isSha1, PortError } from "../../../core/ids.js";
-import { checkBlob, blobKind, BLOB_MIME, MAX_BLOB_BYTES, MAX_VIDEO_BLOB_BYTES, QUARANTINE } from "../../../ports/blobs.js";
+import { needId, isBlobKey, PortError } from "../../../core/ids.js";
+import { checkBlob, blobKind, BLOB_MIME, MAX_BLOB_BYTES, MAX_VIDEO_BLOB_BYTES, MAX_AST_BLOB_BYTES, QUARANTINE } from "../../../ports/blobs.js";
 
-export { MAX_BLOB_BYTES, MAX_VIDEO_BLOB_BYTES };
+export { MAX_BLOB_BYTES, MAX_VIDEO_BLOB_BYTES, MAX_AST_BLOB_BYTES };
 
 const SIGNED_FOR = 300;    // seconds a presigned request stays valid; each is used at once
 
@@ -53,7 +53,7 @@ export function s3Blobs({ endpoint, bucket, region, accessKeyId, secretAccessKey
 
   const key = (tenant, sha1) => {
     needId(tenant, "tenant");
-    if (!isSha1(sha1)) throw new PortError("bad-id", "a blob id is a lowercase hex SHA-1");
+    if (!isBlobKey(sha1)) throw new PortError("bad-id", "a blob id is a lowercase 40- or 64-hex hash");
     return `${tenant}/${sha1}`;
   };
 

@@ -723,7 +723,7 @@ export async function start(env = {}, { fetch: fetchFn = globalThis.fetch, write
   let server;
   const snapshot = { get: (board, seq) => server?.gateway?.snapshot(board, seq) ?? null };
   const signedIn = httpRoutes({ registry, sessions, oidc, providers, tenancy, home, spaces, access, offboard, now: Date.now, config, log: log.child({ component: "auth" }), snapshot, snapshotTickets, guestTokens, playground, ...(dev.enabled ? { dev } : {}) });
-  const api = publicApiRoutes(publicServices({
+  const services = publicServices({
     registry, tenancy, spaces, bus, signal: controller.signal, secrets: env.COOKIE_KEY ? secrets : null,
     open: (tenant, board) => server.rooms.open(tenant, board),
     async devIdentity(user) {
@@ -731,7 +731,13 @@ export async function start(env = {}, { fetch: fetchFn = globalThis.fetch, write
       const token = Object.keys(tokens).find(k => "dev:" + tokens[k].name === user);
       return token ? dev.verify(token) : null;
     },
-  }));
+  });
+  const api = publicApiRoutes({
+    ...services,
+    async verifySession(token) {
+      return await sessions.verify(token) ?? (dev.enabled ? dev.verify(token) : null);
+    },
+  });
   /** @param {Request} req @param {URL} url */
   const http = (req, url) => url.pathname.startsWith("/api/v1/") ? api.handle(req, url) : signedIn(req, url);
   http.stats = signedIn.stats;

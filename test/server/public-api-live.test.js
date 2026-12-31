@@ -1,4 +1,5 @@
 import { test, expect, afterAll } from "bun:test";
+import { sessions } from "../../server/adapters/driven/auth/session.js";
 import { start } from "../../server/main.js";
 import { sock } from "./rig.js";
 import { cleanup, tempDir, until } from "./helpers.js";
@@ -269,6 +270,51 @@ test("Workspace membership supplies live board and AI permissions only in the to
     expect((await request(app, key.token, "boards", { title: "Personal" })).status).toBe(201);
     await r.addTenantAdmin(tenant, "email:creator@workspace.example");
     expect((await request(app, key.token, "webhooks")).status).toBe(200);
+  } finally {
+    await app.stop();
+  }
+});
+
+test("session journal reads and sequenced revert use the current board role", async () => {
+  const env = environment(), app = await start(env);
+  try {
+    const { board, token } = await setup(app);
+    const issuer = await sessions({ key: env.COOKIE_KEY });
+    const user = "google:123";
+    const session = await issuer.issue({ user, name: "Mo", domain: null, email: null });
+    const path = "boards/" + board + "/ai-runs";
+    expect((await request(app, session, "webhooks")).status).toBe(401);
+    expect((await request(app, session, path, {})).status).toBe(401);
+    expect((await fetch(app.server.url + "/api/v1/" + path, { headers: { cookie: "session=" + session } })).status).toBe(401);
+    const el = makeElement("rectangle", { id: "undo", x: 32, y: 2, width: 40, height: 50 });
+    const { run } = await (await request(app, token, path, {
+      summary: "restore", inverseOps: [{ stream: "board", op: { elements: [el] } }],
+    })).json();
+    const revert = path + "/" + run.id + "/revert";
+    for (const role of ["annotator", "commenter", "viewer"]) {
+      await app.registry.setGrant(board, user, role);
+      expect((await request(app, session, revert, {})).status).toBe(403);
+    }
+    expect((await (await request(app, session, path)).json()).aiAvailable).toBe(false);
+    expect((await request(app, token, "webhooks", subscription)).status).toBe(201);
+    const list = await (await request(app, session, path)).json();
+    expect(list.aiAvailable).toBe(true);
+    expect(list.runs[0].id).toBe(run.id);
+    expect(list.runs[0]).not.toHaveProperty("inverseOps");
+    const joe = await request(app, "joe", path);
+    expect(joe.status).toBe(200);
+    const sameUser = await issuer.issue({ user: "dev:joe", name: "joe", domain: null, email: null });
+    expect((await request(app, sameUser, path)).headers.get("x-ratelimit-remaining")).toBe("58");
+    await app.registry.setGrant(board, user, "editor");
+    const s = await join(app);
+    const result = await request(app, session, revert, {});
+    expect(result.status).toBe(200);
+    const at = await result.json();
+    expect(at.revertedAt).toBeGreaterThan(0);
+    const msg = await s.next(m => m.t === "entries", "session revert", 2500);
+    expect(msg.entries[0].op.elements[0].x).toBe(32);
+    expect(await (await request(app, session, revert, {})).json()).toEqual(at);
+    await s.close();
   } finally {
     await app.stop();
   }

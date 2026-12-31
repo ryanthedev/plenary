@@ -114,3 +114,37 @@
 /* A cluster's own list in the comments drawer, with the way back to every thread. */
 .collab-only { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 8px; font-size: 12px; color: var(--muted); }
 .collab-only button { font: inherit; color: var(--accent, inherit); background: none; border: 0; cursor: pointer; text-decoration: underline; }
+
+/* Keep suggestions in the measured popover or the keyboard-aware sheet footer. */
+.collab-pop { display: flex; flex-direction: column; max-height: calc(100% - 16px); }
+.collab-pop .body { min-height: 0; }
+/* Share the sticky, non-shrinking reply footer even when the thread exceeds the popover. */
+.collab-pop > .reply > .mention-host { flex: 0 0 100%; min-width: 0; }
+.collab-pop .mention-host:has(> .mention-picker[hidden]) { display: none; }
+.mention-picker, .notification-list { max-height: min(24dvh, 180px); overflow: auto; overscroll-behavior: contain; }
+.mention-option, .notification-item { display: block; text-align: left; width: 100%; padding: 9px 12px; color: var(--fg); overflow-wrap: anywhere; }
+.mention-option-handle, .notification-item-kind { margin-left: 6px; font-size: 12px; color: var(--fg-muted); }
+.mention-option:hover, .notification-item:hover { background: var(--hover); }
+.mention-option.is-active, .thread-filter-pill.is-active { background: var(--accent-soft); color: var(--accent); }
+.comment-tools, .thread-filter-pills, .notification-header { display: flex; align-items: center; justify-content: space-between; gap: 2px; }
+.comment-tools { position: relative; padding: 6px 4px; }
+.thread-filter-pill, .notification-bell { border-radius: 12px; padding: 7px 5px; color: var(--fg); font-size: 12px; }
+.notification-bell { position: relative; padding-inline: 8px; }
+.notification-badge { position: absolute; right: 0; top: 0; background: var(--accent); color: white; border-radius: 12px; padding: 1px 4px; font-size: 10px; }
+.notification-dropdown { position: absolute; inset: 100% 4px auto; z-index: 5; background: var(--surface); color: var(--fg); border: 1px solid var(--border); box-shadow: var(--shadow-lg); border-radius: 12px; font-size: 13px; }
+.notification-header, .notification-empty { padding: 12px; }
+.notification-title, .notification-item-author { font-weight: 600; }
+.notification-mark-all { color: var(--accent); }
+.notification-item-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mp2-sheet .mention-picker { max-height: 132px; margin-bottom: 6px; }
+.mp2-sheet.short .mention-picker { max-height: 44px; }
+@media (pointer: coarse) {
+  .mention-option, .thread-filter-pill, .notification-bell { min-height: 44px; }
+}
+
+.changelog { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 6px 0; font-size: 12px; }
+.changelog-badge { background: var(--accent-soft); color: var(--accent); font-weight: 600; border-radius: 8px; padding: 3px 6px; }
+.changelog button { color: var(--fg); text-decoration: underline; text-underline-offset: 3px; padding: 4px 0; }
+.changelog button:disabled { color: var(--fg-muted); text-decoration: none; }
+.mp2-sheet .changelog button { min-height: 40px; }
+.collab-toast.success { border-color: var(--accent); }

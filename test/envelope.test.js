@@ -216,3 +216,14 @@ test("appState.timeline validates optional bounded cues without breaking duratio
     expect([bad, opProblem(tl(bad))?.code]).toEqual([bad, "bad-op"]);
   }
 });
+
+test("nodeId belongs only to board element anchors", () => {
+  const base = { stream: "board", element: "host", x: 1, y: 2 };
+  for (const action of ["thread", "move"]) {
+    const check = anchor => recordProblem({ do: action, id: "t", text: "ok", anchor });
+    for (const nodeId of ["x", "x".repeat(64)]) expect(check({ ...base, nodeId })).toBeNull();
+    for (const nodeId of ["", "x".repeat(65), 42, null]) expect(check({ ...base, nodeId }).code).toBe("bad-op");
+    expect(check({ ...base, stream: "notes", nodeId: "n" }).code).toBe("bad-op");
+    expect(check({ point: { x: 1, y: 2 }, nodeId: "n" }).code).toBe("bad-op");
+  }
+});

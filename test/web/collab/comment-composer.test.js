@@ -4,8 +4,9 @@ import { test, expect, beforeEach, afterAll } from "bun:test";
 import { installDom, byClass, button } from "./fake-dom.js";
 import { mountCollab, PIN_HIT_PX } from "../../../web/adapters/dom/collab/ui.js";
 import { createFakePort } from "../../../web/adapters/collab/fake.js";
-import { spreadPins } from "../../../web/core/collab/records-model.js";
+import { spreadPins, recordsView, reanchor } from "../../../web/core/collab/records-model.js";
 import { commentProblem, moderationOf, recordProblem } from "../../../web/core/collab/gate.js";
+import { mentionHandles } from "../../../web/core/mentions.js";
 import { fakeClock } from "./clock.js";
 
 let dom;
@@ -227,4 +228,246 @@ test("a point anchor carries nothing else, as the room says", () => {
   expect(op({ point: { x: 1, y: 1 } })).toBe(null);
   expect(op({ point: { x: 1, y: 1 }, spot: { x: 0, y: 0 } })).toBe("bad-op");
   expect(op({ point: null, stream: "board", element: "e", x: 1, y: 1 })).toBe("bad-op");
+});
+
+for (const mobile of [false, true]) for (const label of ["Comment", "Reply"]) {
+  test(`${label} picker owns all five keys and saves selections (mobile=${mobile})`, () => {
+    const { port, collab } = setup("editor", { isMobile: () => mobile });
+    port.here({ writers: [{ user: "google:123", name: "Maya" }, { user: "bot:x", name: "Robot" }] });
+    port.remote({ do: "thread", id: "t", anchor: { point: { x: 4, y: 5 } }, text: "hey" }, "google:456", "Maya");
+    const open = () => label === "Comment" ? collab.startComment({ x: 1, y: 1 }) : collab.openThread("t");
+    open();
+    const field = box(label);
+    const type = () => { field.value = "@"; field.dispatch("input"); };
+    type();
+    if (!mobile) {
+      // The thread body does not shrink. Only the sticky reply footer stays visible when it overflows.
+      const host = byClass(dom.root, "mention-host")[0];
+      expect(host.parentNode).toBe(field.parentNode);
+      expect(host.parentNode.hasClass("reply")).toBe(true);
+    }
+    const choices = byClass(dom.root, "mention-option").map(e => e.getAttribute("data-handle"));
+    expect(choices.filter(h => h === "ai")).toHaveLength(1);
+    expect(new Set(choices.filter(h => h.startsWith("maya_"))).size).toBe(2);
+    expect(choices).toHaveLength(3);
+    field.dispatch("keydown", { key: "Enter", isComposing: true });
+    field.dispatch("keydown", { key: "Escape", keyCode: 229 });
+    expect(field.value).toBe("@");
+    for (const key of ["ArrowDown", "ArrowUp", "Escape", "Tab", "Enter"]) {
+      let stopped = false, prevented = false;
+      field.dispatch("keydown", { key, stopPropagation() { stopped = true; }, preventDefault() { prevented = true; } });
+      field.dispatch("keyup", { key });
+      expect([stopped, prevented]).toEqual([true, true]);
+      expect(box(label)).toBe(field);
+      expect(port.records().pending.length).toBe(0);
+      if (key === "Escape") expect(byClass(dom.root, "mention-picker")[0].hidden).toBe(true);
+      if (["Tab", "Enter"].includes(key)) expect(field.value).toBe("@" + choices[0] + " ");
+      if (key === "Escape" || key === "Tab") type();
+    }
+    collab.dismiss(); open();
+    expect(box(label).value).toBe(field.value);
+    collab.destroy();
+  });
+}
+
+test("presence, earlier signatures and id-only picks all identify the same reader", () => {
+  const { port, collab } = setup();
+  const drawer = collab.parts.drawer;
+  const thread = (id, text, user, name) => port.remote({ do: "thread", id, anchor: { point: { x: 1, y: 2 } }, text }, user, name);
+  thread("old", "Earlier comment", "me", "Jo Smith");
+  const handles = ["Jo Smith", "Jo Live", ""].flatMap(name => mentionHandles("me", name));
+  handles.forEach((handle, i) => thread("topic" + i, "@" + handle, "jo", "Another Jo"));
+  button(drawer, "Mentions").click();
+  const rows = () => byClass(drawer, "thread-row").length;
+  expect(rows()).toBe(4);
+  port.here({ writers: [{ user: "me", name: "Jo Live" }] });
+  expect(rows()).toBe(6);
+  port.here({ writers: [] });
+  byClass(drawer, "notification-bell")[0].click();
+  expect(byClass(drawer, "notification-item")).toHaveLength(6);
+  collab.destroy();
+});
+
+test("mentions filter, read badge and unread filter survive reopening the board", () => {
+  const prefs = new Map();
+  for (const read of [false, true]) {
+    const { port, collab } = setup("commenter", { prefs, board: "b" });
+    for (const id of ["a", "b"]) port.remote({ do: "thread", id, anchor: { point: { x: 2, y: 3 } }, text: id === "a" ? "@jo hi" : "hey" }, "other", "Other");
+    const drawer = collab.parts.drawer;
+    const rows = () => byClass(drawer, "thread-row").length;
+    button(drawer, "Mentions").click(); expect(rows()).toBe(1);
+    button(drawer, "Unread").click(); expect(rows()).toBe(read ? 1 : 2);
+    expect(byClass(drawer, "notification-badge")[0].hidden).toBe(read);
+    if (!read) {
+      byClass(drawer, "notification-bell")[0].click();
+      byClass(drawer, "notification-item")[0].click();
+      expect(collab.state.open).toBe("a");
+      expect(rows()).toBe(1);
+    }
+    button(drawer, "Resolved").click(); expect(collab.state.list).toBe("resolved");
+    button(drawer, "All").click(); expect(rows()).toBe(2);
+    collab.destroy();
+  }
+});
+
+test("node pins follow bounds, fall back to the host and detach without looking up a deleted host", () => {
+  let rect = { x: 10, y: 20, width: 20, height: 10 }, deleted = false;
+  const locator = {
+    element: () => deleted ? null : { x: 0, y: 0, width: 100, height: 80 },
+    spotAt: () => ({ x: 50, y: 20 }),
+    nodeRectOf(...args) {
+      expect(deleted).toBe(false);
+      expect(args).toEqual(["board", "ship", "n"]);
+      return rect;
+    },
+  };
+  const threads = [{ x: 0.5, y: 0.25 }, undefined].map((spot, id) => ({
+    id, anchor: { stream: "board", element: "ship", nodeId: "n", x: 4, y: 5, spot }, comments: [{ id, text: "hi" }],
+  }));
+  const rv = recordsView({ threads }, { me: { user: "me" }, role: "editor", ...locator });
+  const pinsAt = () => rv.threads.map(t => [t.x, t.y, t.detached]);
+  expect(pinsAt()).toEqual([[20, 22.5, false], [30, 20, false]]);
+  rect = { x: 50, y: 30, width: 40, height: 20 }; reanchor(rv, locator);
+  expect(pinsAt()).toEqual([[70, 35, false], [90, 30, false]]);
+  for (rect of [null, { x: NaN, y: 1, width: 1, height: 1 }, {}]) {
+    reanchor(rv, locator);
+    expect(pinsAt()).toEqual([[50, 20, false], [100, 0, false]]);
+  }
+  rect = { x: 10, y: 20, width: 20, height: 10 }; reanchor(rv, locator);
+  expect(pinsAt()[0]).toEqual([20, 22.5, false]);
+  deleted = true; reanchor(rv, locator);
+  expect(pinsAt()).toEqual([[4, 5, true], [4, 5, true]]);
+});
+
+test("draft, sent thread and refused composer retain a node-relative spot", () => {
+  const { port, collab } = setup("editor", { stay: () => true });
+  const on = { stream: "board", element: "ship", nodeId: "child" };
+  let x = 110;
+  port.nodeRectOf = () => ({ x, y: 120, width: 20, height: 20 });
+  collab.startComment({ x: 115, y: 130 }, on);
+  x = 120; collab.layout();
+  expect(at(byClass(dom.root, "draft")[0])).toEqual(["125px", "102px"]);
+  box("Comment").value = "test"; button(sheet(), "Comment").click();
+  expect(port.records().pending[0].op.anchor).toEqual({ ...on, x: 115, y: 130, spot: { x: 0.25, y: 0.5 } });
+  port.refuseNext("board-locked", "");
+  expect(collab.state.compose.on).toEqual(on);
+  collab.destroy();
+});
+
+for (const role of ["owner", "editor", "annotator", "commenter", "viewer"]) {
+  test(`human run reference preserves author and gates changelog actions for ${role}`, async () => {
+    let lists = 0;
+    const aiRuns = { async list() { lists++; return { runs: [{ id: "change" }], aiAvailable: false }; } };
+    const { port, collab } = setup(role, { aiRuns });
+    const anchor = { point: { x: 3, y: 1 } };
+    port.remote({ do: "thread", id: "t", anchor, text: "Looks good\n[ai-run:change]" }, "google:2", "Jamie");
+    port.remote({ do: "reply", thread: "t", id: "r", text: "Also\n[ai-run:unknown]" }, "google:2", "Jamie");
+    port.remote({ do: "reply", thread: "t", id: "b", text: "Updated" }, "bot:1", "Helper");
+    expect(lists).toBe(0);
+    collab.openThread("t"); await Promise.resolve();
+    const messages = byClass(dom.root, "msg");
+    expect(messages[0].textContent).toContain("Jamie");
+    expect(messages[0].textContent).not.toContain("[ai-run:");
+    expect(byClass(messages[0], "av")).toHaveLength(1);
+    expect(port.records().threads[0].comments[0].text).toContain("[ai-run:change]");
+    expect(byClass(dom.root, "changelog-badge")).toHaveLength(3);
+    const editor = ["owner", "editor"].includes(role);
+    expect(lists).toBe(editor ? 1 : 0);
+    expect(byClass(messages[0], "revert")).toHaveLength(editor ? 1 : 0);
+    expect(byClass(dom.root, "revert")).toHaveLength(editor ? 1 : 0);
+    expect(byClass(messages[0], "resolve")).toHaveLength(role === "viewer" ? 0 : 1);
+    if (role === "commenter") {
+      byClass(messages[0], "resolve")[0].click();
+      expect(port.records().pending[0].op.do).toBe("resolve");
+    }
+    port.setStatus("live", "viewer");
+    expect(byClass(dom.root, "revert")).toHaveLength(0);
+    collab.destroy();
+  });
+}
+
+test("revert prevents double posts, retries failures and persists the reported outcome", async () => {
+  let finish, posts = 0, revertedAt = null;
+  const aiRuns = {
+    async list() { return { runs: [{ id: "run", revertedAt }], aiAvailable: true }; },
+    revert(board, id) {
+      expect([board, id]).toEqual(["board", "run"]);
+      posts++;
+      return new Promise(resolve => { finish = resolve; });
+    },
+  };
+  const control = () => byClass(dom.root, "revert")[0];
+  for (const reload of [false, true]) {
+    const { port, collab } = setup("editor", { aiRuns, board: "board" });
+    port.remote({ do: "thread", id: "t", anchor: { point: { x: 1, y: 1 } }, text: "[ai-run:run]" }, "bot:1", "Bot");
+    collab.openThread("t"); await Promise.resolve();
+    if (!reload) {
+      const first = control();
+      first.click(); first.click();
+      expect(posts).toBe(1); expect(control().disabled).toBe(true);
+      finish({ error: "Permission denied" }); await Promise.resolve();
+      expect(collab.state.toast).toContain("Permission denied");
+      expect(control().disabled).toBe(false);
+      control().click(); revertedAt = 123;
+      finish({ revertedAt }); await Promise.resolve();
+      expect(collab.state.toast).toContain("reverted");
+    }
+    expect(control().textContent).toBe("Reverted"); expect(control().disabled).toBe(true);
+    collab.destroy();
+  }
+});
+
+test("AI availability is lazy, reserves @ai, and refreshes both composers", async () => {
+  let calls = 0;
+  const aiRuns = { async list() { calls++; return { runs: [], aiAvailable: true }; } };
+  const { port, collab } = setup("commenter", { aiRuns });
+  port.here({ writers: [{ user: "google:1", name: "Ai" }] });
+  collab.startComment({ x: 1, y: 1 });
+  const input = field => { field.value = "@ai"; field.dispatch("input"); };
+  const options = () => byClass(dom.root, "mention-option").map(o => o.getAttribute("data-handle"));
+  expect(calls).toBe(0);
+  input(box("Comment"));
+  expect(options()[0]).toStartWith("ai_");
+  await Promise.resolve();
+  expect(options()[0]).toBe("ai");
+  box("Comment").dispatch("keydown", { key: "Enter" });
+  button(sheet(), "Comment").click();
+  expect(port.records().pending[0].op.text).toBe("@ai");
+  input(box("Reply")); expect(options()[0]).toBe("ai");
+  expect(calls).toBe(1);
+  collab.destroy();
+});
+
+test("Mark all read is scoped by board and user, and a missing AI port hides Revert", () => {
+  const prefs = new Map();
+  for (const [board, user, read] of [["b", "mo", false], ["b", "mo", true], ["c", "mo", false], ["b", "alex", false]]) {
+    const { port, collab } = setup("owner", { board, prefs });
+    port.me.user = user;
+    port.remote({ do: "thread", id: "a", anchor: { point: { x: 1, y: 2 } }, text: "@jo hi\n[ai-run:abc]" }, "google:1", "Ada");
+    const drawer = collab.parts.drawer;
+    const badge = byClass(drawer, "notification-badge")[0];
+    expect(badge.hidden).toBe(read);
+    byClass(drawer, "notification-bell")[0].click();
+    button(drawer, "Mark all read").click();
+    expect(badge.hidden).toBe(true);
+    collab.openThread("a");
+    expect(byClass(dom.root, "revert")).toHaveLength(0);
+    expect(byClass(dom.root, "changelog-badge")).toHaveLength(1);
+    collab.destroy();
+  }
+});
+
+test("Escape stays closed when a delayed availability response arrives", async () => {
+  let finish;
+  const aiRuns = { list: () => new Promise(resolve => { finish = resolve; }) };
+  const { port, collab } = setup("editor", { aiRuns });
+  port.here({ writers: [{ user: "google:1", name: "Tess" }] });
+  collab.startComment({ x: 0, y: 0 });
+  const field = box("Comment");
+  field.value = "@"; field.dispatch("input");
+  field.dispatch("keydown", { key: "Escape" });
+  field.dispatch("keyup", { key: "Escape" });
+  finish({ runs: [], aiAvailable: true }); await Promise.resolve();
+  expect(byClass(dom.root, "mention-picker")[0].hidden).toBe(true);
+  collab.destroy();
 });

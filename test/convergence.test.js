@@ -136,7 +136,7 @@ for (const seed of [21, 22, 23, 24]) test(`pins: every copy puts every pin on th
     if (el && roll < 0.25 && canWrite(c.role, "records")) {
       const p = { x: el.x + w.rng() * 200, y: el.y + w.rng() * 100 }, spot = spotOf(el, p, c.r.streams.board);
       // Every third thread is an older client's: no spot.
-      w.send(c, "records", { do: "thread", id: `t${++n}`, anchor: { stream: "board", element: el.id, x: p.x, y: p.y, ...(n % 3 ? { spot } : {}) }, text: "here" });
+      w.send(c, "records", { do: "thread", id: `t${++n}`, anchor: { stream: "board", element: el.id, x: p.x, y: p.y, ...(n % 3 ? { spot } : {}), ...(n % 2 ? { nodeId: "child" } : {}) }, text: "here" });
     } else if (el && roll < 0.7 && canWrite(c.role, "board")) {
       const e = clone(el);
       if (roll < 0.4) { e.x += Math.floor(w.rng() * 80) - 40; e.y += 7; }
@@ -155,6 +155,8 @@ for (const seed of [21, 22, 23, 24]) test(`pins: every copy puts every pin on th
   const threads = w.room.records.toJSON().threads, want = pinsOf(w.room.streams, threads);
   expect(want.length).toBe(n);
   expect(n).toBeGreaterThan(20);
+  expect(threads.filter(t => t.anchor.nodeId === "child").length).toBeGreaterThan(10);
+  w.room.checkpoint();
   expect(threads.filter(t => t.anchor.spot).length).toBeGreaterThan(10);
   for (const c of w.clients) {
     expect(c.r.recordsState().threads).toEqual(threads);

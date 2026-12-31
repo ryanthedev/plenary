@@ -289,7 +289,11 @@ Plenary isolates content into three streams so annotations and discussions never
    - **Clustering:** boards cluster dense pins (up to 300 pins / 200 clusters); click a cluster to zoom in or list threads. Pins on the same spot, or too close to tap apart, are set side by side, each with a line to its own spot; a larger crowd becomes one cluster.
    - **Threads & Reactions:** reply (`Enter` sends, `Shift+Enter` adds a newline; on a touch device, and in a phone's comment sheet, `Return` adds a newline, and **Send**, or `Cmd/Ctrl+Enter` on a hardware keyboard, sends), **✓ Resolve** / **Reopen**, delete your own comment (or any comment as Presenter), react with any of the 8 emoji, and filter **Open** vs **Resolved** threads in the **Comments** drawer tab.
 
-*(Note: `@mentions` autocomplete/notifications and Polls/Q&A are not wired into the live web UI.)*
+Type `@` in a comment or reply to choose a participant. In **Comments**, filter by **Mentions** or **Unread** and open the bell to jump to mentions and replies. Opening a thread marks it read in this browser.
+
+When **@ai** is available, selecting it adds plain text to the comment. A connected integration can respond to that comment. An **AI changelog** badge marks bot posts or comments with a run reference. Anyone can type a reference, so check the author. Owners and editors can use **Revert** for a matching recent run. **Resolve** closes the discussion without undoing changes.
+
+*(Note: Polls/Q&A are not wired into the live web UI.)*
 
 ---
 

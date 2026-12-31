@@ -33,11 +33,23 @@ export function ago(at, t) {
 /**
  * @typedef {{ x: number, y: number }} Point
  * @typedef {{ element: (stream: string, id: string) => null | { x: number, y: number, width: number, height: number },
- *   spotAt: (stream: string, id: string, spot: Point) => null | Point }} Locator the port's two lookups
+ *   nodeRectOf?: (stream: string, id: string, nodeId: string) => null | { x: number, y: number, width: number, height: number },
+ *   spotAt: (stream: string, id: string, spot: Point) => null | Point }} Locator the port's anchor lookups
  */
 
+/** @param {Locator} locator */
+export function nodeBounds(on, locator) {
+  if (on?.stream !== "board" || !on.nodeId || !locator.nodeRectOf || !locator.element(on.stream, on.element)) return null;
+  const r = locator.nodeRectOf(on.stream, on.element, on.nodeId);
+  return r && [r.x, r.y, r.width, r.height].every(Number.isFinite) && r.width >= 0 && r.height >= 0 ? r : null;
+}
+
 /** Where the pin of an element anchor is now: on its spot, else the element's top-right corner. null: no such element. */
-function pinOn(on, { element, spotAt }) {
+export function pinOn(on, locator) {
+  const { element, spotAt } = locator;
+  if (on.nodeId && !element(on.stream, on.element)) return null;
+  const r = nodeBounds(on, locator);
+  if (r) return { x: r.x + r.width * (on.spot?.x ?? 1), y: r.y + r.height * (on.spot?.y ?? 0) };
   if (on.spot) return spotAt(on.stream, on.element, on.spot);
   const b = element(on.stream, on.element);
   return b && { x: b.x + b.width, y: b.y };
@@ -47,7 +59,7 @@ function pinOn(on, { element, spotAt }) {
  * @param {{ threads: Record<string, any>[], pending?: { op: Record<string, any> }[] }} records port.records()
  * @param {{ me: { user: string, name: string }, role: string } & Locator} o
  */
-export function recordsView(records, { me, role, element, spotAt }) {
+export function recordsView(records, { me, role, element, spotAt, nodeRectOf }) {
   const pend = { record: new Set(), thread: new Set(), comment: new Set(), react: new Set() };
   for (const { op } of records?.pending ?? []) {
     if (!op) continue;
@@ -66,8 +78,8 @@ export function recordsView(records, { me, role, element, spotAt }) {
     let at, detached = false, on = null;
     if (a.point) at = { x: a.point.x, y: a.point.y };
     else {
-      on = { stream: a.stream, element: a.element, ...(isSpot(a.spot) ? { spot: { x: a.spot.x, y: a.spot.y } } : {}) };
-      at = pinOn(on, { element, spotAt });
+      on = { stream: a.stream, element: a.element, ...(a.nodeId ? { nodeId: a.nodeId } : {}), ...(isSpot(a.spot) ? { spot: { x: a.spot.x, y: a.spot.y } } : {}) };
+      at = pinOn(on, { element, spotAt, nodeRectOf });
       if (!at) { at = { x: a.x, y: a.y }; detached = true; }
     }
     if (!Number.isFinite(at?.x) || !Number.isFinite(at?.y)) continue;

@@ -74,7 +74,8 @@ export function recordProblem(role, me, op, threads = []) {
       if (!isId(op.id)) return bad("a record id is 1 to 64 characters");
       if (used(op.id)) return bad("that record id is in use");
       const a = op.anchor, okPoint = a?.point && isNum(a.point.x) && isNum(a.point.y) && Object.keys(a).length === 1;
-      const okEl = a?.point === undefined && (a?.stream === "board" || a?.stream === "notes") && isId(a.element) && isNum(a.x) && isNum(a.y) && (a.spot === undefined || isSpot(a.spot));
+      const okEl = a?.point === undefined && (a?.stream === "board" || a?.stream === "notes") && isId(a.element) && isNum(a.x) && isNum(a.y)
+        && (a.nodeId === undefined || (a.stream === "board" && isId(a.nodeId))) && (a.spot === undefined || isSpot(a.spot));
       if (!okPoint && !okEl) return bad("a thread needs a point or an element anchor");
       if (threads.length >= RECORDS.threads) return limit(`a board holds at most ${RECORDS.threads.toLocaleString("en-US")} threads`);
       const p = textProblem(op.text); return p && (p.startsWith("a comment") ? limit(p) : bad(p));

@@ -54,7 +54,7 @@
  */
 
 /**
- * @typedef {string | { id?: string, user?: string, handle?: string, email?: string, name?: string } | null | undefined} UserIdentity
+ * @typedef {string | { id?: string, user?: string, handle?: string, email?: string, name?: string, aliases?: Iterable<string> } | null | undefined} UserIdentity
  */
 
 /**
@@ -124,6 +124,32 @@ export function parseMentions(text) {
 }
 
 /**
+ * @param {string} user
+ * @param {string} name
+ */
+export function mentionHandles(user, name) {
+  const slug = (value = "") => value.toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 96);
+  const base = slug(name) || slug(user) || "user";
+  let hash = 2166136261;
+  for (let i = 0; i < user.length; i++) hash = Math.imul(hash ^ user.charCodeAt(i), 16777619);
+  return [base, base + "_" + (hash >>> 0).toString(36)];
+}
+
+/** @param {Participant[]} people */
+export function mentionParticipants(people) {
+  const unique = new Map(), counts = new Map();
+  for (const { user, name } of people) {
+    if (!user || user.startsWith("bot:") || unique.has(user)) continue;
+    const [base, qualified] = mentionHandles(user, name ?? "");
+    unique.set(user, { user, name, base, qualified });
+    counts.set(base, (counts.get(base) ?? 0) + 1);
+  }
+  return Array.from(unique.values(), ({ user, name, base, qualified }) =>
+    ({ user, name, handle: base === "ai" || counts.get(base) > 1 ? qualified : base }));
+}
+
+/**
  * Derive a participant's canonical handle string.
  * @param {Participant} p
  * @returns {string}
@@ -162,7 +188,7 @@ function rankCandidate(c, q) {
   const user = typeof c.user === "string" ? c.user.trim().toLowerCase() : "";
   const id = typeof c.id === "string" ? c.id.trim().toLowerCase() : "";
 
-  if (!q) return 0;
+  if (!q) return c.user === "bot:ai" ? 0 : 1;
   if (handle === q) return 0;
   if (handle.startsWith(q)) return 1;
   if (name && name.startsWith(q)) return 2;
@@ -296,9 +322,10 @@ export function insertMention(text, cursorPos, candidate) {
 /**
  * Build the lowercase set of identifiers that match `me`.
  * @param {UserIdentity} me
+ * @param {boolean} [includeNames] Display names match mentions, never author ids.
  * @returns {Set<string>}
  */
-function identitySet(me) {
+function identitySet(me, includeNames = false) {
   /** @type {Set<string>} */
   const ids = new Set();
   if (!me) return ids;
@@ -309,6 +336,11 @@ function identitySet(me) {
     return ids;
   }
   if (typeof me === "object") {
+    if (includeNames && me.user) {
+      for (const name of new Set(["", me.name ?? "", ...(me.aliases ?? [])])) {
+        for (const handle of mentionHandles(me.user, name)) if (handle !== "ai") ids.add(handle);
+      }
+    }
     for (const field of [me.id, me.user, me.handle, me.email]) {
       if (typeof field === "string" && field.trim()) {
         const s = field.trim().replace(/^@+/, "").toLowerCase();
@@ -391,9 +423,10 @@ function isUnreadComment(c, meIds, readAt) {
 
 /**
  * Filter comment threads by `"all" | "mentions" | "unread" | "resolved"`.
- * @param {CommentThread[]} threads
+ * @template {CommentThread} T
+ * @param {T[]} threads
  * @param {{ filter?: ThreadFilter, me?: UserIdentity, readAtByThread?: ReadAtMap }} [opts]
- * @returns {CommentThread[]}
+ * @returns {T[]}
  */
 export function filterCommentThreads(threads, opts = {}) {
   if (!Array.isArray(threads) || threads.length === 0) return [];
@@ -401,7 +434,7 @@ export function filterCommentThreads(threads, opts = {}) {
   if (filter === "all") return [...threads];
   if (filter === "resolved") return threads.filter(t => Boolean(t && t.resolved));
 
-  const meIds = identitySet(opts.me);
+  const meIds = identitySet(opts.me, filter === "mentions");
   if (filter === "mentions") {
     if (meIds.size === 0) return [];
     return threads.filter(t => {
@@ -446,6 +479,7 @@ export function countThreadFilters(threads, opts = {}) {
 export function buildNotifications(threads, opts = {}) {
   if (!Array.isArray(threads) || threads.length === 0) return { items: [], unreadCount: 0 };
   const meIds = identitySet(opts.me);
+  const mentionIds = identitySet(opts.me, true);
   if (meIds.size === 0) return { items: [], unreadCount: 0 };
 
   const limit = typeof opts.limit === "number" && opts.limit >= 0
@@ -471,7 +505,7 @@ export function buildNotifications(threads, opts = {}) {
         continue;
       }
 
-      const mentioned = commentMentionsMe(c, meIds);
+      const mentioned = commentMentionsMe(c, mentionIds);
       const unread = isUnreadComment(c, meIds, readAt);
 
       if (unread && (mentioned || meParticipated)) {

@@ -63,6 +63,7 @@
 //   element(stream, id) → { x, y, width, height } | null   null when absent or deleted; anchors follow it  ADDED
 //   spotOf(stream, id, { x, y }) → { x, y } | null   the element's spot nearest a world point (§ Records, "spot"),
 //                                  clamped onto the element; null when absent or deleted            ADDED
+//   nodeRectOf(stream, elementId, nodeId) → { x, y, width, height } | null  OPTIONAL world bounds within a board element
 //   spotAt(stream, id, spot) → { x, y } | null       where that spot is now, in world units; null as above  ADDED
 //   jumpTo?({ x, y, scale? })      optional: center the view on a world point                       ADDED
 //                                  scale (optional, p7-perf): also zoom to it (a cluster click fits its members);

@@ -359,7 +359,7 @@ test("the real tree: defaults come from static.js's own path; / and main.js and 
   expect(DEFAULT_MOUNTS.map(m => m.url)).toEqual(["/", "/packages/core/", "/packages/protocol/"]);
   expect(DEFAULT_MOUNTS[0].dir).toBe(join(import.meta.dir, "../../web"));
   const site = staticSite();
-  for (const u of ["/", "/main.js", "/style.css"]) expect([u, (await get(site, u)).status]).toEqual([u, 200]);
+  for (const u of ["/", "/main.js", "/style.css", "/core/mentions.js", "/adapters/dom/mentions.js"]) expect([u, (await get(site, u)).status]).toEqual([u, 200]);
   expect([...site.files.keys()].some(u => u.startsWith("/packages/core/"))).toBe(true);
   expect([...site.files.keys()].some(u => u.startsWith("/packages/protocol/"))).toBe(true);
   for (const u of ["/dev.html", "/dev.js", "/collab/dev.js", "/adapters/clock/virtual.js", "/adapters/auth/fake.js", "/adapters/collab/fake.js",

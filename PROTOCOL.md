@@ -869,9 +869,14 @@ record.
 | `qa.upvote` | `questionId` (or `id`), `on?` (bool) | owner, editor, annotator, commenter | toggles (or sets when `on` is given) the user's single upvote on a question |
 | `qa.answer` | `questionId` (or `id`), `answered?` (bool, default `true`) | owner, editor | marks a question answered or unanswered; repeating is a no-op |
 
-- **Anchor:** `{ point: {x, y} }` or `{ stream: "board" | "notes", element, x, y, spot? }`. An element anchor follows the
+- **Anchor:** `{ point: {x, y} }` or `{ stream: "board" | "notes", element, x, y, spot?, nodeId? }`. An element anchor follows the
   element; if it's deleted, clients show the thread at `x, y` marked detached. The room doesn't check the element
   exists (it may not yet).
+- **`nodeId`** (optional, board element anchors only): a string of 1–64 characters naming a node within
+  the host. On thread and move, an invalid value or use on a point or notes anchor is `bad-op`. Use the
+  node's world bounds for the spot or top-right corner when available, otherwise use the host. A deleted
+  host detaches at the saved x, y. Older servers preserve the whole anchor and older clients ignore this
+  field as with `spot`. Both `v` and `rv` remain 1.
 - **`spot`** (optional, element anchors only): `{ x, y }`, the place inside the element the pin stays on through move,
   resize and rotate. Without it the pin sits at the top-right corner of the element's bounds, as it always did.
   - **On a shape, picture, text or note:** fractions of its box **before rotation**: `0, 0` is its top-left, `1, 1` its
@@ -2215,7 +2220,7 @@ Tests that change:
 
 ### Public API and outgoing webhooks
 
-Gateways accept Registry bearer tokens only on /api/v1/. The Registry provides
+Gateways accept Registry bearer tokens on /api/v1/. The Registry provides
 createApiToken (returns the random token once), verifyApiToken and revokeApiToken.
 Only a hash persists. Expired and revoked tokens fail authentication. Scopes
 (boards:read/write, webhooks:read/write and ai-runs:read/write, or *) are
@@ -2238,6 +2243,13 @@ text, anchor (null if unknown), actorType and seq. board.changed includes boardI
 after two seconds of quiet per board. Bot entries trigger neither. role.changed
 includes boardId and user when known for board grant announcements. Delivery
 is best effort on each node. Queue overflow, shutdown or a crash can lose events.
+
+Only GET /api/v1/boards/:id/ai-runs and POST /api/v1/boards/:id/ai-runs/:runId/revert
+also accept a signed-in browser's Bearer token. Cookies do not authenticate these routes.
+Session requests share a rate limit per user. The board supplies the tenant and the
+verified identity determines the current board role. Session lists omit inverseOps
+and include aiAvailable, true when the tenant has an active comment.added subscription.
+All other /api/v1 routes require a Registry token.
 
 GET /api/v1/boards/:id/ai-runs returns { runs } newest first (limit, offset)
 to board readers. POST accepts { summary, triggerThreadId?, inverseOps } and

@@ -58,7 +58,7 @@ export function createMentionPicker({ textarea, getParticipants, onSelect, conta
   /** @type {MentionCandidate[]} */
   let items = [];
   let activeIdx = 0;
-  let openState = false;
+  let openState = false, querying = false;
 
   function render() {
     if (!items.length) {
@@ -93,11 +93,12 @@ export function createMentionPicker({ textarea, getParticipants, onSelect, conta
     el.hidden = false;
     openState = true;
     textarea.setAttribute("aria-expanded", "true");
+    rows[activeIdx].scrollIntoView?.({ block: "nearest" });
     textarea.setAttribute("aria-activedescendant", `${idPrefix}-opt-${activeIdx}`);
   }
 
   function close() {
-    openState = false;
+    openState = false; querying = false;
     items = [];
     activeIdx = 0;
     el.hidden = true;
@@ -130,6 +131,7 @@ export function createMentionPicker({ textarea, getParticipants, onSelect, conta
       ? textarea.selectionStart
       : textarea.value.length;
     const active = extractMentionQuery(textarea.value, cursor);
+    querying = Boolean(active);
     if (!active) {
       if (openState) close();
       return;
@@ -138,6 +140,7 @@ export function createMentionPicker({ textarea, getParticipants, onSelect, conta
     const next = matchMentionCandidates(active.query, participants, { limit: maxItems });
     if (!next.length) {
       if (openState) close();
+      querying = true;
       return;
     }
     items = next;
@@ -145,9 +148,14 @@ export function createMentionPicker({ textarea, getParticipants, onSelect, conta
     render();
   }
 
+  const pickerKeys = new Set(["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"]);
+  let handled = null;
   /** @param {KeyboardEvent} e */
   function onKeyDown(e) {
-    if (!openState || !items.length) return;
+    if (!openState || !items.length || !pickerKeys.has(e.key) || e.isComposing || e.keyCode === 229) return;
+    handled = e;
+    e.stopImmediatePropagation?.();
+    e.stopPropagation?.();
     if (e.key === "ArrowDown") {
       e.preventDefault();
       activeIdx = (activeIdx + 1) % items.length;
@@ -167,13 +175,17 @@ export function createMentionPicker({ textarea, getParticipants, onSelect, conta
 
   /** @param {KeyboardEvent} e */
   function onKeyUp(e) {
-    if (openState && (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Enter" || e.key === "Tab" || e.key === "Escape")) {
+    if (e.isComposing || e.keyCode === 229) return;
+    if (pickerKeys.has(e.key)) {
+      if (handled?.key === e.key) e.stopPropagation?.();
+      handled = null;
       return;
     }
     refresh();
   }
 
-  function onInput() {
+  function onInput(e) {
+    if (e.isComposing) return;
     refresh();
   }
 
@@ -192,6 +204,8 @@ export function createMentionPicker({ textarea, getParticipants, onSelect, conta
   return {
     el,
     isOpen: () => openState,
+    refreshCandidates() { if (querying) refresh(); },
+    handled: event => handled === event,
     activeIndex: () => activeIdx,
     candidates: () => [...items],
     refresh,
@@ -245,7 +259,7 @@ export function renderThreadFilterPills({ active = "all", counts = {}, onChange 
       type: "button",
       role: "tab",
       class: isActive ? "is-active" : "",
-      "data-filter": tab.id,
+      "data-filter": tab.id, "data-fk": "filter:" + tab.id,
       "aria-selected": isActive ? "true" : "false",
       tabindex: isActive ? "0" : "-1",
       onclick: () => {

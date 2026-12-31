@@ -4,7 +4,7 @@ import { HOME } from "../ports/registry.js";
 import { submitInverse } from "./ai-revert.js";
 import { opProblem } from "../../packages/protocol/envelope.js";
 
-/** @typedef {Pick<import("../ports/registry.js").ApiPrincipal,"tenant"|"user"> & {boardScope?:string|null}} Principal */
+/** @typedef {Pick<import("../ports/registry.js").ApiPrincipal,"tenant"|"user"> & {boardScope?:string|null,session?:Identity}} Principal */
 /** @typedef {import("../ports/registry.js").Registry} Registry */
 /** @typedef {import("../ports/idp.js").Identity} Identity */
 
@@ -56,6 +56,7 @@ function journalInput(body) {
 export function publicServices({ registry, tenancy, spaces, bus, open, secrets, devIdentity, signal }) {
   /** @param {Principal} p @returns {Promise<Identity>} */
   async function identity(p) {
+    if (p.session) return p.session;
     const row = await registry.memberState(p.tenant, p.user);
     if (row?.removed) throw new PublicError(403, "forbidden");
     const dev = await devIdentity(p.user);
@@ -150,6 +151,17 @@ export function publicServices({ registry, tenancy, spaces, bus, open, secrets, 
       remove: (p, id) => registry.deleteWebhook(p.tenant, id),
     },
     runs: {
+      /** @param {Principal} p */
+      async aiAvailable(p) {
+        const hooks = await registry.listWebhooks(p.tenant);
+        return hooks.some(h => h.active && h.events.includes("comment.added"));
+      },
+      /** @param {Identity} session @param {string} board */
+      async forSession(session, board) {
+        const b = await registry.board(board);
+        if (!b) throw new PublicError(404, "not-found");
+        return { session, user: session.user, tenant: b.tenant, boardScope: board };
+      },
       /** @param {Principal} p @param {string} board @param {number} limit @param {number} offset */
       async list(p, board, limit, offset) {
         if (!(await access(p, board))) throw new PublicError(404, "not-found");

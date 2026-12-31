@@ -5,6 +5,8 @@
 //   const collab = mountCollab({ root, canvasOverlay, port, view, theme, clock, frame })
 //   root           the board's container (positioned): pins, the thread popover, floating emotes and the
 //                  emote picker go in a layer appended to it; screen coords = view.toScreen(world) inside it
+//   prefs, board   optional browser preferences and board id for per-user notification read times
+//   aiRuns         optional AiRunsPort, loaded only on a mention query or opening a changelog
 //   canvasOverlay  optional <canvas> over the board, sized like it; others' cursors, selections, previews and
 //                  lasers are painted there. Without it, call collab.draw(ctx) from your own paint.
 //   view           { toScreen, toWorld, scale | view.scale }: the board Editor works as is
@@ -50,13 +52,16 @@
 //   collab.setTheme(theme) · collab.destroy()
 //   collab.setBottomInset(px)  reserve the visible bottom-sheet / dock area when positioning comment popovers
 
+import { parseChangelog } from "../../../core/collab/changelog.js";
+import { createMentionPicker, createNotificationCenter, renderThreadFilterPills } from "../mentions.js";
+import { mentionParticipants, buildNotifications, filterCommentThreads, markAllThreadsRead } from "../../../core/mentions.js";
 import { captureFocus, restoreFocus } from "../focus.js";
 import { h, replace } from "./dom.js";
 import { EMOTES, PRESENCE, canWrite } from "../../../core/collab/limits.js";
 import { FLAGS } from "../../../core/collab/flags.js";
 import { createOutbox, recordProblem, mayPresence, MODERATION_TEXT } from "../../../core/collab/gate.js";
 import { createPresence, colorOf, initials, FLOAT_MS } from "../../../core/collab/presence-model.js";
-import { recordsView, newRecordId, ago, reanchor, nameIndex, layoutPins, spreadPins, zoomToFit } from "../../../core/collab/records-model.js";
+import { nodeBounds, pinOn, recordsView, newRecordId, ago, reanchor, nameIndex, layoutPins, spreadPins, zoomToFit } from "../../../core/collab/records-model.js";
 import { notesView, notesCount, safeColor } from "../../../core/collab/notes-model.js";
 import { drawPresence, scaleOf } from "./draw.js";
 import { domClock, domFrame } from "./frame.js";
@@ -84,7 +89,7 @@ function clockPort(clock) {
   return { now: clock.now, mono: clock.mono ?? clock.now, set: clock.set ?? clock.setTimer, clear: clock.clear ?? clock.clearTimer, random: clock.random ?? dom.random };
 }
 
-export function mountCollab({ root, canvasOverlay = null, port, view, theme = "light", clock = null, frame = null, flags = FLAGS, idGen = null, maxAvatars = 5, pinCap = PIN_CAP, onList = null, isMobile = () => isPhoneViewport(), sheetHost = null, beforeSheet = null, onSheet = null, swapSheets = run => run(), isTouch = () => Boolean(globalThis.matchMedia?.("(pointer: coarse)")?.matches), whyNotComment = null, stay = () => false, onAdd = null, onCompose = null, onField = null, onPinPress = null, hiddenMarkup = () => null }) {
+export function mountCollab({ root, prefs = null, board = "", aiRuns = null, canvasOverlay = null, port, view, theme = "light", clock = null, frame = null, flags = FLAGS, idGen = null, maxAvatars = 5, pinCap = PIN_CAP, onList = null, isMobile = () => isPhoneViewport(), sheetHost = null, beforeSheet = null, onSheet = null, swapSheets = run => run(), isTouch = () => Boolean(globalThis.matchMedia?.("(pointer: coarse)")?.matches), whyNotComment = null, stay = () => false, onAdd = null, onCompose = null, onField = null, onPinPress = null, hiddenMarkup = () => null }) {
   const missing = missingFromPort(port);
   if (missing.length) throw new Error(`collab port lacks ${missing.join(", ")}`);
   const C = clockPort(clock);
@@ -101,7 +106,7 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
   function records({ reanchor: board = false } = {}) {
     const r = port.records(), role = port.role, me = port.me;
     if (!rvc || rvc.r !== r || rvc.ev !== recEvents || rvc.role !== role || rvc.user !== me.user || rvc.name !== me.name) {
-      rvc = { r, ev: recEvents, role, user: me.user, name: me.name, rv: recordsView(r, { me, role, element: port.element, spotAt: port.spotAt }), names: null };
+      rvc = { r, ev: recEvents, role, user: me.user, name: me.name, rv: recordsView(r, { me, role, element: port.element, spotAt: port.spotAt, nodeRectOf: port.nodeRectOf }), names: null };
       rvRev++;
     } else if (board && reanchor(rvc.rv, port)) rvRev++;
     return rvc.rv;
@@ -249,8 +254,9 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
       put(rec, "left", `${p.x + dx}px`, v => el.style.setProperty("left", v));
       put(rec, "top", `${p.y + dy - 28}px`, v => el.style.setProperty("top", v));
       putApart(rec, dx, dy);
-      put(rec, "title", `${t.name ?? "Someone"}: ${first?.text ?? ""}`, v => el.setAttribute("title", v));
-      put(rec, "name", `Comment by ${t.name ?? "Someone"}${t.resolved ? ", resolved" : ""}: ${first?.text ?? ""}`, v => el.setAttribute("aria-label", v));
+      const preview = parseChangelog(first ?? {}).text;
+      put(rec, "title", `${t.name ?? "Someone"}: ${preview}`, v => el.setAttribute("title", v));
+      put(rec, "name", `Comment by ${t.name ?? "Someone"}${t.resolved ? ", resolved" : ""}: ${preview}`, v => el.setAttribute("aria-label", v));
       put(rec, "label", t.resolved ? "✓" : String(t.count), v => replace(el, v));
     }
     for (const [id, rec] of pinEls) if (!keep.has(id)) { rec.el.remove(); pinEls.delete(id); }
@@ -285,7 +291,7 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
     draftPin.style.setProperty("left", `${p.x}px`); draftPin.style.setProperty("top", `${p.y - 28}px`);
   }
   /** Where the new comment's spot is now: it follows its element. */
-  const composeSpot = c => (c.on && port.spotAt(c.on.stream, c.on.element, c.spot)) || c;
+  const composeSpot = c => (c.on && pinOn({ ...c.on, spot: c.spot }, port)) || c;
   let bottomInset = 0;
   /** `clear`: keep off the pin (30 px, right of and above its spot): on its right, else its left, else under or over it. */
   function place(pop, world, { clear = false } = {}) {
@@ -325,7 +331,57 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
   let popBack = null;                                      // what gets focus when the popover closes, when the page named it
   const anchorText = t => (t.point ? "On a spot on the board" : t.detached ? "Detached: its element was deleted" : t.on.stream === "notes" ? "On a note" : "On an element of the board");
 
+  const canRevert = () => port.role === "owner" || port.role === "editor";
+  const reverting = new Set();
+  /** @type {Map<string, import("../../../ports/ai-runs.js").AiRun> | null} */
+  let journal = null;
+  let loading = false, aiAvailable = false, journalRev = 0;
+  async function loadRuns(refresh = false) {
+    if (!aiRuns || loading || (journal && !refresh) || !canWrite(port.role, "records")) return;
+    loading = true;
+    /** @type {Awaited<ReturnType<import("../../../ports/ai-runs.js").AiRunsPort["list"]>>} */
+    const result = await aiRuns.list(board);
+    loading = false;
+    if (destroyed || "error" in result) return;
+    const next = new Map();
+    for (const run of result.runs) {
+      const previous = journal?.get(run.id);
+      next.set(run.id, previous?.revertedAt != null || reverting.has(run.id) ? previous : { ...run });
+    }
+    journal = next;
+    aiAvailable = result.aiAvailable;
+    journalRev++;
+    picker?.refreshCandidates();
+    renderPopover();
+  }
+  /** @param {import("../../../ports/ai-runs.js").AiRun} run */
+  async function revert(run) {
+    if (!canRevert() || run.revertedAt != null || reverting.has(run.id)) return;
+    reverting.add(run.id);
+    journalRev++; renderPopover();
+    /** @type {Awaited<ReturnType<import("../../../ports/ai-runs.js").AiRunsPort["revert"]>>} */
+    const result = await aiRuns.revert(board, run.id);
+    reverting.delete(run.id);
+    if (destroyed) return;
+    if ("error" in result) say("Revert failed: " + result.error);
+    else {
+      run.revertedAt = result.revertedAt;
+      say("AI changes reverted", true);
+    }
+    journalRev++; renderPopover();
+  }
+  function changelogRow(t, c, runId) {
+    const run = canRevert() && journal?.get(runId);
+    return h("div.changelog", {},
+      h("span.changelog-badge", {}, "AI changelog"),
+      run ? h("button.revert", { "data-fk": `msg:${c.id}:revert`, disabled: reverting.has(run.id) || run.revertedAt != null,
+        onclick: () => revert(run) }, run.revertedAt != null ? "Reverted" : "Revert") : null,
+      t.canResolve && !t.resolved ? h("button.resolve", { "data-fk": `msg:${c.id}:resolve`, disabled: t.statePending,
+        onclick: () => recordOp("resolve", { do: "resolve", id: t.id }) }, "✓ Resolve") : null);
+  }
+
   function message(t, c) {
+    const display = parseChangelog(c);
     const rv = c.reactions, canReact = c.canReact;
     const chips = (rv.length || canReact) && !c.deleted ? h("div.react-chips.collab-chips", {},
       rv.map(r => h(`button.chip-r${r.mine ? ".mine" : ""}${r.pending ? ".pending" : ""}`, {
@@ -337,7 +393,8 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
       h("div.mbody", {},
         h("div.who", {}, c.name, h("span", {}, ago(c.at, C.now())), c.edited ? h("span", {}, "edited") : null, c.pending ? h("span.sending", {}, "sending…") : null,
           c.canDelete ? h("button.del", { "data-fk": `msg:${c.id}:delete`, title: "Delete this comment", onclick: () => recordOp("deleteComment", { do: "delete", id: c.id }) }, "delete") : null),
-        c.deleted ? h("p.deleted", {}, "Comment deleted") : h("p", {}, c.text), chips, reactRow));
+        c.deleted ? h("p.deleted", {}, "Comment deleted") : h("p", {}, display.text),
+        !c.deleted && display.changelog ? changelogRow(t, c, display.runId) : null, chips, reactRow));
   }
 
   // On a phone the composer and the thread open in a bottom sheet, elsewhere in the popover. Which one is decided when
@@ -347,17 +404,17 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
     renderThread: t => {
       pop.foot = h("div.mp2-comment-composer", {}, pop.field, pop.send);
       fillThread(t);                                       // before the sheet opens: focus starts on the heading, which must say something
-      return { title: "Comment thread", body: h("div.collab-sheet-thread", {}, pop.head, pop.body), footer: [pop.foot, pop.readFoot], initialFocus: pop.head };
+      return { title: "Comment thread", body: h("div.collab-sheet-thread", {}, pop.head, pop.body), footer: [pop.mentions, pop.foot, pop.readFoot], initialFocus: pop.head };
     },
     openDesktopThread: () => {
-      pop.foot = h("div.reply", {}, pop.field, pop.send);
+      pop.foot = h("div.reply", {}, pop.mentions, pop.field, pop.send);
       pop.el = h("div.pop.collab-pop", { role: "dialog", "aria-label": "Comment thread", onkeydown: escapeKey(() => openThread(null)) }, pop.head, pop.body, pop.foot, pop.readFoot);
     },
-    renderComposer: c => ({ title: "New comment", subtitle: c.on ? "On this element" : "On this spot", closeLabel: "Cancel", compact: true, body: null, footer: [h("div.mp2-comment-composer", {}, c.field, c.send), c.why], initialFocus: c.field }),
+    renderComposer: c => ({ title: "New comment", subtitle: c.on ? "On this element" : "On this spot", closeLabel: "Cancel", compact: true, body: null, footer: [c.mentions, h("div.mp2-comment-composer", {}, c.field, c.send), c.why], initialFocus: c.field }),
     openDesktopComposer: c => {
       c.el = h("div.pop.collab-pop.compose", { role: "dialog", "aria-label": "New comment", onkeydown: escapeKey(() => closeCompose()) },
         h("header", {}, h("span.anchor", {}, c.on ? "New comment on this element" : "New comment here"), h("span.spacer"), h("button.tb", { title: "Cancel", "aria-label": "Cancel", onclick: () => closeCompose({ discard: true }) }, "✕")),
-        h("div.reply", {}, c.field, c.send, c.why));
+        h("div.reply", {}, c.mentions, c.field, c.send, c.why));
     },
     // Closed by its button, the backdrop, Escape, a drag or Back: the state follows. Only the composer's button is a Cancel.
     onClose: ({ kind, reason }) => {
@@ -391,12 +448,32 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
     const home = router.currentSheet()?.el ?? layer;
     if (toast.parentNode !== home) home.append(toast);
   }
+  let picker = null;
+  function attachPicker(field, save, send, escape) {
+    const container = h("div.mention-host");
+    let asked = false;
+    picker = createMentionPicker({ textarea: field, container, onSelect: (_, result) => save(result.text),
+      getParticipants() {
+        if (!asked) { asked = true; void loadRuns(); }
+        const { writers } = presence.view().here;
+        // Use signed names, not the viewer-dependent "Someone" placeholder from recordsView.
+        const authors = port.records().threads.flatMap(t => t.comments[0]?.deleted === undefined
+          ? t.comments.map(c => ({ user: c.by, name: c.name })) : []);
+        const people = mentionParticipants([...writers, ...authors]);
+        if (aiAvailable || writers.some(w => w.user.startsWith("bot:"))) people.push({ user: "bot:ai", name: "AI", handle: "ai" });
+        return people;
+      },
+    });
+    field.addEventListener("keydown", fieldKeys(send, escape));
+    return container;
+  }
   /**
    * Keys in a text field. The page never sees them, but the sheet gets its own (Escape closes, Tab stays inside). In the
    * popover Enter sends and Shift+Enter is a new line; in the sheet, and in the popover on a touch device, Return is a
    * new line and Send or Cmd/Ctrl+Enter sends. A key an input method is using (picking a candidate; 229 is Safari's) is neither.
    */
   const fieldKeys = (send, escape = null) => e => {
+    if (picker?.handled(e)) return;
     const sheet = router.isOpen(), composing = e.isComposing || e.keyCode === 229;
     if (sheet && !composing && (e.key === "Escape" || e.key === "Tab")) return;
     e.stopPropagation?.();
@@ -431,17 +508,19 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
   function renderComments(rv) {
     if (S.compose) return renderCompose();
     const t = S.open && rv.threads.find(x => x.id === S.open);
+    if (!t || pop?.id !== t.id) { picker?.destroy(); picker = null; }
     if (!t) { S.open = null; pop = null; replying = false; dropSheet(); unmount(); return; }
     let opened = false;
     if (!pop || pop.id !== t.id) {
       const field = h("textarea.field", { rows: 2, placeholder: "Reply…", "aria-label": "Reply",
-        oninput: e => S.drafts.set(t.id, e.currentTarget.value), onkeydown: fieldKeys(() => send(), () => openThread(null)), onfocus: () => replyFocus(true), onblur: () => replyFocus(false) });
+        oninput: e => S.drafts.set(t.id, e.currentTarget.value), onfocus: () => replyFocus(true), onblur: () => replyFocus(false) });
       field.value = S.drafts.get(t.id) ?? "";
       const send = () => {
         const text = field.value.trim(), id = newId();
-        if (recordOp("reply", { do: "reply", id, thread: t.id, text })) { field.value = ""; S.drafts.delete(t.id); }
+        if (recordOp("reply", { do: "reply", id, thread: t.id, text })) { picker?.close(); field.value = ""; S.drafts.delete(t.id); }
       };
       pop = { id: t.id, at: t, head: h("header", { "data-fk": "heading", tabindex: "-1", role: "group" }), body: h("div.body"), foot: null, field, send: h("button.btn.primary.mp2-comment-send", { onclick: send }, "Send"), readFoot: h("div.reply.hint"), el: null, sheet: null };
+      pop.mentions = attachPicker(field, value => S.drafts.set(t.id, value), send, () => openThread(null));
       delete sigs.pop;
       pop.sheet = present(router.openThread, t) ?? null;
       opened = true;
@@ -455,17 +534,27 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
   /** What the open thread shows: its head, its messages, and a reply box or why there is none. */
   function fillThread(t) {
     // Rebuild the head and messages only when what they show changed (a click mid-rebuild is lost).
-    if (changed("pop", JSON.stringify([t, S.reactFor, port.role, Math.floor(C.now() / 30_000)]))) {
+    if (changed("pop", JSON.stringify([t, S.reactFor, journalRev, port.role, Math.floor(C.now() / 30_000)]))) {
+      const changes = t.comments.filter(c => !c.deleted).map(parseChangelog).filter(c => c.changelog);
+      if (canRevert() && changes.length) {
+        // The @ lookup can predate a new run. Check missing references once per opened thread.
+        const refs = JSON.stringify(changes.map(c => c.runId));
+        if (pop.checked !== refs) {
+          pop.checked = refs;
+          void loadRuns(changes.some(c => c.runId && !journal?.has(c.runId)));
+        }
+      }
       const held = captureFocus([pop.el ?? pop.sheet?.el]);       // a Resolve or reaction button that was just used keeps focus
       pop.head.setAttribute("aria-label", `Comment thread: ${t.resolved ? `resolved by ${t.resolved.name ?? "someone"}` : anchorText(t)}`);
       replace(pop.head,
         t.resolved ? [h("span", {}, "✓"), h("b", {}, `Resolved by ${t.resolved.name ?? "someone"}`)] : h("span.anchor", {}, anchorText(t)),
         h("span.spacer"),
-        t.canResolve ? h("button.btn", { "data-fk": `thread:${t.id}:resolve`, "aria-disabled": t.statePending ? "true" : null, onclick: () => !t.statePending && recordOp(t.resolved ? "reopen" : "resolve", { do: t.resolved ? "reopen" : "resolve", id: t.id }) }, t.resolved ? "Reopen" : "✓ Resolve") : null,
+        t.canResolve && (t.resolved || !changes.length) ? h("button.btn", { "data-fk": `thread:${t.id}:resolve`, "aria-disabled": t.statePending ? "true" : null, onclick: () => !t.statePending && recordOp(t.resolved ? "reopen" : "resolve", { do: t.resolved ? "reopen" : "resolve", id: t.id }) }, t.resolved ? "Reopen" : "✓ Resolve") : null,
         pop.el ? h("button.tb", { title: "Close", onclick: () => openThread(null) }, "✕") : null);
       replace(pop.body, t.resolved || t.detached ? h("div.anchor.muted", {}, anchorText(t)) : null, t.comments.map(c => message(t, c)));
       restoreFocus(held);
       pop.foot.hidden = !t.canReply;
+      if (!t.canReply) picker?.close();
       pop.readFoot.hidden = t.canReply;
       replace(pop.readFoot, port.role === "viewer" ? "Viewers read comments; they can't reply or react." : "Read-only: you can't reply or react.");
     }
@@ -475,10 +564,10 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
   // (S.draft) that the next one opens with, until it is sent or cancelled.
   function openCompose(c) {
     const field = h("textarea.field", { rows: 3, placeholder: "Add a comment…", "aria-label": "Comment",
-      oninput: e => { S.draft = e.currentTarget.value; }, onkeydown: fieldKeys(() => go(), () => closeCompose()) });
+      oninput: e => { S.draft = e.currentTarget.value; } });
     field.value = S.draft;
     const go = () => {
-      const id = newId(), anchor = c.on ? { stream: c.on.stream, element: c.on.element, x: c.x, y: c.y, spot: c.spot } : { point: { x: c.x, y: c.y } };
+      const id = newId(), anchor = c.on ? { stream: c.on.stream, element: c.on.element, ...(c.on.nodeId !== undefined ? { nodeId: c.on.nodeId } : {}), x: c.x, y: c.y, spot: c.spot } : { point: { x: c.x, y: c.y } };
       if (!recordOp("thread", { do: "thread", id, anchor, text: field.value.trim() })) return;
       S.compose = null; S.draft = ""; S.fresh = id;
       if (!stay()) S.open = id;
@@ -487,6 +576,8 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
     c.field = field;
     c.send = h("button.btn.primary.mp2-comment-send", { onclick: go }, "Comment");
     c.why = h("div.collab-why", { role: "status" });
+    picker?.destroy();
+    c.mentions = attachPicker(field, value => { S.draft = value; }, go, () => closeCompose());
     S.compose = c; S.open = null; pop = null;
   }
   function closeCompose({ discard = false } = {}) { S.compose = null; if (discard) S.draft = ""; renderAll(); }
@@ -499,8 +590,8 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
   function backToComposer(text, anchor) {
     S.draft = withText(S.compose ? S.compose.field.value : S.draft, text);
     if (S.compose) { S.compose.field.value = S.draft; return; }
-    const { point, stream, element, x, y, spot = null } = anchor;
-    openCompose(point ? { ...point, on: null, spot: null } : { x, y, on: { stream, element }, spot });
+    const { point, stream, element, nodeId, x, y, spot = null } = anchor;
+    openCompose(point ? { ...point, on: null, spot: null } : { x, y, on: { stream, element, ...(nodeId ? { nodeId } : {}) }, spot });
     renderAll();
   }
   /**
@@ -544,13 +635,70 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
     port[method](method === "thread" || method === "reply" ? fields : { id: op.id, ...(op.emoji ? { emoji: op.emoji } : {}) });
     return true;
   }
-  function say(text) {
+  function say(text, success = false) {
+    toast.classList.toggle("success", success);
     S.toast = text; toast.hidden = false; replace(toast, text); placeToast();
     if (S.toastTimer) C.clear(S.toastTimer);
     S.toastTimer = C.set(() => { toast.hidden = true; S.toast = null; S.toastTimer = null; }, 4000);
   }
 
   // ── drawer: header, tabs and the scroller are kept; only the rows are rebuilt, and only when they changed ──
+  let readKey = "", readAt = {}, readRev = 0;
+  /** @type {import("../../../core/mentions.js").ThreadFilter} */
+  let filter = "all";
+  // A picker may have seen an earlier signature, a presence name or only the user id.
+  const aliases = new Set();
+  let indexedRecords = null;
+  function syncReader() {
+    const key = "plenary.read." + JSON.stringify([port.me.user, board]);
+    if (key !== readKey) { aliases.clear(); indexedRecords = null; }
+    const size = aliases.size;
+    const writerName = presence.nameOf(port.me.user);
+    if (writerName) aliases.add(writerName);
+    if (indexedRecords !== rvc && rvc) {
+      indexedRecords = rvc;
+      for (const t of rvc.rv.threads) {
+        for (const c of t.comments) if (c.by === port.me.user && c.name) aliases.add(c.name);
+      }
+    }
+    if (aliases.size !== size) readRev++;
+    if (key === readKey) return;
+    readKey = key; readAt = {}; readRev++;
+    try {
+      const stored = JSON.parse(prefs?.get(key) ?? "{}");
+      if (stored && typeof stored === "object" && !Array.isArray(stored)) readAt = stored;
+    } catch {}
+  }
+  function markRead(threads) {
+    syncReader();
+    readAt = markAllThreadsRead(readAt, threads, 0);
+    readRev++;
+    try { prefs?.set(readKey, JSON.stringify(readAt)); } catch {}
+  }
+  const options = () => ({ me: { ...port.me, aliases }, readAtByThread: readAt });
+  syncReader();
+  const notifications = createNotificationCenter({
+    getNotifications() {
+      const result = buildNotifications(records().threads, options());
+      for (const item of result.items) item.text = parseChangelog(item).text;
+      return result;
+    },
+    onOpenThread(id) {
+      const t = records().threads.find(t => t.id === id);
+      if (t) { openThread(id); port.jumpTo?.({ x: t.x, y: t.y }); }
+    },
+    onMarkAllRead() { markRead(records().threads); renderDrawer(); },
+  });
+  const pills = h("div.filters"), tools = h("div.comment-tools", {}, pills, notifications.el);
+  const toolSlot = h("div.comment-header");
+  function changeFilter(next) {
+    if (next === "resolved" || next === "all") {
+      S.list = next === "resolved" ? "resolved" : "open";
+      S.only = null;
+      filter = "all";
+    } else filter = next;
+    renderDrawer();
+  }
   const tabNotes = h("button", { onclick: () => showDrawer("notes") }), tabComments = h("button", { onclick: () => showDrawer("comments") });
   const tabOpen = h("button", { onclick: () => { S.list = "open"; S.only = null; renderDrawer(); } }), tabResolved = h("button", { onclick: () => { S.list = "resolved"; S.only = null; renderDrawer(); } });
   const addButton = h("button.btn.primary.collab-add", { type: "button", onclick: () => onAdd?.() }, "Add comment");
@@ -560,17 +708,21 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
   const scroller = h("div.notes-list");
   /** Rebuild the drawer rows, keeping focus on the control that had it (a row, a jump / edit / delete button). */
   const swapRows = (...kids) => { const held = captureFocus([scroller]); replace(scroller, ...kids); restoreFocus(held); };
-  parts.drawer.append(h("header", {}, h("h3", {}, "Annotations"), h("span.seg", {}, tabNotes, tabComments)), listTabs, onlyBar, scroller);
+  parts.drawer.append(h("header", {}, h("h3", {}, "Annotations"), h("span.seg", {}, tabNotes, tabComments)), toolSlot, listTabs, onlyBar, scroller);
   const label = (el, text, on) => { if (el.textContent !== text) replace(el, text); el.classList.toggle("on", on); };
   // The notes rows are built only while the notes tab shows (C-7); the comments tab's "Notes N" label is a count
   // refreshed on the 1 s tick (the port has no notes-changed signal to key it on).
   let notesTotal = null;
   const countNotes = () => { notesTotal = notesCount(port.notes()); };
+  /** @param {ReturnType<typeof recordsView>} [rv] */
   function renderDrawer(rv = records()) {
+    syncReader();
     const nv = S.drawer === "notes" ? notesView(port.notes(), { me: port.me, role: port.role, noteAuthor: port.noteAuthor, nameOf, canEdit: typeof port.editNote === "function", canDelete: typeof port.deleteNote === "function" }) : null;
     if (nv) notesTotal = nv.total; else if (notesTotal === null) countNotes();
     label(tabNotes, `Notes ${fmt(notesTotal)}`, S.drawer === "notes"); label(tabComments, `Comments ${fmt(rv.open.length)}`, S.drawer === "comments");
     label(tabOpen, `Open ${rv.open.length}`, S.list === "open"); label(tabResolved, `Resolved ${rv.resolved.length}`, S.list === "resolved");
+    if (S.drawer !== "comments") { notifications.close(); tools.remove(); }
+    else if (!tools.parentNode) toolSlot.append(tools);
     listTabs.hidden = S.drawer !== "comments";
     const no = whyNot();
     addButton.hidden = !canWrite(port.role, "records"); addButton.disabled = no !== "";
@@ -593,13 +745,21 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
             n.locked ? h("span.lock", {}, `🔒 ${n.author}'s`) : null)))) : h("div.hint", {}, "No notes yet."),
         nv.more ? h("div.hint", {}, `${fmt(nv.more)} more`) : null);
     } else {
-      const list = only ?? (S.list === "open" ? rv.open : rv.resolved);
-      const which = only ? `only:${[...S.only].join(",")}` : S.list;
+      const base = only ?? (S.list === "open" ? rv.open : rv.resolved);
+      const which = filter + ":" + (only ? `only:${[...S.only].join(",")}` : S.list);
       // Keyed on what the rows show, so a reaction or a here doesn't rebuild every row; built only when the
       // records view changed (rvRev), else the last key stands.
       scroller.setAttribute("role", "group"); scroller.setAttribute("aria-label", "Comments");
-      if (sigs.drawerRev === `${which}|${S.open}|${rvRev}`) return;
-      sigs.drawerRev = `${which}|${S.open}|${rvRev}`;
+      if (sigs.drawerRev === `${which}|${S.open}|${rvRev}|${readRev}`) return;
+      sigs.drawerRev = `${which}|${S.open}|${rvRev}|${readRev}`;
+      if (changed("notifications", rvRev + ":" + readRev)) notifications.refresh();
+      const active = !only && filter === "all" && S.list === "resolved" ? "resolved" : filter;
+      if (changed("filters", active)) {
+        const held = captureFocus([pills]);
+        replace(pills, renderThreadFilterPills({ active, onChange: changeFilter }));
+        restoreFocus(held);
+      }
+      const list = filterCommentThreads(base, { ...options(), filter });
       if (!changed("drawer", JSON.stringify(["comments", which, S.open, list.map(t => [t.id, t.name, t.count, t.pending, t.detached, t.point, t.comments.find(c => !c.deleted)?.text])]))) return;
       swapRows(list.length ? list.map(t => {
         const first = t.comments.find(c => !c.deleted);
@@ -607,7 +767,7 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
         const go = () => { openThread(t.id); const { x, y } = records().threads.find(n => n.id === t.id) ?? t; port.jumpTo?.({ x, y }); };
         return h(`div.note-row.thread-row${t.resolved ? ".done" : ""}${S.open === t.id ? ".on" : ""}`, { "data-thread": t.id, "data-fk": `thread:${t.id}`, role: "button", tabindex: "0",
           onclick: go, onkeydown: e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } } },
-          av(t.by, t.name), h("div.txt", {}, h("div", {}, first?.text ?? ""),
+          av(t.by, t.name), h("div.txt", {}, h("div", {}, parseChangelog(first ?? {}).text),
             h("div.meta", {}, h("span", {}, t.name ?? "Someone"), h("span", {}, anchorText(t))),
             h("div.acts", {}, h("span", {}, `${t.count} ${t.count === 1 ? "message" : "messages"}`), t.resolved ? h("span", {}, "✓ resolved") : null, t.pending ? h("span.sending", {}, "sending…") : null)));
       }) : h("div.hint", {}, S.list === "open" ? (rv.canWrite ? "No open comments. Pick the comment tool, or right-click the board." : "No open comments.") : "Nothing resolved yet."));
@@ -659,19 +819,20 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
   }
   function openThread(id) {
     const chosenAgain = Boolean(id && pop?.el && pop.id === id) && uncover();   // its popover is up: present() won't run
+    if (id) markRead(records().threads.filter(t => t.id === id));
     S.open = id; S.compose = null; S.reactFor = null; renderAll();
     if (chosenAgain) pop?.head.focus?.();
   }
   function showDrawer(which) { if (which === "notes" || which === "comments") S.drawer = which; renderDrawer(); }
   /** List these threads (a cluster zoom can't split) in the comments drawer, and ask the host to show it. */
-  function listThreads(ids) { S.only = new Set(ids); S.drawer = "comments"; renderDrawer(); onList?.("comments"); }
+  function listThreads(ids) { filter = "all"; S.only = new Set(ids); S.drawer = "comments"; renderDrawer(); onList?.("comments"); }
 
   // ── port events ──
   const offs = [
     // Presence is live only: anything arriving while not live is stale (rule 11 drops it server-side too).
     port.onPresence(batch => { if (!live()) return; presence.ingest(batch); if (batch.some?.(m => m.k === "emote")) renderFloats(); paint(); }),
     port.onLeave((u, c) => { presence.leave(u, c); paint(); }),
-    port.onHere(msg => { presence.here(msg); renderAvatars(); renderDrawer(); paint(); }),
+    port.onHere(msg => { presence.here(msg); picker?.refreshCandidates(); renderAvatars(); renderDrawer(); paint(); }),
     port.onEmotes(msg => { presence.emotes(msg); renderEmotes(); }),
     port.onRecords(() => { recEvents++; const rv = records(); renderPins(rv); renderPopover(rv); renderDrawer(rv); }),
     port.onRefused(refused),
@@ -703,11 +864,15 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
     selection: (stream, ids) => outbox.select(stream, ids),
     laser: w => outbox.laser(w.x, w.y),
     emote: sendEmote,
-    /** Start a comment at a world point, or on an element (`on` = { stream, element }): opens the compose box.
+    /** Start a comment at a world point, or on an element (`on` = { stream, element, nodeId? }): opens the compose box.
      *  On an element the pin takes the spot under the point, and keeps it as the element moves, resizes and turns. */
     startComment(world, on = null) {
       if (!mayComment()) { say(whyNot()); return false; }
-      const spot = on && port.spotOf(on.stream, on.element, world), at = spot ? port.spotAt(on.stream, on.element, spot) : world;
+      const r = nodeBounds(on, port);
+      const share = (delta, size) => size ? Math.max(0, Math.min(1, delta / size)) : 0;
+      const spot = r ? { x: share(world.x - r.x, r.width), y: share(world.y - r.y, r.height) }
+        : on && port.spotOf(on.stream, on.element, world);
+      const at = spot ? pinOn({ ...on, spot }, port) ?? world : world;
       openCompose({ x: at.x, y: at.y, on: spot ? on : null, spot }); renderAll(); return true;
     },
     openThread, showDrawer,
@@ -730,6 +895,6 @@ export function mountCollab({ root, canvasOverlay = null, port, view, theme = "l
     get statusRev() { return statusRev; },
     get state() { return { open: S.open, compose: S.compose && { x: S.compose.x, y: S.compose.y, on: S.compose.on }, drawer: S.drawer, list: S.list, picker: S.picker, toast: S.toast }; },
     /** Unmount: unsubscribe, stop timers, remove the layer, and release the port (port.destroy, when it has one). */
-    destroy() { destroyed = true; if (restTimer != null) C.clear(restTimer); dropSheet(); sizes?.disconnect?.(); for (const off of offs) off?.(); outbox.close(); if (tickTimer) C.clear(tickTimer); if (S.toastTimer) C.clear(S.toastTimer); if (coolTimer != null) C.clear(coolTimer); layer.remove(); port.destroy?.(); },
+    destroy() { destroyed = true; picker?.destroy(); notifications.destroy(); if (restTimer != null) C.clear(restTimer); dropSheet(); sizes?.disconnect?.(); for (const off of offs) off?.(); outbox.close(); if (tickTimer) C.clear(tickTimer); if (S.toastTimer) C.clear(S.toastTimer); if (coolTimer != null) C.clear(coolTimer); layer.remove(); port.destroy?.(); },
   };
 }

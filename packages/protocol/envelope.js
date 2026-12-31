@@ -212,6 +212,7 @@ function anchorProblem(a) {
   if (!isObj(a)) return "anchor must be an object";
   if (a.point !== undefined) return isObj(a.point) && isNum(a.point.x) && isNum(a.point.y) && Object.keys(a).length === 1 ? null : "a point anchor is { point: { x, y } }";
   if (!ELEMENT_STREAMS.includes(a.stream) || !isId(a.element) || !isNum(a.x) || !isNum(a.y)) return "an element anchor is { stream, element, x, y }";
+  if (a.nodeId !== undefined && (a.stream !== "board" || !isId(a.nodeId))) return "nodeId requires a board element and a valid id";
   if (a.spot !== undefined && !isSpot(a.spot)) return "an anchor's spot is { x, y }, each from 0 to 1";
   return null;
 }

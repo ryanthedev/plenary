@@ -164,6 +164,7 @@ async function readJsonBody(req, maxBytes) {
  * Build the driving HTTP route handler for `/api/v1/*`.
  *
  * @param {{
+ *   verifySession?: (token: string) => Promise<import("../../ports/idp.js").Identity | null>,
  *   verifyApiToken: (token: string) => Promise<ApiTokenPrincipal | null> | ApiTokenPrincipal | null,
  *   boards: {
  *     list(principal: ApiTokenPrincipal): Promise<readonly ApiBoardRecord[]> | readonly ApiBoardRecord[],
@@ -183,7 +184,7 @@ async function readJsonBody(req, maxBytes) {
  * }} opts
  */
 export function publicApiRoutes({
-  verifyApiToken, admin, runs,
+  verifyApiToken, verifySession, admin, runs,
   boards,
   webhooks,
   rateLimit = {},
@@ -214,14 +215,17 @@ export function publicApiRoutes({
       });
     }
 
+    const journal = /^\/api\/v1\/boards\/([^/]+)\/ai-runs(?:\/([^/]+)\/revert)?$/.exec(path);
     const principal = await verifyApiToken(token);
-    if (!principal) {
+    const sessionRoute = journal && (journal[2] ? req.method === "POST" : req.method === "GET");
+    const session = !principal && runs && sessionRoute ? await verifySession?.(token) : null;
+    if (!principal && !session) {
       return errorResponse(401, "unauthorized", "invalid or expired API token", {
         "www-authenticate": 'Bearer realm="plenary-api"',
       });
     }
 
-    const rateKey = principal.tokenId ? `id:${principal.tokenId}` : `tok:${token}`;
+    const rateKey = session ? `user:${session.user}` : principal.tokenId ? `id:${principal.tokenId}` : `tok:${token}`;
     const rl = limiter.consume(rateKey, 1);
     /** @type {Record<string, string>} */
     const rateHeaders = {
@@ -240,7 +244,7 @@ export function publicApiRoutes({
       );
     }
 
-    const scoped = principal.boardScope != null;
+    const scoped = principal?.boardScope != null;
     if (path === "/api/v1/webhooks" || path.startsWith("/api/v1/webhooks/")) {
       if (scoped || (admin && !await admin(principal)))
         return errorResponse(403,"forbidden","tenant admin required",rateHeaders);
@@ -251,22 +255,27 @@ export function publicApiRoutes({
     if (target && scoped && decodeURIComponent(target[1]) !== principal.boardScope)
       return errorResponse(404,"not-found","board not found",rateHeaders);
 
-    const journal = /^\/api\/v1\/boards\/([^/]+)\/ai-runs(?:\/([^/]+)\/revert)?$/.exec(path);
     if (runs && journal) {
       const board = decodeURIComponent(journal[1]), id = journal[2] && decodeURIComponent(journal[2]);
       if (!isId(board) || (id && !isId(id))) return errorResponse(400,"bad-id","invalid id",rateHeaders);
       const read = req.method === "GET" && !id;
       if (!read && req.method !== "POST") return errorResponse(405,"method-not-allowed","method not allowed",rateHeaders);
       const scope = read ? "ai-runs:read" : "ai-runs:write";
-      if (!hasScope(principal,scope)) return errorResponse(403,"insufficient-scope","missing required scope: "+scope,rateHeaders);
+      if (!session && !hasScope(principal,scope)) return errorResponse(403,"insufficient-scope","missing required scope: "+scope,rateHeaders);
+      const caller = session ? await runs.forSession(session, board) : principal;
       if (read) {
         const limit = Number(url.searchParams.get("limit") ?? 50);
         const offset = Number(url.searchParams.get("offset") ?? 0);
         if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000 || !Number.isSafeInteger(offset) || offset < 0)
           return errorResponse(400,"bad-page","invalid limit or offset",rateHeaders);
-        return json(200,{runs:await runs.list(principal,board,limit,offset)},rateHeaders);
+        const items = await runs.list(caller, board, limit, offset);
+        if (!session) return json(200, { runs: items }, rateHeaders);
+        return json(200, {
+          runs: items.map(({ inverseOps: _inverseOps, ...meta }) => meta),
+          aiAvailable: await runs.aiAvailable(caller),
+        }, rateHeaders);
       }
-      if (id) return json(200,{revertedAt:await runs.revert(principal,board,id)},rateHeaders);
+      if (id) return json(200,{revertedAt:await runs.revert(caller,board,id)},rateHeaders);
       const body = await readJsonBody(req,maxBodyBytes);
       if (!body.ok) return errorResponse(body.status,body.code,body.message,rateHeaders);
       return json(201,{run:await runs.create(principal,board,body.value)},rateHeaders);

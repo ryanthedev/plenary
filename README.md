@@ -16,7 +16,7 @@ Presenters sketch diagrams, import Excalidraw/Draw.io/Mermaid scenes, animate mu
 - **Import & Export:** `.excalidraw`/`.json`, `.drawio`/`.xml`, PNG/JPEG/GIF/WebP (≤10 MB), MP4/WebM/QuickTime video with HTTP `Range` streaming (≤50 MB); export to `SVG`, `PNG`, `PDF / Print`, and `.excalidraw` (excluding private notes, comments, and cursors).
 - **Mobile Web & PWA:** Chrome-on-iOS / touch ergonomics, 2-finger Undo / 3-finger Redo, Apple Pencil pressure + palm rejection, swipe bottom sheets, and Light & Dark themes (`Warm Studio Craft` / `Obsidian Studio`).
 - **Enterprise Auth & Deployment:** Simultaneous multi-provider OIDC SSO (**Google Workspace**, **Microsoft Entra ID**, and **Generic OIDC**) plus local dev tokens; Single-Node mode (SQLite + local disk blobs) and HA Cluster mode (PostgreSQL + NATS + S3-compatible blobs + Prometheus `/metrics`).
-- **Automation & AI Agents:** 22-command Agent CLI (`scripts/plenary-cli.js`) and 22-tool JSON-RPC 2.0 stdio MCP server (`scripts/plenary-mcp.js`).
+- **Automation & AI Agents:** 31-command Agent CLI (`scripts/plenary-cli.js`) and 28-tool JSON-RPC 2.0 stdio MCP server (`scripts/plenary-mcp.js`).
 
 ---
 
@@ -109,7 +109,7 @@ See [`docs/enterprise-hosting.md`](docs/enterprise-hosting.md) and [`deploy/READ
 
 ## Agent CLI & MCP Server
 
-Plenary ships a 22-command Agent CLI and a 22-tool JSON-RPC 2.0 stdio MCP server speaking HTTP Admin API + Protocol v1.1 WebSockets:
+Plenary ships a 31-command Agent CLI and a 28-tool JSON-RPC 2.0 stdio MCP server speaking HTTP Admin API + Protocol v1.1 WebSockets (including `apply_board_transaction`, `manage_comments`, `read_diff`, `watch_events`, and `upload_blob`):
 
 ```sh
 # Agent CLI

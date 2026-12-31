@@ -1,14 +1,14 @@
 #!/usr/bin/env bun
 // @ts-check
-// Plenary MCP Server v3 (JSON-RPC 2.0 over stdio).
-// Exposes Plenary HTTP Admin API & Protocol v1.1 board operations as 22 MCP tools.
+// Plenary MCP Server v4 (JSON-RPC 2.0 over stdio).
+// Exposes Plenary HTTP Admin API & Protocol v1.1 board operations as 28 MCP tools.
 // Never writes non-JSON-RPC output to stdout; diagnostics go to stderr only.
 
-import { createPlenaryClient, PlenaryError, resolveCredentials } from "./plenary-client.js";
+import { BoardSessionPool, createPlenaryClient, PlenaryError, resolveCredentials } from "./plenary-client.js";
 
 export const MCP_PROTOCOL_VERSION = "2024-11-05";
 export const SUPPORTED_PROTOCOL_VERSIONS = new Set(["2024-11-05", "2025-03-26", "2025-06-18"]);
-export const SERVER_INFO = { name: "plenary-mcp", version: "0.3.0" };
+export const SERVER_INFO = { name: "plenary-mcp", version: "0.4.0" };
 export const MAX_LINE_BYTES = 16 * 1024 * 1024; // 16 MiB cap on a single JSON-RPC line
 
 const ANIM_SCHEMA = {
@@ -52,6 +52,16 @@ const CROP_SCHEMA = {
     naturalHeight: { type: "number", exclusiveMinimum: 0 },
   },
   required: ["x", "y", "width", "height"],
+};
+
+const SPOT_SCHEMA = {
+  type: "object",
+  properties: {
+    x: { type: "number", minimum: 0, maximum: 1 },
+    y: { type: "number", minimum: 0, maximum: 1 },
+  },
+  required: ["x", "y"],
+  additionalProperties: false,
 };
 
 export const TOOLS = [
@@ -155,7 +165,7 @@ export const TOOLS = [
   },
   {
     name: "add_elements",
-    description: "Add one or more canvas elements (rectangle, ellipse, diamond, text, arrow, line, frame, freedraw) to a board via Protocol v1.1 WebSocket. Supports layer, anim, startBinding/endBinding, containerId (for bound text labels), and crop; automatically chunks large batches into ≤512 KB ops.",
+    description: "Add one or more canvas elements (rectangle, ellipse, diamond, text, arrow, line, frame, freedraw, image, video) to a board via Protocol v1.1 WebSocket. Supports frameId, z, groupIds, allowlisted customData (style, frame, autoLayout, layoutChild, vectorPath, artboard, effects, provenance, meta), layer, anim, startBinding/endBinding, containerId (for bound text labels), fileId (for image/video), and crop; automatically chunks large batches into ≤512 KB ops.",
     inputSchema: {
       type: "object",
       properties: {
@@ -168,7 +178,7 @@ export const TOOLS = [
             type: "object",
             properties: {
               id: { type: "string" },
-              type: { type: "string", description: "Element type: rectangle, ellipse, diamond, text, arrow, line, frame, freedraw." },
+              type: { type: "string", description: "Element type: rectangle, ellipse, diamond, text, arrow, line, frame, freedraw, image, video." },
               x: { type: "number" },
               y: { type: "number" },
               width: { type: "number" },
@@ -176,6 +186,16 @@ export const TOOLS = [
               text: { type: "string" },
               link: { type: ["string", "null"], description: "Set a strict http:// or https:// link on standalone text, a shape, line, drawing or image. Use #frame=<id>, #view=<id> or #back on standalone text, shapes and frames for same-board navigation. Pass null to clear. Use add_link_card for a rich provider card." },
               containerId: { type: ["string", "null"], description: "For text elements, ID of the host container (rectangle, ellipse, diamond, arrow, or line) in this batch or already on the board; boundElements is reconciled automatically." },
+              frameId: { type: ["string", "null"], description: "Optional enclosing frame ID (or null)." },
+              groupIds: { type: "array", items: { type: "string" }, description: "Optional group IDs." },
+              z: { type: "number", description: "Optional z-order stored in customData.z." },
+              customData: { type: "object", description: "Optional allowlisted customData keys (style, frame, autoLayout, layoutChild, vectorPath, artboard, effects, provenance, meta)." },
+              fileId: { type: "string", description: "40 lowercase hex SHA-1 blob id (required for image and video elements)." },
+              mimeType: { type: "string", enum: ["video/mp4", "video/webm", "video/quicktime"], description: "Video MIME type." },
+              loop: { type: "boolean" },
+              muted: { type: "boolean" },
+              autoplay: { type: "boolean" },
+              posterDataUrl: { type: ["string", "null"] },
               name: { type: ["string", "null"] },
               strokeColor: { type: "string" },
               backgroundColor: { type: "string" },
@@ -245,6 +265,7 @@ export const TOOLS = [
         thread: { type: "string", description: "Existing thread ID to reply to. Omit to start a new thread." },
         element: { type: "string", description: "Optional element ID to anchor a new thread to." },
         stream: { type: "string", enum: ["board", "notes"], description: "Stream of the anchored element (default 'board')." },
+        spot: { ...SPOT_SCHEMA, description: "Optional normalized anchor spot { x, y } in [0, 1] (element anchors only)." },
       },
       required: ["board", "text"],
       additionalProperties: false,
@@ -281,6 +302,13 @@ export const TOOLS = [
               locked: { type: "boolean" },
               link: { type: ["string", "null"], description: "Set a strict http:// or https:// link on standalone text, a shape, line, drawing or image. Use #frame=<id>, #view=<id> or #back on standalone text, shapes and frames for same-board navigation. Pass null to clear. Use add_link_card for a rich provider card." },
               frameId: { type: ["string", "null"] },
+              groupIds: { type: "array", items: { type: "string" } },
+              customData: { type: "object", description: "Allowlisted customData patch merged per key (null removes a key)." },
+              mimeType: { type: "string", enum: ["video/mp4", "video/webm", "video/quicktime"] },
+              loop: { type: "boolean" },
+              muted: { type: "boolean" },
+              autoplay: { type: "boolean" },
+              posterDataUrl: { type: ["string", "null"] },
               text: { type: "string" },
               name: { type: ["string", "null"] },
               layer: { type: "string" },
@@ -468,18 +496,18 @@ export const TOOLS = [
   },
   {
     name: "manage_versions",
-    description: "List, create (capturing synced board scene + label), get, or delete named board version snapshots against /boards/:board/versions.",
+    description: "List, create (capturing synced board scene + label), get, restore, or delete named board version snapshots against /boards/:board/versions.",
     inputSchema: {
       type: "object",
       properties: {
         board: { type: "string", description: "Board ID." },
         action: {
           type: "string",
-          enum: ["list", "create", "get", "delete"],
+          enum: ["list", "create", "get", "delete", "restore"],
           description: "Version history action to perform.",
         },
         label: { type: "string", minLength: 1, maxLength: 120, description: "Snapshot label (required for create, 1..120 chars)." },
-        versionId: { type: "string", description: "Version ID (required for get and delete)." },
+        versionId: { type: "string", description: "Version ID (required for get, restore, and delete)." },
       },
       required: ["board", "action"],
       additionalProperties: false,
@@ -555,6 +583,130 @@ export const TOOLS = [
       additionalProperties: false,
     },
   },
+  {
+    name: "apply_board_transaction",
+    description: "Atomically validate and apply add, update, and delete mutations on one element stream as a single Protocol v1.1 op (<= MAX_OP_BYTES), optionally followed by commentReply ops on the records stream.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        board: { type: "string", description: "Board ID to modify." },
+        stream: { type: "string", enum: ["board", "notes"], description: "Target element stream (default 'board')." },
+        add: { type: "array", items: { type: "object" }, description: "Elements to add." },
+        update: { type: "array", items: { type: "object" }, description: "Element patches (with optional baseVersion)." },
+        delete: {
+          type: "array",
+          items: {
+            oneOf: [
+              { type: "string" },
+              {
+                type: "object",
+                properties: {
+                  id: { type: "string" },
+                  baseVersion: { type: "integer", minimum: 0 },
+                },
+                required: ["id"],
+              },
+            ],
+          },
+          description: "Element IDs (or { id, baseVersion } objects) to soft-delete.",
+        },
+        commentReply: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              thread: { type: "string" },
+              text: { type: "string" },
+            },
+            required: ["thread", "text"],
+            additionalProperties: false,
+          },
+          description: "Optional comment replies sent on the records stream after the element op commits.",
+        },
+      },
+      required: ["board"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "manage_comments",
+    description: "List and manage comment threads on a board (list, resolve, reopen, react, edit, delete, move).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        board: { type: "string", description: "Board ID." },
+        action: {
+          type: "string",
+          enum: ["list", "resolve", "reopen", "react", "edit", "delete", "move"],
+          description: "Comment lifecycle action.",
+        },
+        status: { type: "string", enum: ["open", "resolved", "all"], description: "Filter for list (default 'all')." },
+        frameId: { type: "string", description: "Optional frame ID filter for list." },
+        sinceSeq: { type: "integer", minimum: 0, description: "Optional seq filter for list." },
+        mention: { type: "string", description: "Optional case-insensitive @mention name filter for list." },
+        thread: { type: "string", description: "Thread ID (for resolve, reopen, move)." },
+        comment: { type: "string", description: "Comment ID (for react, edit, delete)." },
+        emoji: { type: "string", description: "Reaction emoji (for react)." },
+        on: { type: "boolean", description: "Explicit reaction state true/false (for react)." },
+        text: { type: "string", description: "Updated comment text (for edit)." },
+        x: { type: "number", description: "Anchor X coordinate (for move)." },
+        y: { type: "number", description: "Anchor Y coordinate (for move)." },
+        element: { type: "string", description: "Optional element ID anchor (for move)." },
+        stream: { type: "string", enum: ["board", "notes"], description: "Stream of the anchored element (for move)." },
+        spot: SPOT_SCHEMA,
+      },
+      required: ["board", "action"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "read_diff",
+    description: "Read incremental board changes (added/changed elements, deleted IDs, changed settings, and record actions) after sinceSeq, or report history-compacted if folded.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        board: { type: "string", description: "Board ID." },
+        sinceSeq: { type: "integer", minimum: 0, description: "Sequence number to diff from." },
+      },
+      required: ["board", "sinceSeq"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "watch_events",
+    description: "Wait on the shared board session until matching events (comments, elements, settings) exist after sinceSeq, or return an empty list at timeoutMs.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        board: { type: "string", description: "Board ID." },
+        sinceSeq: { type: "integer", minimum: 0, description: "Optional sequence number to watch from (defaults to current board seq)." },
+        timeoutMs: { type: "number", minimum: 0, maximum: 300000, description: "Maximum wait time in milliseconds (default 15000)." },
+        filter: {
+          oneOf: [
+            { type: "string", enum: ["comments", "elements", "settings"] },
+            { type: "array", items: { type: "string", enum: ["comments", "elements", "settings"] }, minItems: 1 },
+          ],
+          description: "Optional event kind filter (comments, elements, settings).",
+        },
+      },
+      required: ["board"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "upload_blob",
+    description: "Upload a PNG, JPEG, GIF, WebP, MP4, WebM, or QuickTime media blob from a local filePath or base64 data via WS signed URL + HTTP PUT. Returns { fileId, mimeType, bytes, created }.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        board: { type: "string", description: "Board ID." },
+        filePath: { type: "string", description: "Local file path to upload (mutually exclusive with data)." },
+        data: { type: "string", description: "Base64-encoded media bytes (mutually exclusive with filePath)." },
+      },
+      required: ["board"],
+      additionalProperties: false,
+    },
+  },
 ];
 
 const TOOL_NAMES = new Set(TOOLS.map(t => t.name));
@@ -592,6 +744,11 @@ export async function executeTool(client, name, args = {}, { signal } = {}) {
     case "manage_org": return client.manageOrg(withSig);
     case "export_compliance_data": return client.exportComplianceData(withSig);
     case "gdpr_erase_user": return client.gdprEraseUser(withSig);
+    case "apply_board_transaction": return client.applyBoardTransaction(withSig);
+    case "manage_comments": return client.manageComments(withSig);
+    case "read_diff": return client.readDiff(withSig);
+    case "watch_events": return client.watchEvents(withSig);
+    case "upload_blob": return client.uploadBlob(withSig);
     default: throw new PlenaryError(`Unknown tool: ${name}`, { code: "unknown-tool" });
   }
 }
@@ -612,24 +769,51 @@ const errResp = (id, code, message, data) => ({
 export function createMcpHandler({ env = process.env, clientFactory } = {}) {
   /** @type {Map<string|number, AbortController>} */
   const active = new Map();
+  /** @type {Set<AbortController>} */
+  const activeWatches = new Set();
+  /** @type {{ url: string, token: string, pool: BoardSessionPool, client: any } | null} */
+  let cached = null;
+
+  const closePool = () => {
+    if (cached) {
+      try { cached.pool.close(); } catch { /* ignore */ }
+      cached = null;
+    }
+  };
 
   const getClient = () => {
     if (clientFactory) return clientFactory();
     const creds = resolveCredentials({ env });
     if (creds.expired) {
+      closePool();
       throw new PlenaryError("Credentials expired — run 'plenary login' to re-authenticate.", { code: "auth-expired" });
     }
     if (!creds.token) {
+      closePool();
       throw new PlenaryError("Not authenticated — run 'plenary login' (or set PLENARY_URL and PLENARY_TOKEN).", { code: "config-error" });
     }
-    return createPlenaryClient({
+    const resolvedUrl = creds.url ?? "";
+    const resolvedToken = creds.token;
+    if (cached && cached.url === resolvedUrl && cached.token === resolvedToken && !cached.pool.closed) {
+      return cached.client;
+    }
+    closePool();
+    const pool = new BoardSessionPool({
       url: creds.url ?? undefined,
-      token: creds.token ?? undefined,
+      token: resolvedToken,
       clientName: "plenary-mcp",
     });
+    const client = createPlenaryClient({
+      url: creds.url ?? undefined,
+      token: resolvedToken,
+      clientName: "plenary-mcp",
+      pool,
+    });
+    cached = { url: resolvedUrl, token: resolvedToken, pool, client };
+    return client;
   };
 
-  return async function handleMessage(msg) {
+  async function handleMessage(msg) {
     if (!msg || typeof msg !== "object" || Array.isArray(msg)) {
       return errResp(null, -32600, "Invalid Request");
     }
@@ -696,6 +880,7 @@ export function createMcpHandler({ env = process.env, clientFactory } = {}) {
       }
       const ac = new AbortController();
       if (!isNotification) active.set(id, ac);
+      if (name === "watch_events") activeWatches.add(ac);
       try {
         const client = getClient();
         const result = await executeTool(client, name, toolArgs ?? {}, { signal: ac.signal });
@@ -716,12 +901,19 @@ export function createMcpHandler({ env = process.env, clientFactory } = {}) {
           isError: true,
         });
       } finally {
+        if (name === "watch_events") activeWatches.delete(ac);
         if (!isNotification && active.get(id) === ac) active.delete(id);
       }
     }
 
     return isNotification ? null : errResp(id, -32601, `Method not found: ${method}`);
+  }
+
+  handleMessage.cancelWatches = () => {
+    for (const ac of [...activeWatches]) ac.abort();
   };
+  handleMessage.close = closePool;
+  return handleMessage;
 }
 
 /**
@@ -770,51 +962,56 @@ export async function runStdioServer({
     task.finally(() => inFlight.delete(task));
   };
 
-  await new Promise((resolve, reject) => {
-    stdin.setEncoding?.("utf8");
-    stdin.on("data", chunk => {
-      const text = typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
-      buffer += text;
-      for (;;) {
-        const nl = buffer.indexOf("\n");
-        if (nl < 0) {
-          if (Buffer.byteLength(buffer, "utf8") > maxLineBytes) {
-            if (!droppingOversized) {
-              droppingOversized = true;
-              stderr.write(`[plenary-mcp] line exceeded ${maxLineBytes} bytes; dropping\n`);
-              writeLine(errResp(null, -32700, "Parse error: message exceeds maximum line size"));
+  try {
+    await new Promise((resolve, reject) => {
+      stdin.setEncoding?.("utf8");
+      stdin.on("data", chunk => {
+        const text = typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+        buffer += text;
+        for (;;) {
+          const nl = buffer.indexOf("\n");
+          if (nl < 0) {
+            if (Buffer.byteLength(buffer, "utf8") > maxLineBytes) {
+              if (!droppingOversized) {
+                droppingOversized = true;
+                stderr.write(`[plenary-mcp] line exceeded ${maxLineBytes} bytes; dropping\n`);
+                writeLine(errResp(null, -32700, "Parse error: message exceeds maximum line size"));
+              }
+              buffer = "";
             }
-            buffer = "";
+            break;
           }
-          break;
+          const line = buffer.slice(0, nl);
+          buffer = buffer.slice(nl + 1);
+          if (droppingOversized) {
+            droppingOversized = false;
+            continue;
+          }
+          if (Buffer.byteLength(line, "utf8") > maxLineBytes) {
+            stderr.write(`[plenary-mcp] line exceeded ${maxLineBytes} bytes; dropping\n`);
+            writeLine(errResp(null, -32700, "Parse error: message exceeds maximum line size"));
+            continue;
+          }
+          dispatchLine(line);
         }
-        const line = buffer.slice(0, nl);
-        buffer = buffer.slice(nl + 1);
-        if (droppingOversized) {
-          droppingOversized = false;
-          continue;
+      });
+      stdin.on("end", () => {
+        if (!droppingOversized && buffer.trim()) {
+          if (Buffer.byteLength(buffer, "utf8") > maxLineBytes) {
+            writeLine(errResp(null, -32700, "Parse error: message exceeds maximum line size"));
+          } else {
+            dispatchLine(buffer);
+          }
         }
-        if (Buffer.byteLength(line, "utf8") > maxLineBytes) {
-          stderr.write(`[plenary-mcp] line exceeded ${maxLineBytes} bytes; dropping\n`);
-          writeLine(errResp(null, -32700, "Parse error: message exceeds maximum line size"));
-          continue;
-        }
-        dispatchLine(line);
-      }
+        buffer = "";
+        handle.cancelWatches?.();
+        Promise.allSettled([...inFlight]).then(() => resolve(undefined), reject);
+      });
+      stdin.on("error", reject);
     });
-    stdin.on("end", () => {
-      if (!droppingOversized && buffer.trim()) {
-        if (Buffer.byteLength(buffer, "utf8") > maxLineBytes) {
-          writeLine(errResp(null, -32700, "Parse error: message exceeds maximum line size"));
-        } else {
-          dispatchLine(buffer);
-        }
-      }
-      buffer = "";
-      Promise.allSettled([...inFlight]).then(() => resolve(undefined), reject);
-    });
-    stdin.on("error", reject);
-  });
+  } finally {
+    handle.close?.();
+  }
 }
 
 if (import.meta.main) {

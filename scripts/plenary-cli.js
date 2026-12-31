@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 // @ts-check
-// Plenary Agent CLI v3: interact with a Plenary server's HTTP Admin API and Protocol v1.1 WebSocket rooms.
+// Plenary Agent CLI v4: interact with a Plenary server's HTTP Admin API and Protocol v1.1 WebSocket rooms.
 //
 // Auth: PLENARY_URL and PLENARY_TOKEN env vars, or --url / --token flags.
 // Output: JSON to stdout by default; errors to stderr. Exit 0 = ok, 2 = usage error, 1 = runtime/API error.
@@ -54,13 +54,18 @@ Commands:
   manage-views            --board <id> --action <list|create|delete> [--id <id>] [--name <name>] [--frame-id <id>] [--visible-layers <id1,id2|json>]
   add-mermaid             --board <id> (--source <mermaid> | --file <path>) [--x <n>] [--y <n>] [--layer <id>] [--elbow]
   add-note                --board <id> --text <text> [--x <n>] [--y <n>] [--width <n>] [--height <n>] [--color <hex>]
-  add-comment             --board <id> --text <text> [--x <n>] [--y <n>] [--thread <id>] [--element <id>] [--stream <board|notes>]
+  add-comment             --board <id> --text <text> [--x <n>] [--y <n>] [--thread <id>] [--element <id>] [--stream <board|notes>] [--spot <json>]
   set-moderation          --board <id> [--locked <true|false>] [--muted-users <u1,u2|json>]
-  manage-versions         --board <id> --action <list|create|get|delete> [--label <label>] [--version-id <id>]
+  manage-versions         --board <id> --action <list|create|get|delete|restore> [--label <label>] [--version-id <id>]
   manage-spaces           --action <list_home|create_area|create_space|trash_board|restore_board> [--name <name>] [--group <id>] [--general <editor|annotator|commenter|viewer|null>] [--board <id>] [--from <spaceId>]
   manage-org              --action <list_members|add_member|remove_member|list_roles> [--tenant-id <id>] [--email <email>]
   export-compliance-data  [--scope <board|tenant>] [--board <id>] [--tenant-id <id>]
   gdpr-erase-user         --user-id <id> --confirm [--tenant-id <id>]
+  apply-board-transaction --board <id> (--tx <json> | --file <path> | [--add <json>] [--update <json>] [--delete <id1,id2|json>] [--comment-reply <json>]) [--stream <board|notes>]
+  manage-comments         --board <id> --action <list|resolve|reopen|react|edit|delete|move> [--status <open|resolved|all>] [--frame-id <id>] [--since-seq <n>] [--mention <name>] [--thread <id>] [--comment <id>] [--emoji <e>] [--on <true|false>] [--text <text>] [--x <n>] [--y <n>] [--element <id>] [--stream <board|notes>] [--spot <json>]
+  read-diff               --board <id> --since-seq <n>
+  watch-events            --board <id> [--since-seq <n>] [--timeout <ms>] [--filter <comments,elements,settings|json>]
+  upload-blob             --board <id> (--file <path> | --data <base64>)
 
 Links:
   For same-board navigation set link to #frame=<id>, #view=<id> or #back on a shape, frame or standalone text.
@@ -84,8 +89,9 @@ const COMMAND_ALIASES = {
   "get-audit": "get_audit",
   "get_audit": "get_audit",
   "read-board": "read_board",
-  "check-layout": "check_layout",
   "read_board": "read_board",
+  "check-layout": "check_layout",
+  "check_layout": "check_layout",
   "add-elements": "add_elements",
   "add_elements": "add_elements",
   "update-elements": "update_elements",
@@ -120,6 +126,16 @@ const COMMAND_ALIASES = {
   "export_compliance_data": "export_compliance_data",
   "gdpr-erase-user": "gdpr_erase_user",
   "gdpr_erase_user": "gdpr_erase_user",
+  "apply-board-transaction": "apply_board_transaction",
+  "apply_board_transaction": "apply_board_transaction",
+  "manage-comments": "manage_comments",
+  "manage_comments": "manage_comments",
+  "read-diff": "read_diff",
+  "read_diff": "read_diff",
+  "watch-events": "watch_events",
+  "watch_events": "watch_events",
+  "upload-blob": "upload_blob",
+  "upload_blob": "upload_blob",
 };
 
 const BOOL_FLAGS = new Set(["--help", "-h", "--json", "--elbow", "--tenant", "--loop", "--clear", "--no-download", "--confirm", "--no-open", "--all"]);
@@ -495,7 +511,8 @@ export async function runCli(
         });
 
     let result;
-    switch (command) {
+    try {
+      switch (command) {
       case "list_boards": {
         result = await client.listBoards();
         break;
@@ -682,6 +699,7 @@ export async function runCli(
         if (flags.thread !== undefined) opts.thread = flags.thread;
         if (flags.element !== undefined) opts.element = flags.element;
         if (flags.stream !== undefined) opts.stream = flags.stream;
+        if (flags.spot !== undefined) opts.spot = parseJsonOpt(flags.spot, "--spot");
         result = await client.addComment(opts);
         break;
       }
@@ -701,7 +719,7 @@ export async function runCli(
       case "manage_versions": {
         if (!board) throw new CliUsageError("manage-versions requires --board <id>");
         const action = flags.action ?? (flags.board ? positional[0] : positional[1]);
-        if (!action) throw new CliUsageError("manage-versions requires --action <list|create|get|delete>");
+        if (!action) throw new CliUsageError("manage-versions requires --action <list|create|get|delete|restore>");
         const opts = { board, action };
         if (flags.label !== undefined) opts.label = flags.label;
         if (flags["version-id"] !== undefined) opts.versionId = flags["version-id"];
@@ -750,6 +768,92 @@ export async function runCli(
         result = await client.gdprEraseUser(opts);
         break;
       }
+      case "apply_board_transaction": {
+        if (!board) throw new CliUsageError("apply-board-transaction requires --board <id>");
+        /** @type {Record<string, any>} */
+        let opts;
+        if (flags.file !== undefined || flags.tx !== undefined) {
+          const rawJson = flags.file !== undefined ? readFileSync(flags.file, "utf8") : flags.tx;
+          const parsedTx = parseJsonOpt(rawJson, "--tx");
+          if (!parsedTx || typeof parsedTx !== "object" || Array.isArray(parsedTx)) {
+            throw new CliUsageError("--tx must be a JSON object");
+          }
+          opts = { ...parsedTx, board };
+          if (flags.stream !== undefined) opts.stream = flags.stream;
+        } else {
+          opts = { board };
+          if (flags.stream !== undefined) opts.stream = flags.stream;
+          if (flags.add !== undefined) opts.add = parseJsonOpt(flags.add, "--add");
+          if (flags.update !== undefined) opts.update = parseJsonOpt(flags.update, "--update");
+          if (flags.delete !== undefined) opts.delete = parseListOrJson(flags.delete, "--delete");
+          if (flags["comment-reply"] !== undefined) opts.commentReply = parseJsonOpt(flags["comment-reply"], "--comment-reply");
+        }
+        result = await client.applyBoardTransaction(opts);
+        break;
+      }
+      case "manage_comments": {
+        if (!board) throw new CliUsageError("manage-comments requires --board <id>");
+        const action = flags.action ?? (flags.board ? positional[0] : positional[1]);
+        if (!action) throw new CliUsageError("manage-comments requires --action <list|resolve|reopen|react|edit|delete|move>");
+        /** @type {Record<string, any>} */
+        const opts = { board, action };
+        if (flags.status !== undefined) opts.status = flags.status;
+        if (flags["frame-id"] !== undefined) opts.frameId = flags["frame-id"];
+        if (flags["since-seq"] !== undefined) opts.sinceSeq = parseIntOpt(flags["since-seq"], "--since-seq");
+        if (flags.mention !== undefined) opts.mention = flags.mention;
+        if (flags.thread !== undefined) opts.thread = flags.thread;
+        if (flags.comment !== undefined) opts.comment = flags.comment;
+        if (flags.id !== undefined) {
+          if (action === "resolve" || action === "reopen" || action === "move") opts.thread = opts.thread ?? flags.id;
+          else opts.comment = opts.comment ?? flags.id;
+        }
+        if (flags.emoji !== undefined) opts.emoji = flags.emoji;
+        if (flags.on !== undefined) opts.on = parseBoolOpt(flags.on, "--on");
+        if (flags.text !== undefined) opts.text = flags.text;
+        if (flags.x !== undefined) opts.x = parseNumber(flags.x, "--x");
+        if (flags.y !== undefined) opts.y = parseNumber(flags.y, "--y");
+        if (flags.element !== undefined) opts.element = flags.element;
+        if (flags.stream !== undefined) opts.stream = flags.stream;
+        if (flags.spot !== undefined) opts.spot = parseJsonOpt(flags.spot, "--spot");
+        result = await client.manageComments(opts);
+        break;
+      }
+      case "read_diff": {
+        if (!board) throw new CliUsageError("read-diff requires --board <id>");
+        const rawSince = flags["since-seq"] ?? flags.since;
+        if (rawSince === undefined) throw new CliUsageError("read-diff requires --since-seq <n>");
+        const sinceSeq = parseIntOpt(rawSince, "--since-seq");
+        result = await client.readDiff({ board, sinceSeq });
+        break;
+      }
+      case "watch_events": {
+        if (!board) throw new CliUsageError("watch-events requires --board <id>");
+        /** @type {Record<string, any>} */
+        const opts = { board };
+        const rawSince = flags["since-seq"] ?? flags.since;
+        if (rawSince !== undefined) opts.sinceSeq = parseIntOpt(rawSince, "--since-seq");
+        if (flags.timeout !== undefined) opts.timeoutMs = parseNumber(flags.timeout, "--timeout");
+        else if (flags["timeout-ms"] !== undefined) opts.timeoutMs = parseNumber(flags["timeout-ms"], "--timeout-ms");
+        if (flags.filter !== undefined) opts.filter = parseListOrJson(flags.filter, "--filter");
+        result = await client.watchEvents(opts);
+        break;
+      }
+      case "upload_blob": {
+        if (!board) throw new CliUsageError("upload-blob requires --board <id>");
+        /** @type {Record<string, any>} */
+        const opts = { board };
+        if (flags.file !== undefined) opts.filePath = flags.file;
+        else if (flags["file-path"] !== undefined) opts.filePath = flags["file-path"];
+        if (flags.data !== undefined) opts.data = flags.data;
+        if (!opts.filePath && !opts.data) {
+          throw new CliUsageError("upload-blob requires --file <path> or --data <base64>");
+        }
+        result = await client.uploadBlob(opts);
+        break;
+      }
+      }
+    } finally {
+      client.close?.();
     }
 
     out(JSON.stringify(result, null, 2));

@@ -197,6 +197,11 @@ describe("plenary-mcp JSON-RPC handler", () => {
       "manage_org",
       "export_compliance_data",
       "gdpr_erase_user",
+      "apply_board_transaction",
+      "manage_comments",
+      "read_diff",
+      "watch_events",
+      "upload_blob",
     ]);
     for (const t of TOOLS) {
       expect(typeof t.description).toBe("string");
@@ -522,7 +527,7 @@ describe("live E2E against real Plenary server (HTTP Admin API + Protocol v1.1 W
     // id 2: ping
     expect(byId.get(2)).toEqual({ jsonrpc: "2.0", id: 2, result: {} });
     // id 3: tools/list
-    expect(byId.get(3).result.tools.length).toBe(23);
+    expect(byId.get(3).result.tools.length).toBe(28);
     // id 4: list_boards
     const listed = JSON.parse(byId.get(4).result.content[0].text);
     expect(listed.boards.some(b => b.id === boardId)).toBe(true);

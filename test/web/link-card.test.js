@@ -957,3 +957,15 @@ test("in Present mode a linked shape opens where it is painted while the timelin
     expect({ moment, opened: a.opened.map(o => o.url) }).toEqual({ moment, opened: ["https://github.com/acme/plenary"] });
   }
 });
+
+test("prototype Ctrl+click survives a macOS primary-button contextmenu and stays in the tab", () => {
+  const a = linkedShapeApp({ token: "t-ada", link: "#frame=destination" });
+  a.edit("board", tx => tx.add(makeElement("frame", { id: "destination", x: 1400, y: 0, width: 400, height: 300 })));
+  const ctrl = { ctrlKey: true, button: 0 };
+  a.ev("pointerdown", 0, ctrl);
+  a.ev("contextmenu", 0, ctrl);
+  a.ev("pointerup", 0, ctrl);
+  expect(a.app.S.eds.board.frameAt).toBe("destination");
+  expect(a.app.S.eds.board.hasCameraMotion()).toBe(true);
+  expect(a.opened).toEqual([]);
+});

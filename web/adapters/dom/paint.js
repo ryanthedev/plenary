@@ -44,6 +44,8 @@ function trace(ctx, cmds) {
   for (const c of cmds) {
     if (c[0] === "M") ctx.moveTo(num(c[1]), num(c[2]));
     else if (c[0] === "L") ctx.lineTo(num(c[1]), num(c[2]));
+    else if (c[0] === "Z") ctx.closePath();
+    else if (c[0] === "C") ctx.bezierCurveTo(num(c[3]), num(c[4]), num(c[5]), num(c[6]), num(c[1]), num(c[2]));
     else if (c[0] === "Q") ctx.quadraticCurveTo(num(c[3]), num(c[4]), num(c[1]), num(c[2]));   // [Q, x, y, cx, cy]
   }
 }
@@ -180,13 +182,28 @@ export function paint(ctx, items, view) {
     const op = Math.max(0, Math.min(1, num(it.opacity, 1)));
     if (op <= 0) continue;
     ctx.globalAlpha = op;
+    if (it.frameClips) {
+      ctx.save();
+      for (const clip of it.frameClips) { trace(ctx, clip.cmds); ctx.clip(); }
+    }
     withBlendMode(ctx, it.blendMode, () => {
       clipped(ctx, it.clip, () => {
         withClipShape(ctx, resolveClipShape(it), () => {
           if (it.t === "path") {
             if (!Array.isArray(it.cmds) || !it.cmds.length) return;
             trace(ctx, it.cmds);
-            if (it.fill) { ctx.closePath(); ctx.fillStyle = color(it.fill); ctx.fill(); }
+            if (it.fill) {
+              if (!it.rule) ctx.closePath();
+              ctx.fillStyle = color(it.fill);
+              const g = it.gradient;
+              if (g && ctx.createLinearGradient) {
+                const gradient = ctx.createLinearGradient(num(g.from[0]), num(g.from[1]), num(g.to[0]), num(g.to[1]));
+                for (const stop of g.stops) gradient.addColorStop(Math.min(1, Math.max(0, num(stop.offset))), color(stop.color));
+                ctx.fillStyle = gradient;
+              }
+              if (it.rule) ctx.fill(it.rule === "evenodd" ? "evenodd" : "nonzero");
+              else ctx.fill();
+            }
             else {
               const w = num(it.width, 1);
               if (!(w > 0)) return;   // canvas ignores a width of 0 or less and would keep the previous one
@@ -202,7 +219,10 @@ export function paint(ctx, items, view) {
             if (!(size > 0)) return;
             const lh = size * num(it.lineHeight, 1.25), lines = text.split("\n");
             const face = Object.prototype.hasOwnProperty.call(faces, it.font) ? faces[it.font] : faces.sans;   // own keys only
-            ctx.font = `${size.toFixed(1)}px ${face}`;
+            const spacing = num(it.letterSpacing);
+            const nativeSpacing = Reflect.has(ctx, "letterSpacing");
+            if (nativeSpacing) ctx.letterSpacing = spacing + "px";
+            ctx.font = `${it.italic ? "italic " : ""}${it.weight ? num(it.weight, 400) + " " : ""}${size.toFixed(1)}px ${face}`;
             ctx.fillStyle = color(it.color);
             ctx.textBaseline = "alphabetic";
             rotated(ctx, it, () => {
@@ -211,8 +231,17 @@ export function paint(ctx, items, view) {
                 ctx.textAlign = "center";
                 lines.forEach((l, i) => ctx.fillText(l, cx, top + lh * (i + 0.75)));
               } else {
-                ctx.textAlign = "left";
-                lines.forEach((l, i) => ctx.fillText(l, num(it.x), num(it.y) + lh * (i + 0.75)));
+                const align = it.align === "center" || it.align === "right" ? it.align : "left";
+                ctx.textAlign = align;
+                lines.forEach((l, i) => {
+                  const y = num(it.y) + lh * (i + 0.75);
+                  if (nativeSpacing || !spacing) return ctx.fillText(l, num(it.x), y);
+                  ctx.textAlign = "left";
+                  const chars = [...l], widths = chars.map(c => ctx.measureText(c).width);
+                  const width = widths.reduce((a, w) => a + w + spacing, -spacing);
+                  let x = num(it.x) - (align === "center" ? width / 2 : align === "right" ? width : 0);
+                  chars.forEach((c, j) => { ctx.fillText(c, x, y); x += widths[j] + spacing; });
+                });
               }
             });
           } else if (it.t === "image") {
@@ -259,6 +288,7 @@ export function paint(ctx, items, view) {
         });
       });
     });
+    if (it.frameClips) ctx.restore();
   }
   ctx.globalAlpha = 1;
   ctx.setLineDash([]);

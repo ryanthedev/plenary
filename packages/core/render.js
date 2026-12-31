@@ -8,12 +8,15 @@
 // Colors arrive as #rrggbb or #rrggbbaa; the theme decides what "default ink" is.
 
 import { strokeWidthOf, sketchPad, roughnessOf, DEFAULT_STROKE, isShape, isLinear, isLabel, isMedia, textSize, MIN_PRESSURE, MAX_PRESSURE } from "./model.js";
-import { bbox, bounds, center, hits, hitTest, distToSeg, rotate, resolvedPoints, drawnPoints, inBox, toLocal, toWorld, angleOf, centerOf, outlineDistance, labelBox, labelAnchor, portsOf } from "./geometry.js";
+import { clippingAncestors } from "./frame-tree.js";
+import { visibleFill, insideFrames, bbox, bounds, center, hits, hitTest, distToSeg, rotate, resolvedPoints, drawnPoints, inBox, toLocal, toWorld, angleOf, centerOf, outlineDistance, labelBox, labelAnchor, portsOf } from "./geometry.js";
 import { spatialIndex } from "./spatial.js";
 import { animState } from "./anim.js";
-import { labelLines, textWidth } from "./text.js";
+import { mapCommands, flatten, vectorCommands } from "./vector-path.js";
+import { radiiOf, roundedRect, linearFill, hexColor, shadowsOf, styleExtent } from "./style.js";
+import { standaloneLayout, labelLines, textWidth } from "./text.js";
 import { cornerRadius, roundPolygon, fillLines, arrowheadCmds, fontClass, FONT_FAMILY } from "./style.js";
-import { parseLinkCardFromElement, linkCardOpenBadgeRect, textLinkUrl, shapeLinkUrl } from "./link-card.js";
+import { parseLinkCardFromElement, linkCardOpenBadgeRect, textLinkTarget, shapeLinkTarget } from "./link-card.js";
 import { parseEmbedFromElement } from "./embed.js";
 import { effectsOf, clipPathCommands } from "./effects.js";
 import { metaOf, formatMetaBadgeText } from "./metadata.js";
@@ -41,6 +44,10 @@ function hashPoints(pts) {
   _ptHash[0] = h1; _ptHash[1] = h2;
   return pts.length;
 }
+const radiusKey = el => {
+  const r = el.customData?.style?.radii;
+  return Array.isArray(r) && r.length === 4 ? r.map(n => Number.isFinite(n) ? n : 0).join(",") : "";
+};
 function scalarMatch(hit, el) {
   return (
     hit.ver === (el.version ?? 0) &&
@@ -48,6 +55,7 @@ function scalarMatch(hit, el) {
     hit.x === el.x && hit.y === el.y &&
     hit.w === el.width && hit.h === el.height &&
     hit.a === (el.angle ?? 0) &&
+    hit.rv === el.roundness?.value && hit.radii === radiusKey(el) &&
     hit.rt === (el.roundness?.type ?? "") &&
     hit.eb === (el.elbowed ? 1 : 0)
   );
@@ -64,7 +72,7 @@ function cachedOutline(el, stats) {
   geoCache.set(el, {
     ver: el.version ?? 0, nonce: el.versionNonce ?? 0,
     x: el.x, y: el.y, w: el.width, h: el.height,
-    a: el.angle ?? 0, rt: el.roundness?.type ?? "", eb: el.elbowed ? 1 : 0,
+    a: el.angle ?? 0, rv: el.roundness?.value, radii: radiusKey(el), rt: el.roundness?.type ?? "", eb: el.elbowed ? 1 : 0,
     outline: pts,
   });
   return pts;
@@ -88,7 +96,7 @@ function cachedLinear(doc, el, stats) {
   geoCache.set(el, {
     ver: el.version ?? 0, nonce: el.versionNonce ?? 0,
     x: el.x, y: el.y, w: el.width, h: el.height,
-    a: el.angle ?? 0, rt: el.roundness?.type ?? "", eb: el.elbowed ? 1 : 0,
+    a: el.angle ?? 0, rv: el.roundness?.value, radii: radiusKey(el), rt: el.roundness?.type ?? "", eb: el.elbowed ? 1 : 0,
     pLen, h1, h2, linear: pts,
   });
   return pts;
@@ -147,7 +155,7 @@ function elementOpacity(doc, el) {
 // (images, videos, embeds, non-normal blend modes, clipped backdrops, unparseable colors),
 // or `{ fg, opacity }` for a known solid surface.
 function backdropContribution(doc, cand, p, theme) {
-  if (cand.type === "frame" || cand.type === "text" || isLinear(cand)) return null;
+  if (cand.type === "text" || isLinear(cand) || !insideFrames(doc, cand, p)) return null;
   const op = elementOpacity(doc, cand);
   if (op <= 0) return null;
   if (isMedia(cand)) {
@@ -166,17 +174,33 @@ function backdropContribution(doc, cand, p, theme) {
     }
     if (parseEmbedFromElement(cand)) return "unknown";
   }
-  if (cand.fillStyle && cand.fillStyle !== "solid") return null;
+  const gradient = linearFill(cand);
+  if (!gradient && cand.fillStyle && cand.fillStyle !== "solid") return null;
   const fillHex = ink(cand.backgroundColor, theme);
-  if (!fillHex) return null;
+  if (!gradient && !fillHex) return null;
   const fx = effectsOf(cand);
   if (fx.blendMode !== "normal" || fx.clipShape !== "none") return "unknown";
-  const fg = hexToRgba(fillHex);
+  const fg = gradient ? gradientAt(gradient, cand, p) : hexToRgba(fillHex);
   return fg ? { fg, opacity: op } : "unknown";
 }
 
+// Sample the same projected axis as the painters at the glyph probe.
+function gradientAt({ angle, stops }, el, p) {
+  const b = bbox(el), q = toLocal(el, p), c = center(b);
+  const u = Math.cos(angle), v = Math.sin(angle);
+  const length = Math.abs(u * b.w) + Math.abs(v * b.h);
+  const t = 0.5 + ((q.x - c.x) * u + (q.y - c.y) * v) / (length || 1);
+  const i = stops.findIndex(s => s.offset >= t);
+  if (i <= 0) return hexToRgba(stops[i]?.color ?? stops.at(-1).color);
+  const a = stops[i - 1], z = stops[i], f = (t - a.offset) / (z.offset - a.offset);
+  const left = hexToRgba(a.color), right = hexToRgba(z.color);
+  const mix = key => left[key] * (1 - f) + right[key] * f;
+  return { r: mix("r"), g: mix("g"), b: mix("b"), a: mix("a") };
+}
+
 function isPotentialBackdrop(cand) {
-  if (cand.type === "frame" || cand.type === "text" || isLinear(cand)) return false;
+  if (cand.type === "text" || isLinear(cand)) return false;
+  if (linearFill(cand)) return visibleFill(cand);
   if (isMedia(cand)) return true;
   if (!isShape(cand)) return false;
   if (cand.type === "rectangle" && (parseLinkCardFromElement(cand) || parseEmbedFromElement(cand))) return true;
@@ -304,6 +328,8 @@ export function outlinePoints(el) {
 function localOutline(el) {
   const b = bbox(el);
   if (el.type === "rectangle" || el.type === "frame") {
+    const radii = radiiOf(el, b);
+    if (radii) return flatten(roundedRect(b, radii))[0];
     const cs = [[b.x, b.y], [b.x + b.w, b.y], [b.x + b.w, b.y + b.h], [b.x, b.y + b.h]];
     return roundPolygon(cs, el.type === "rectangle" ? cornerRadius(el, Math.min(b.w, b.h)) : 0);
   }
@@ -484,8 +510,10 @@ function glyphLines(it, fontFamily) {
   text.split("\n").forEach((line, i) => {
     const [start, end] = inkRange(line);
     if (start === end) return;
-    const x0 = it.x + textWidth(line.slice(0, start), it.size, fontFamily);
-    out.push({ x0, x1: x0 + textWidth(line.slice(start, end), it.size, fontFamily), y: it.y + lh * (i + 0.75) });
+    const width = textWidth(line, it.size, fontFamily, it);
+    const x0 = it.x - (it.align === "center" ? width / 2 : it.align === "right" ? width : 0)
+      + textWidth(line.slice(0, start), it.size, fontFamily, it);
+    out.push({ x0, x1: x0 + textWidth(line.slice(start, end), it.size, fontFamily, it), y: it.y + lh * (i + 0.75) });
   });
   return out;
 }
@@ -519,7 +547,7 @@ function linkUnderline(it, fontFamily, url) {
 
 // ── linked shapes ────────────────────────────────────────────────────────
 
-// Screen radius of the ↗ chip on a shape, line or picture with a plain `link` (shapeLinkUrl): smaller only far zoomed out.
+// Screen radius of the ↗ chip on a shape, line or picture with a plain `link` (shapeLinkTarget): smaller only far zoomed out.
 const LINK_CHIP_R = 8;
 const linkChipRadius = scale => LINK_CHIP_R * Math.max(0.6, Math.min(1, scale));
 
@@ -560,7 +588,7 @@ function paintLinkChip(doc, el, url, Q, scale, out, stats) {
 }
 
 // Match the rendered destination and screen geometry, including wipes and shape clips.
-const linkChipKey = it => JSON.stringify(["chip", it.id, it.linkChip, it.clip, it.clipShape]);
+const linkChipKey = it => JSON.stringify(["chip", it.id, it.linkChip, it.clip, it.clipShape, ...(it.frameClips ?? [])]);
 
 // The painted arrow of the chip of `el` (its `linkChip` is `{ el, url, x, y, r }`, on screen), or null if it has none now.
 function linkChipItem(doc, el, view, time) {
@@ -571,7 +599,7 @@ function linkChipItem(doc, el, view, time) {
 
 // Match the rendered destination and screen geometry, including wipes and shape clips.
 function indicatorKey(line, segment) {
-  return JSON.stringify([line.id, line.linkUrl, segment, line.width, line.clip, line.clipShape]);
+  return JSON.stringify([line.id, line.linkUrl, segment, line.width, line.clip, line.clipShape, ...(line.frameClips ?? [])]);
 }
 
 // Solid shape and card surfaces are convex. Containment of both endpoints covers
@@ -620,7 +648,7 @@ export function appendLinkIndicators(items, editors = []) {
         cmds.push([op, p.x, p.y]);
       }
       const id = line.id.slice(0, -":link".length) + ":indicator";
-      const base = { t: "path", cmds, opacity: 1, clip: line.clip, clipShape: line.clipShape };
+      const base = { t: "path", cmds, opacity: 1, clip: line.clip, clipShape: line.clipShape, ...(line.frameClips ? { frameClips: line.frameClips } : {}) };
       marks.push({ ...base, id, stroke: "#000000", width, indicatorKey: indicatorKey(line, segment) },
         { ...base, id: id + "-halo", stroke: "#ffffff", width: width + 2 });
     }
@@ -630,15 +658,8 @@ export function appendLinkIndicators(items, editors = []) {
 
 // Is (x, y) inside a closed path? Curves are flattened; even-odd rule.
 function inPath(cmds, x, y, radius) {
-  const pts = [];
-  for (const c of cmds) {
-    if (c[0] === "Q") {
-      const [ax, ay] = pts[pts.length - 1];
-      for (let i = 1; i <= 8; i++) { const t = i / 8, u = 1 - t; pts.push([u * u * ax + 2 * u * t * c[3] + t * t * c[1], u * u * ay + 2 * u * t * c[4] + t * t * c[2]]); }
-    } else pts.push([c[1], c[2]]);
-  }
   let inside = false;
-  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+  for (const pts of flatten(cmds))   for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
     const [ax, ay] = pts[i], [bx, by] = pts[j];
     if (radius && distToSeg(x, y, ax, ay, bx, by) <= radius) return false;
     if ((ay > y) !== (by > y) && x < ((bx - ax) * (y - ay)) / (by - ay) + ax) inside = !inside;
@@ -650,6 +671,7 @@ function inPath(cmds, x, y, radius) {
 function inClips(it, p, radius = 0) {
   const local = f => rotate(p, { x: f.cx ?? 0, y: f.cy ?? 0 }, -(f.angle ?? 0));
   if (it.clip && !inBox(local(it.clip), it.clip, -radius)) return false;
+  if (it.frameClips?.some(f => !inPath(f.cmds, p.x, p.y, radius))) return false;
   if (!it.clipShape) return true;
   const c = it.clipShape, q = local(c);
   return inPath(c.cmds ?? clipPathCommands(c.shape, c.x, c.y, c.w, c.h, c.radius), q.x, q.y, radius);
@@ -752,7 +774,7 @@ export function topPaintAt(doc, p, view, opts = {}) {
   const els = opts.time == null ? spatialIndex(doc).queryPoint(w.x, w.y, opts.linkActions ? LINK_ACTION_PAD / view.scale : pad) : doc.visible();
   for (let i = els.length - 1; i >= 0; i--) {
     const el = els[i], a = opts.time == null ? null : animState(el, opts.time);
-    if (elementOpacity(doc, el) <= 0 || (a && a.opacity <= 0)) continue;
+    if (elementOpacity(doc, el) <= 0 || (a && a.opacity <= 0) || !insideFrames(doc, el, w)) continue;
     if (el.type === "text" && !isLabel(el)) {
       const ink = textInkAt(doc, el, p, w, view, a, opts);
       if (ink) return { el, ink };
@@ -774,7 +796,7 @@ export function topPaintAt(doc, p, view, opts = {}) {
  * @returns {{ el: any, url: string, underline: { x: number, y: number }, radius: number, action: boolean, indicatorKey: string } | null}
  */
 export function textLinkOf(top) {
-  const url = top?.ink ? textLinkUrl(top.el) : null;
+  const url = top?.ink ? textLinkTarget(top.el) : null;
   if (!url || !top.ink.underline) return null;
   const { it, line, q } = top.ink;
   // Enclose a one-screen-pixel length of the entire contrasting band in a disk.
@@ -792,8 +814,8 @@ export function textLinkOf(top) {
 // embed, a metadata badge, a picture. An outline, a line or a drawing crosses what is below and hides none of it.
 function hidesAt(el, r) {
   if (isMedia(el)) return inBox(toLocal(el, r), bbox(el), 0);
-  if (!isShape(el) || el.type === "frame" || outlineDistance(el, r) > 0) return false;
-  if (el.backgroundColor !== "transparent") return true;
+  if (!isShape(el) || outlineDistance(el, r) > 0) return false;
+  if (visibleFill(el)) return true;
   if (el.type === "rectangle" && (parseLinkCardFromElement(el) || parseEmbedFromElement(el))) return true;
   const meta = metaOf(el), badge = meta && metaBadgeLayout(el, meta);
   return !!badge && inBox(toLocal(el, r), badge, 0);
@@ -820,12 +842,12 @@ export function linkChipAt(doc, p, view, time) {
   let labelOf = null;   // the line whose own label patch is at `p`: it hides every chip there but that line's, below the line too
   for (let i = els.length - 1; i >= 0; i--) {
     const el = els[i], a = time == null ? null : animState(el, time);
-    if (elementOpacity(doc, el) <= 0 || (a && a.opacity <= 0)) continue;
+    if (elementOpacity(doc, el) <= 0 || (a && a.opacity <= 0) || !insideFrames(doc, el, w)) continue;
     if (el.type === "text" && !isLabel(el)) {
       if (textInkAt(doc, el, p, w, view, a, { time })) return null;
       continue;
     }
-    if (shapeLinkUrl(el)) {
+    if (shapeLinkTarget(el)) {
       const chip = linkChipItem(doc, el, view, time), c = chip?.linkChip;
       if (c && Math.hypot(p.x - c.x, p.y - c.y) <= c.r && inClips(chip, p)) return labelOf && labelOf !== el.id ? null : shapeLink(el, chip);
     }
@@ -875,13 +897,22 @@ export function paintedHitTest(doc, w, tol, time) {
  * @returns {ShapeLink | null}
  */
 export function shapeLinkOf(doc, el, p, view, time) {
-  if (!el || !shapeLinkUrl(el)) return null;
+  if (!el || !shapeLinkTarget(el)) return null;
   const chip = linkChipItem(doc, el, view, time);
   if (!chip || !inClips(chip, p)) return null;   // a wipe or a clip shape cuts the element at `p`
   return shapeLink(el, chip);
 }
 
 // Paint one element into `out`. `P` maps scene → screen. `opts.linkChips`: also the ↗ chip of a linked shape (the editor's).
+export function frameClip(frame, P) {
+  const b = bbox(frame);
+  const cmds = mapCommands(roundedRect(b, radiiOf(frame, b) ?? [0, 0, 0, 0]), (x, y) => {
+    const p = toWorld(frame, { x, y });
+    return P(p.x, p.y);
+  });
+  return { id: frame.id, cmds };
+}
+
 export function paintElement(doc, el, P, view, theme, out, opts = {}) {
   const a = opts.time == null ? null : animState(el, opts.time);
   if (a && a.opacity <= 0) return;
@@ -930,15 +961,7 @@ export function paintElement(doc, el, P, view, theme, out, opts = {}) {
         const w = toWorld(shapeTarget, { x: px, y: py });
         return Q(w.x, w.y);
       };
-      const cmds = localCmds.map(c => {
-        if (c[0] === "Q") {
-          const [ex, ey] = mapPt(c[1], c[2]);
-          const [qcx, qcy] = mapPt(c[3], c[4]);
-          return ["Q", ex, ey, qcx, qcy];
-        }
-        const [ex, ey] = mapPt(c[1], c[2]);
-        return [c[0], ex, ey];
-      });
+      const cmds = mapCommands(localCmds, mapPt);
       itemClipShape = { shape: effects.clipShape, x: Math.min(mx0, mx1), y: Math.min(my0, my1), w: mw, h: mh, cmds };
     } else {
       const [mcx, mcy] = QNoRot(shapeBox.x + shapeBox.w / 2, shapeBox.y + shapeBox.h / 2);
@@ -1002,11 +1025,13 @@ export function paintElement(doc, el, P, view, theme, out, opts = {}) {
       const [cx, cy] = QNoRot(b.x + b.w / 2, b.y + b.h / 2);
       out.push({ t: "text", id: el.id, font: fontClass(el.fontFamily), angle: angleOf(box) + aRot, cx, cy, x: x0, y: y0, text, size: el.fontSize * s * aScale, color, align: "center", box: { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }, lineHeight: el.lineHeight ?? 1.25, opacity, reveal: progress });
     } else {
-      const [x, y] = QNoRot(el.x, el.y), c = centerOf(el), [cx, cy] = QNoRot(c.x, c.y);
+      const { dx, dy, ...layout } = standaloneLayout(el);
+      if (layout.letterSpacing) layout.letterSpacing *= s * aScale;
+      const [x, y] = QNoRot(el.x + dx, el.y + dy), c = centerOf(el), [cx, cy] = QNoRot(c.x, c.y);
       const color = standaloneTextInk(doc, el, theme);
-      const it = { t: "text", id: el.id, font: fontClass(el.fontFamily), angle: angleOf(el) + aRot, cx, cy, x, y, text: el.text, size: el.fontSize * s * aScale, color, align: "left", lineHeight: el.lineHeight ?? 1.25, opacity, reveal: progress };
+      const it = { t: "text", id: el.id, font: fontClass(el.fontFamily), angle: angleOf(el) + aRot, cx, cy, x, y, ...layout, size: el.fontSize * s * aScale, color, lineHeight: el.lineHeight ?? 1.25, opacity, reveal: progress };
       // Linked text (`text.link`, strict http(s) only): underline each line, turned with the text, so it reads as clickable.
-      const url = color && textLinkUrl(el);
+      const url = color && textLinkTarget(el);
       const underline = url ? linkUnderline(it, el.fontFamily, url) : null;
       if (underline) out.push(underline.halo, it, underline.line);
       else out.push(it);
@@ -1063,28 +1088,74 @@ export function paintElement(doc, el, P, view, theme, out, opts = {}) {
       return;
     }
     const pts = cachedOutline(el, opts.stats).map(p => Q(p[0], p[1]));
-    if (el.type === "frame") {
-      out.push({ t: "path", id: el.id, cmds: pts.map((p, i) => [i ? "L" : "M", ...p]), stroke: theme.dim, width: 1, dash: null, opacity });
-      out.push({ t: "text", id: el.id + ":name", x: pts[0][0], y: pts[0][1] - 18 * Math.min(1, s), text: el.name || "Frame", size: 12 * Math.min(1, s) + 2, color: theme.dim, align: "left", lineHeight: 1.2, opacity });
-      const frameMeta = metaOf(el);
-      if (frameMeta && progress >= 1) {
-        paintMetaBadge(el, frameMeta, Q, QNoRot, view, theme, out, { opacity, progress, aRot, aScale, allText: opts.allText });
-      }
-      return;
-    }
+    const frame = el.type === "frame";
+    const wire = frame && el.strokeColor === DEFAULT_STROKE && el.strokeWidth === 1 && el.strokeStyle === "solid";
     if (glow > 0 && pts.length >= 2) {
       out.push({ t: "path", id: el.id + ":glow", cmds: pts.map((p, i) => [i ? "L" : "M", ...p]), stroke: theme.accent, width: width + 8 * s * glow, dash: null, opacity: opacity * 0.28 * glow });
     }
-    if (fill && progress >= 1) {
+    const box = bbox(el), style = el.customData?.style;
+    const projectLocal = (x, y) => {
+      const p = toWorld(el, { x, y });
+      return Q(p.x, p.y);
+    };
+    const icon = el.type === "rectangle" && vectorCommands(el.customData?.vectorPath, box);
+    const radii = (el.type === "rectangle" || el.type === "frame") && radiiOf(el, box);
+    const local = icon || (!rough && radii && roundedRect(box, radii));
+    const exact = local && mapCommands(local, projectLocal);
+    const rule = icon ? { rule: el.customData.vectorPath.rule === "evenodd" ? "evenodd" : "nonzero" } : {};
+    const gradient = linearFill(el);
+    if (gradient) {
+      const u = Math.cos(gradient.angle), v = Math.sin(gradient.angle);
+      const len = Math.abs(u * box.w) + Math.abs(v * box.h);
+      const end = t => projectLocal(box.x + (box.w + t * len * u) / 2, box.y + (box.h + t * len * v) / 2);
+      Object.assign(gradient, { from: end(-1), to: end(1) });
+    }
+    for (const shadow of shadowsOf(el)) {
+      const count = shadow.blur ? 8 : 1;
+      for (let i = count; i > 0; i--) {
+        const pad = shadow.spread + shadow.blur * i / count;
+        const expand = (x, y) => projectLocal(x + (2 * (x - box.x) / (box.w || 1) - 1) * pad + shadow.x,
+          y + (2 * (y - box.y) / (box.h || 1) - 1) * pad + shadow.y);
+        const cmds = mapCommands(local || localOutline(el).map((p, j) => [j ? "L" : "M", ...p]), expand);
+        out.push({ t: "path", id: el.id + ":shadow", cmds, fill: shadow.color, ...rule, opacity: opacity * shadow.alpha / count });
+      }
+    }
+    if ((gradient || fill) && progress >= 1) {
       const poly = pts.slice(0, -1);
-      if (!el.fillStyle || el.fillStyle === "solid") out.push({ t: "path", id: el.id, cmds: poly.map((p, i) => [i ? "L" : "M", ...p]), fill, opacity });
+      if (gradient || icon || (exact && (!el.fillStyle || el.fillStyle === "solid"))) out.push({ t: "path", id: el.id, cmds: exact || poly.map((p, i) => [i ? "L" : "M", ...p]),
+        fill: hexColor(fill) ? fill : gradient?.stops[0].color ?? "#888888", opacity, ...rule, ...(gradient ? { gradient } : {}) });
+      else if (!el.fillStyle || el.fillStyle === "solid") out.push({ t: "path", id: el.id, cmds: poly.map((p, i) => [i ? "L" : "M", ...p]), fill, opacity });
       else {   // hachure / cross-hatch / zigzag: lines in the fill color, slightly hand-drawn
         const cmds = [], jj = () => (r() - 0.5) * rough;
         for (const [a, b] of fillLines(el.fillStyle, poly, width)) cmds.push(["M", a[0] + jj(), a[1] + jj()], ["L", b[0] + jj(), b[1] + jj()]);
         if (cmds.length) out.push({ t: "path", id: el.id, cmds, stroke: fill, width: Math.max(0.5, width / 2), dash: null, opacity });
       }
     }
-    if (stroke) { const cmds = []; sketch(cmds, trim(pts, progress), r, rough, progress >= 1); if (cmds.length) out.push({ t: "path", id: el.id, cmds, stroke, width, dash, opacity }); }
+    if (style?.borders && !icon) {
+      const sides = ["top", "right", "bottom", "left"];
+      // Split at each side's start, retaining its trailing corner arc.
+      const outline = roundedRect(box, radii || [0, 0, 0, 0]);
+      const starts = outline.flatMap((c, i) => c[0] === "L" ? [i] : []);
+      sides.forEach((side, i) => {
+        const border = style.borders[side] ?? style.borders[i];
+        if (!hexColor(border?.color) || !Number.isFinite(border.width) || border.width <= 0) return;
+        const start = starts[i], [, x, y] = outline[start - 1];
+        const cmds = mapCommands([["M", x, y], ...outline.slice(start, starts[i + 1] ?? -1)], projectLocal);
+        out.push({ t: "path", id: el.id, cmds, stroke: border.color, width: Math.min(1e6, border.width) * s, opacity });
+      });
+    } else if (wire) {
+      if (!opts.exportTarget) {
+        const cmds = [];
+        if (rough && radii) sketch(cmds, pts, r, rough, true);
+        else cmds.push(...(exact || pts.map((p, i) => [i ? "L" : "M", ...p])));
+        out.push({ t: "path", id: el.id, cmds, stroke: theme.dim, width: 1, dash: null, opacity });
+      }
+    } else if (stroke && exact && progress >= 1) out.push({ t: "path", id: el.id, cmds: exact, stroke, width, dash, opacity });
+    else if (stroke) { const cmds = []; sketch(cmds, trim(pts, progress), r, rough, progress >= 1); if (cmds.length) out.push({ t: "path", id: el.id, cmds, stroke, width, dash, opacity }); }
+    if (frame && !opts.exportTarget) {
+      const [x, y] = projectLocal(box.x, box.y);
+      out.push({ t: "text", id: el.id + ":name", x, y: y - 18 * Math.min(1, s), text: el.name || "Frame", size: 12 * Math.min(1, s) + 2, color: theme.dim, align: "left", lineHeight: 1.2, opacity });
+    }
     const shapeMeta = metaOf(el);
     if (shapeMeta && progress >= 1) {
       paintMetaBadge(el, shapeMeta, Q, QNoRot, view, theme, out, { opacity, progress, aRot, aScale, allText: opts.allText });
@@ -1130,10 +1201,12 @@ export function paintElement(doc, el, P, view, theme, out, opts = {}) {
   }
   } finally {
     // A linked shape that painted something, and not too faintly to be seen, gets its chip on top of it.
-    const chipUrl = opts.linkChips && out.length > startIdx && opacity >= LINK_MIN_ALPHA ? shapeLinkUrl(el) : null;
+    const chipUrl = opts.linkChips && out.length > startIdx && opacity >= LINK_MIN_ALPHA ? shapeLinkTarget(el) : null;
     if (chipUrl) paintLinkChip(doc, el, chipUrl, Q, s, out, opts.stats);
-    if (clipRect || itemBlendMode || itemClipShape || chipUrl) {
+    const frameClips = (el.frameId || isLabel(el)) && clippingAncestors(doc, el).map(f => frameClip(f, P));
+    if (frameClips?.length || clipRect || itemBlendMode || itemClipShape || chipUrl) {
       for (let i = startIdx; i < out.length; i++) {
+        if (frameClips?.length) out[i].frameClips = frameClips;
         if (clipRect) out[i].clip = clipRect;
         if (itemBlendMode && !out[i].linkChip && !(el.type === "text" && out[i].t === "path" && out[i].id.startsWith(el.id + ":link"))) out[i].blendMode = itemBlendMode;
         if (itemClipShape) out[i].clipShape = itemClipShape;
@@ -1165,7 +1238,7 @@ export function paintScene(doc, view, theme, opts = {}) {
 // every path anyway; an image is its own layer). Returns { layers: [{ key, items, img? }], texts }.
 function isIsolatedPath(it) {
   if (it.blendMode && it.blendMode !== "normal") return true;
-  if (it.clip) return true;
+  if (it.frameClips || it.clip || it.gradient || it.rule) return true;
   if (it.clipShape) {
     if (typeof it.clipShape === "string") return it.clipShape !== "none";
     if (typeof it.clipShape === "object" && it.clipShape.shape && it.clipShape.shape !== "none") return true;
@@ -1796,7 +1869,7 @@ function clipTest(doc, view, opts) {
     // are few and cheap: always drawn.
     if (isLinear(host) || host.type === "frame" || host.type === "image" || host.type === "video") return true;
     // Half the shape's size each way: room for a rotated corner or a label taller than its shape.
-    const b = bbox(host), r = Math.max(b.w, b.h) / 2 + m;
+    const b = bbox(host), r = Math.max(b.w, b.h) / 2 + m + styleExtent(host);
     return b.x - r < x1 && b.x + b.w + r > x0 && b.y - r < y1 && b.y + b.h + r > y0;
   };
 }

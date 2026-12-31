@@ -3,8 +3,16 @@
 
 import { strokeWidthOf, isShape, isLinear, isLabel, isMedia, textSize } from "./model.js";
 import { elbowRoute } from "./elbow.js";
-import { labelLines } from "./text.js";
+import { clippingAncestors } from "./frame-tree.js";
+import { radiiOf, linearFill, hexColor } from "./style.js";
+import { labelLines, standaloneLayout, textWidth } from "./text.js";
 import { spatialIndex } from "./spatial.js";
+
+function needsTextLayout(el) {
+  return el.autoResize === false || el.customData?.style ||
+    el.textAlign === "center" || el.textAlign === "right" ||
+    el.verticalAlign === "bottom" || el.verticalAlign === "middle";
+}
 
 export function bbox(el) {
   if (isLinear(el)) {
@@ -21,6 +29,21 @@ export function bbox(el) {
     return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
   }
   if (el.type === "text" && !el.containerId) {
+    // Measure the same visible lines and anchors as paint, including overflow
+    // above a bottom-aligned box that's shorter than its wrapped text.
+    if (needsTextLayout(el)) {
+      const layout = standaloneLayout(el);
+      const lines = layout.text.split("\n");
+      const h = lines.length * el.fontSize * (el.lineHeight ?? 1.25);
+      let w = el.width;
+      if (el.autoResize !== false) {
+        w = Math.max(w, el.fontSize / 2);
+        for (const line of lines) w = Math.max(w, textWidth(line, el.fontSize, el.fontFamily, layout));
+      }
+      const overflow = w - el.width;
+      const left = layout.align === "right" ? overflow : layout.align === "center" ? overflow / 2 : 0;
+      return { x: el.x - left, y: el.y + Math.min(0, layout.dy), w, h: Math.max(el.height, h) };
+    }
     const s = textSize(el.text, el.fontSize, el.lineHeight, el.fontFamily);
     return { x: el.x, y: el.y, w: Math.max(el.width, s.w), h: Math.max(el.height, s.h) };
   }
@@ -135,25 +158,54 @@ export function outlineDistance(el, p) {
   const dx = p.x - c.x, dy = p.y - c.y;
   if (el.type === "ellipse") return (Math.hypot(dx / rx, dy / ry) - 1) * Math.min(rx, ry);
   if (el.type === "diamond") return (Math.abs(dx) / rx + Math.abs(dy) / ry - 1) * Math.min(rx, ry) * 0.7;
+  const radii = (el.type === "frame" || el.type === "rectangle") && radiiOf(el, b);
+  if (radii) {
+    for (let i = 0; i < 4; i++) {
+      const r = radii[i], x = (i === 1 || i === 2 ? dx : -dx) - rx + r, y = (i >= 2 ? dy : -dy) - ry + r;
+      if (x > 0 && y > 0) return Math.hypot(x, y) - r;
+    }
+  }
   const ox = Math.abs(dx) - rx, oy = Math.abs(dy) - ry;
   return ox > 0 || oy > 0 ? Math.hypot(Math.max(ox, 0), Math.max(oy, 0)) : Math.max(ox, oy);
+}
+
+export function insideFrames(doc, el, p) {
+  return (!el.frameId && !isLabel(el)) || clippingAncestors(doc, el).every(f => outlineDistance(f, p) <= 0);
+}
+
+export function visibleFill(el) {
+  const visible = c => hexColor(c) && !(c.length === 9 && c.endsWith("00"));
+  const g = linearFill(el);
+  return (el.opacity ?? 100) > 0 && (g ? g.stops.some(s => visible(s.color)) : visible(el.backgroundColor));
 }
 
 // Is p on this element? Transparent shapes are hit on their outline (or label),
 // filled ones anywhere inside — as on a whiteboard.
 export function hits(doc, el, p, tol) {
-  if (isLabel(el)) return false;
+  if (isLabel(el) || !insideFrames(doc, el, p)) return false;
   if (isLinear(el)) {
     const pts = drawnPoints(doc, el);
     if (pts.length === 1) return Math.hypot(p.x - pts[0][0], p.y - pts[0][1]) <= tol + strokeWidthOf(el);
     for (let j = 1; j < pts.length; j++) if (distToSeg(p.x, p.y, pts[j - 1][0], pts[j - 1][1], pts[j][0], pts[j][1]) <= tol + strokeWidthOf(el)) return true;
     return false;
   }
+  if (el.type === "text" && needsTextLayout(el)) {
+    const layout = standaloneLayout(el), q = toLocal(el, p), lh = el.fontSize * (el.lineHeight ?? 1.25);
+    return layout.text.split("\n").some((line, i) => {
+      const w = textWidth(line, el.fontSize, el.fontFamily, layout);
+      const x = el.x + layout.dx - (layout.align === "center" ? w / 2 : layout.align === "right" ? w : 0);
+      return w > 0 && inBox(q, { x, y: el.y + layout.dy + lh * i, w, h: lh }, tol);
+    });
+  }
   if (el.type === "text" || isMedia(el)) return inBox(toLocal(el, p), bbox(el), tol);   // media is opaque: hit anywhere on it
-  if (el.type === "frame") { const b = bbox(el); return inBox(toLocal(el, p), { x: b.x, y: b.y - 24, w: b.w, h: 24 }) || Math.abs(outlineDistance(el, p)) <= tol; }
+  if (el.type === "frame") {
+    const b = bbox(el), distance = outlineDistance(el, p);
+    if (Math.abs(distance) <= tol || inBox(toLocal(el, p), { x: b.x, y: b.y - 24, w: b.w, h: 24 })) return true;
+    return distance < 0 && visibleFill(el) && (doc.layer?.(el.customData?.layer)?.opacity ?? 100) > 0;
+  }
   const d = outlineDistance(el, p);
   if (Math.abs(d) <= tol + strokeWidthOf(el)) return true;
-  if (d < 0 && (el.backgroundColor !== "transparent" || doc.labelOf(el))) return true;
+  if (d < 0 && (el.backgroundColor !== "transparent" || visibleFill(el) || doc.labelOf(el))) return true;
   return false;
 }
 
@@ -177,7 +229,7 @@ export function hitTest(doc, p, tol = 6, opts) {
   let best = null, area = Infinity;
   for (const [i, el] of els.entries()) {
     const q = spots ? spots[i] : p;
-    if (!q || !isShape(el) || el.type === "frame" || outlineDistance(el, q) > 0) continue;
+    if (!q || !insideFrames(doc, el, q) || !isShape(el) || el.type === "frame" || outlineDistance(el, q) > 0) continue;
     const b = bbox(el), a = b.w * b.h * (q.area ?? 1);
     if (a < area) { best = el; area = a; }
   }
@@ -241,7 +293,7 @@ export function shapeAt(doc, p, except) {
   const els = spatialIndex(doc).queryPoint(p.x, p.y, 20);
   for (let i = els.length - 1; i >= 0; i--) {
     const el = els[i];
-    if (!isShape(el) || el.type === "frame" || el.id === except) continue;
+    if (!isShape(el) || el.type === "frame" || el.id === except || !insideFrames(doc, el, p)) continue;
     if (inBox(toLocal(el, p), bbox(el), 4)) return el;
   }
   return null;
@@ -255,7 +307,7 @@ export function bindTargetAt(doc, p, except, pad = 4) {
   const els = spatialIndex(doc).queryPoint(p.x, p.y, pad + 16);
   for (let i = els.length - 1; i >= 0; i--) {
     const el = els[i];
-    if (!bindable(el) || el.id === except) continue;
+    if (!bindable(el) || el.id === except || !insideFrames(doc, el, p)) continue;
     if (el.type === "frame") { if (Math.abs(outlineDistance(el, p)) <= pad) return el; }
     else if (isMedia(el) ? inBox(toLocal(el, p), bbox(el), pad) : outlineDistance(el, p) <= pad) return el;
   }
@@ -406,7 +458,7 @@ export function portsOf(el, gap = 6) {
 export function portAt(doc, p, tol, except) {
   let best = null;
   for (const el of spatialIndex(doc).queryPoint(p.x, p.y, tol + 16)) {
-    if (!bindable(el) || el.id === except) continue;
+    if (!bindable(el) || el.id === except || !insideFrames(doc, el, p)) continue;
     for (const port of portsOf(el)) {
       const d = Math.hypot(port.at[0] - p.x, port.at[1] - p.y);
       if (d <= tol && (!best || d < best.d)) best = { el, port, d };
@@ -427,7 +479,7 @@ export function portAt(doc, p, tol, except) {
 export function perimeterAt(doc, p, tol, except = null, { portTol, cornerTol } = {}) {
   let best = null;
   for (const el of spatialIndex(doc).queryPoint(p.x, p.y, tol + 16)) {
-    if (!bindable(el) || el.id === except) continue;
+    if (!bindable(el) || el.id === except || !insideFrames(doc, el, p)) continue;
     const hit = closestPerimeterPoint(el, p);
     if (hit.d <= tol && (!best || hit.d <= best.d + 1e-6)) best = { el, ...hit };
   }

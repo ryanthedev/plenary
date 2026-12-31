@@ -14,7 +14,7 @@ import { BASE_LAYER, clone, isLabel, isShape, layerOf, layersOf, makeElement, ne
 import { TEXT_CONTAINERS } from "../packages/core/excalidraw.js";
 import { mermaidToElements } from "../packages/core/mermaid.js";
 import { getEasing, getPreset } from "../packages/core/anim.js";
-import { buildLinkCard, parseLinkCardUrl, safeHttpsUrl, safeHttpUrl } from "../packages/core/link-card.js";
+import { buildLinkCard, parseLinkCardUrl, safeHttpsUrl, safeHttpUrl, prototypeLink } from "../packages/core/link-card.js";
 import { checkBoardLayout, findClearRect } from "../packages/core/layout-check.js";
 import { labelHostHeight } from "../packages/core/text.js";
 
@@ -133,7 +133,7 @@ function assertString(val, name, { allowNull = false } = {}) {
 
 /**
  * Validate an element `link`; `null` clears it. On standalone text it must be a strict `http(s)://` URL and is returned
- * normalized. Other elements keep any string as is: core opens theirs only when it is a strict http(s) URL (shapeLinkUrl).
+ * normalized. Shapes, frames and standalone text also accept same-board prototype targets.
  * @param {{ type: string, containerId?: string | null }} el
  * @param {unknown} val
  * @param {string} [name]
@@ -141,12 +141,14 @@ function assertString(val, name, { allowNull = false } = {}) {
  */
 function assertLink(el, val, name = "link") {
   const raw = assertString(val, name, { allowNull: true });
-  if (raw === null || el.type !== "text" || el.containerId) return raw;
+  if (raw === null || prototypeLink({ ...el, link: raw })) return raw;
+  // Preserve stored intranet HTTP links on shapes and labels. Openers still require safeHttpUrl.
+  if ((el.type !== "text" || el.containerId) && /^https?:\/\/[^\s]+$/i.test(raw)) return raw;
   const url = safeHttpUrl(raw);
   if (!url) {
-    throw new PlenaryError(`${name} must be a strict http:// or https:// URL (no credentials, ports, whitespace, quotes, angle brackets, or control characters)`, { code: "bad-request" });
+    throw new PlenaryError(`${name} must be a strict http:// or https:// URL or a supported same-board target (#frame=<id>, #view=<id>, #back)`, { code: "bad-request" });
   }
-  return url;
+  return el.type === "text" && !el.containerId ? url : raw;
 }
 
 function assertId(val, name = "id") {

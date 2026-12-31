@@ -9,6 +9,7 @@
 import {
   DEFAULT_STROKE, makeElement, clone, touch, isShape, isLinear, isLabel, layerOf, zOf, defaultLayer, newId, textSize, clampPressure, utf8Bytes,
 } from "./model.js";
+import { layoutChanges } from "./auto-layout.js";
 import { Doc } from "./doc.js";
 import {
   bbox, unionBox, inBox, center, normalize, hits, hitTest, shapeAt, bindTargetAt, bindingAt as resolveBindingAt, resolvedPoints, drawnPoints, curveThrough, settle, fileScene, portAt, mapIntoBox, segmentsIntersect,
@@ -156,7 +157,8 @@ export class Editor {
       elements.push(next);
     }
     this.doc.apply({ elements }, { force: true });
-    const settled = this.settleArrows(new Set(dirty.keys()));
+    elements.push(...this.settleAutoLayout(new Set(dirty.keys()), before));
+    const settled = this.settleArrows(new Set(elements.map(el => el.id)));
     if (settled.length) elements.push(...settled);
     if (files) this.doc.apply({ files });
     this.emitElementsOp(elements, files);
@@ -187,6 +189,14 @@ export class Editor {
       if (i === 0 && files) this.onOp({ elements: chunks[i], files });
       else this.onOp({ elements: chunks[i] });
     }
+  }
+
+  // Only local transactions call this. Passive siblings deliberately stay out of history.
+  settleAutoLayout(ids, before = null) {
+    if (this.markup) return [];
+    const elements = layoutChanges(this.doc, ids, before).map(touch);
+    if (elements.length) this.doc.apply({ elements }, { force: true });
+    return elements;
   }
 
   // Passively re-settle arrows bound to edited shapes. Never records passively-settled arrows
@@ -223,7 +233,8 @@ export class Editor {
     if (!elements.length) return;
     to.push(back);
     this.doc.apply({ elements }, { force: true });
-    const settled = this.settleArrows(new Set(before.keys()));
+    elements.push(...this.settleAutoLayout(new Set(before.keys()), back));
+    const settled = this.settleArrows(new Set(elements.map(el => el.id)));
     if (settled.length) elements.push(...settled);
     this.emitElementsOp(elements);
     this.pruneSnapPreview(); this.pruneSel(); this.changed();
@@ -782,10 +793,10 @@ export class Editor {
           const e = this.doc.get(id);
           if (e) dirty.set(id, clone(e));
         }
-        // Auto-parent non-frame elements dropped inside or dragged out of a container.
+        // Auto-parent elements dropped inside or dragged out of a container.
         for (const id of this.sel) {
           const cur = dirty.get(id);
-          if (!cur || isContainer(cur) || isLabel(cur)) continue;
+          if (!cur || isLabel(cur)) continue;
           if (cur.frameId && movedIds.has(cur.frameId)) continue;
           const host = findContainingFrame(this.doc, cur);
           const nextFrameId = host ? host.id : null;
@@ -1417,7 +1428,7 @@ export class Editor {
         } else {
           const s = textSize(value, el.fontSize, el.lineHeight, el.fontFamily); el.width = s.w; el.height = s.h;
         }
-      } else {
+      } else if (el.autoResize !== false) {
         const s = textSize(value, el.fontSize, el.lineHeight, el.fontFamily); el.width = s.w; el.height = s.h;
       }
     });
@@ -1503,9 +1514,15 @@ export class Editor {
     return all;
   }
 
+  cut() {
+    const text = this.copy();
+    if (text) this.deleteIds(this.expandMoveIds(this.sel));
+    return text;
+  }
+
   copy() {
     const els = this.selected(); if (!els.length) return null;
-    const payload = toExcalidrawClipboard(this.doc, this.withLabels(els), { now: this.clock() });
+    const payload = toExcalidrawClipboard(this.doc, this.withLabelsAndChildren(els), { now: this.clock() });
     this.clipboard = JSON.stringify(payload);
     return this.clipboard;
   }
@@ -2485,7 +2502,7 @@ export class Editor {
       const act = {
         z: () => (m.shift ? this.redo() : this.undo()), y: () => this.redo(),
         a: () => this.select(this.doc.visible().filter(e => !isLabel(e)).map(e => e.id)),
-        d: () => this.cloneSelection(20, 20), c: () => this.copy(), x: () => { if (this.copy()) this.deleteIds([...this.sel]); },
+        d: () => this.cloneSelection(20, 20), c: () => this.copy(), x: () => this.cut(),
         v: () => this.paste(), g: () => (m.shift ? this.ungroup() : this.group()),
         "]": () => this.reorder("front"), "[": () => this.reorder("back"),
         "=": () => this.zoomAt(this.view.scale * 1.2), "-": () => this.zoomAt(this.view.scale / 1.2), 0: () => this.zoomAt(1),

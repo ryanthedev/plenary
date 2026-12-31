@@ -1,4 +1,5 @@
 // @ts-check
+import { mediaClip } from "./media-clip.js";
 // Mobile-safe inline <video> DOM overlay manager for canvas video elements.
 // Aligns real <video> elements to each visible video element's exact world-to-screen transform
 // (or directly from paintScene's projected `t: "video"` display-list items), culls off-screen videos,
@@ -321,7 +322,7 @@ export function createVideoOverlay({
      * When `displayItems` (from `paintScene` / `S.displayList`) is provided, projected `t: "video"`
      * screen geometry and opacity are used directly so timeline animations stay aligned.
      */
-    sync({ displayItems = null, elements = [], files = {}, view = { x: 0, y: 0, scale: 1 }, viewport = { w: 0, h: 0 }, selectedIds = null, dragging = false } = {}) {
+    sync({ displayItems = null, elements = [], docs = null, files = {}, view = { x: 0, y: 0, scale: 1 }, viewport = { w: 0, h: 0 }, selectedIds = null, dragging = false } = {}) {
       if (destroyed) return;
       const elById = new Map();
       const liveVideos = [];
@@ -359,6 +360,7 @@ export function createVideoOverlay({
       }
 
       const visibleIds = new Set();
+      const clip = mediaClip(elements, view, docs);
       for (const { id, el, rect, opacity } of targets) {
         if (!isVideoVisible(rect, viewport, cullMargin)) continue;
         visibleIds.add(id);
@@ -368,6 +370,7 @@ export function createVideoOverlay({
 
         // World-to-screen transform alignment
         entry.wrap.style.transform = rect.transform;
+        entry.wrap.style.clipPath = clip(el, rect);
         entry.wrap.style.width = `${rect.w}px`;
         entry.wrap.style.height = `${rect.h}px`;
         entry.wrap.style.opacity = String(opacity);

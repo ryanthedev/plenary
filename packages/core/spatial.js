@@ -1,4 +1,5 @@
 // @ts-check
+import { styleExtent } from "./style.js";
 // Uniform-grid spatial index over Doc's visible elements (M3 Phase 1).
 // Pure core module: no DOM or host globals. Supports incremental patching on in-place Doc edits
 // and falls back to full rebuild on structural Doc changes. Preserves exact `doc.visible()` paint order.
@@ -40,7 +41,7 @@ function writeCellRange(doc, el, cellSize, out, off) {
     if (!host || isLinear(host)) { out[off] = 1; out[off + 1] = 0; out[off + 2] = 0; out[off + 3] = 0; return false; }
   }
   let x0, y0, x1, y1;
-  const extent = strokeWidthOf(host) + sketchPad(host);
+  const extent = strokeWidthOf(host) + sketchPad(host) + styleExtent(host);
   if (isLinear(host)) {
     if (host.startBinding?.elementId || host.endBinding?.elementId) { out[off] = 1; out[off + 1] = 0; out[off + 2] = 0; out[off + 3] = 0; return false; }
     const b = bbox(host);

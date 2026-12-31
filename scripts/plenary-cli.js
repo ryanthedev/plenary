@@ -63,6 +63,7 @@ Commands:
   gdpr-erase-user         --user-id <id> --confirm [--tenant-id <id>]
 
 Links:
+  For same-board navigation set link to #frame=<id>, #view=<id> or #back on a shape, frame or standalone text.
   add-link-card makes a rich provider card: GitHub issue/PR/discussion or file
   (https://github.com/<owner>/<repo>/blob/<ref>/<path>[#L21|#L21-L40]), Linear, Jira, or Azure DevOps.
   For any other strict https:// URL, add a compact clickable link on standalone text (no containerId):

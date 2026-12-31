@@ -5,7 +5,7 @@
 /** @typedef {"normal" | "multiply" | "screen" | "overlay" | "darken" | "lighten" | "difference"} BlendMode */
 /** @typedef {"none" | "rect" | "rounded" | "ellipse" | "diamond"} ClipShape */
 /** @typedef {{ blendMode: BlendMode, clipShape: ClipShape, clipRadius?: number }} ElementEffects */
-/** @typedef {["M", number, number] | ["L", number, number] | ["Q", number, number, number, number]} PathCmd */
+/** @typedef {["M", number, number] | ["L", number, number] | ["Q", number, number, number, number] | ["C", number, number, number, number, number, number] | ["Z"]} PathCmd */
 
 /** Allowlisted blend modes supported consistently across Canvas 2D (WebKit/iOS) and SVG. */
 export const BLEND_MODES = Object.freeze(

@@ -20,7 +20,7 @@ const wide = c => c >= 0x1100 && (c <= 0x115f || (c >= 0x2e80 && c <= 0xa4cf) ||
 export const fontKind = ff => (ff === 1 || ff === 5 || ff === 8 ? "hand" : ff === 3 ? "mono" : "sans");
 
 // Width of one line in scene px at this size, for a font class ("sans" | "hand" | "mono").
-export function lineWidth(line, fontSize, kind = "sans") {
+export function lineWidth(line, fontSize, kind = "sans", style = null) {
   const s = typeof line === "string" ? line : String(line ?? "");
   const len = s.length;
   if (!len) return 0;
@@ -41,10 +41,12 @@ export function lineWidth(line, fontSize, kind = "sans") {
     }
     w += wide(c) ? (kind === "mono" ? 2 * MONO : 1) : !table ? MONO : OTHER;
   }
-  return w * fontSize;
+  if (!style) return w * fontSize;
+  return w * fontSize * (1 + Math.max(0, (style.weight ?? 400) - 400) / 6000)
+    + (style.letterSpacing ? ([...s].length - 1) * style.letterSpacing : 0);
 }
 // The same, for an Excalidraw fontFamily.
-export const textWidth = (line, fontSize, fontFamily = 2) => lineWidth(line, fontSize, fontKind(fontFamily));
+export const textWidth = (line, fontSize, fontFamily = 2, style = null) => lineWidth(line, fontSize, fontKind(fontFamily), style);
 export const LABEL_PAD = 8;        // space between a label and its shape's edge, scene px
 
 // How much of a shape's width a centered label may use (Excalidraw's factors):
@@ -59,9 +61,9 @@ export function labelWidthFactor(type) {
 // Explicit newlines are kept. A word wider than a line breaks at its seams first (camelCase humps,
 // before an opening bracket, after _ - . / : , and closing brackets): "EvaluateNdc" + "FraudBlock)".
 // A seam piece still too wide breaks between letters, in even pieces ("signa" + "ture", not "signatu" + "re").
-export function wrapLines(text, maxW, fontSize, fontFamily = 2) {
+export function wrapLines(text, maxW, fontSize, fontFamily = 2, style = null) {
   if (!(fontSize > 0) || !Number.isFinite(fontSize)) return String(text ?? "").split("\n");   // a broken board: don't wrap
-  const W = t => textWidth(t, fontSize, fontFamily);
+  const W = t => textWidth(t, fontSize, fontFamily, style);
   if (!(maxW > 0)) maxW = W("M");
   const out = [];
   for (const para of String(text ?? "").split("\n")) {
@@ -185,4 +187,36 @@ export function fitLabelFontSize(text, host, { fontFamily = 2, lineHeight = 1.25
     else hi = mid - 1;
   }
   return best;
+}
+
+/** Resolve wrapping and anchors once for painting, export and link hit tests. */
+export function standaloneLayout(el) {
+  const s = el.customData?.style;
+  const weight =
+    s?.weight === "bold" ? 700 : Number.isFinite(s?.weight) ? Math.max(1, Math.min(1000, s.weight)) : undefined;
+  const letterSpacing = Number.isFinite(s?.letterSpacing) ? Math.max(-1000, Math.min(1000, s.letterSpacing)) : 0;
+  const style = { weight, letterSpacing };
+  const align = el.textAlign === "center" || el.textAlign === "right" ? el.textAlign : "left";
+  const limit = el.autoResize === false ? el.width : Infinity;
+  const lines = Number.isFinite(limit)
+    ? wrapLines(el.text, limit, el.fontSize, el.fontFamily, style)
+    : String(el.text ?? "").split("\n");
+  if (Number.isInteger(s?.maxLines) && s.maxLines > 0 && lines.length > s.maxLines) {
+    lines.length = s.maxLines;
+    const chars = [...lines.at(-1).trimEnd()];
+    while (chars.length && textWidth(chars.join("") + "…", el.fontSize, el.fontFamily, style) > limit) chars.pop();
+    lines[lines.length - 1] = chars.join("") + "…";
+  }
+  const spare = el.height - lines.length * el.fontSize * (el.lineHeight ?? 1.25);
+  const dx = align === "center" ? el.width / 2 : align === "right" ? el.width : 0;
+  const dy = el.verticalAlign === "middle" ? spare / 2 : el.verticalAlign === "bottom" ? spare : 0;
+  return {
+    text: lines.join("\n"),
+    align,
+    dx,
+    dy,
+    ...(weight ? { weight } : {}),
+    ...(s?.italic === true ? { italic: true } : {}),
+    ...(letterSpacing ? { letterSpacing } : {}),
+  };
 }

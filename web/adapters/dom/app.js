@@ -15,7 +15,7 @@ import { parsePanel, serializePanel, applyPanel, panelLayout, dragWidth, panelSe
 import { isLabel, layerOf } from "../../../packages/core/model.js";
 import { listNamedFrames, viewsOf, addView, deleteView, resolveLocalLayers, captureCurrentView, stepViewIndex } from "../../../packages/core/views.js";
 import { cardSurfaceKey } from "../../../packages/core/render.js";
-import { parseLinkCardUrl, parseLinkCardFromElement, elementLinkUrl, safeHttpUrl } from "../../../packages/core/link-card.js";
+import { parseLinkCardUrl, parseLinkCardFromElement, elementLinkTarget, parsePrototypeLink, safeHttpUrl } from "../../../packages/core/link-card.js";
 import { parseEmbedFromElement, embedPlayButtonRect } from "../../../packages/core/embed.js";
 import { buildTemplateScene, getTemplate } from "../../../packages/core/templates.js";
 import { buildTableElements } from "../../../packages/core/metadata.js";
@@ -836,6 +836,8 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   });
   canvas.addEventListener("contextmenu", e => {
     e.preventDefault();
+    // Chrome on macOS sends this between Ctrl+left down and up.
+    if (e.ctrlKey && e.button === 0 && parsePrototypeLink(linkPress?.url)) return;
     linkPress = null;
     pointLinkHint(null);
     if (ui.review) return;
@@ -888,8 +890,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
       actions: {
         cut: () => {
           if (!canWrite) return;
-          const t = S.eds[stream].copy();
-          if (t) { S.act(stream, x => x.deleteIds([...x.sel])); copyToSystemClipboard(t); }
+          copyToSystemClipboard(S.cut(stream));
           chromeDirty = true;
         },
         copy: () => {
@@ -976,11 +977,13 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
       const key = item.indicatorKey ?? cardSurfaceKey(item, S.eds.board.size);
       if (key) paintedLinks.add(key);
     }
-    const visibleElements = [...S.eds.board.doc.visible(), ...(S.eds.board.time() == null ? S.eds.notes.doc.visible() : [])];
+    const docs = S.paintedEditors().map(ed => ed.doc);
+    const visibleElements = docs.flatMap(doc => doc.visible());
     const selectedIds = new Set([...S.eds.board.sel, ...S.eds.notes.sel]);
     videoOverlay.sync({
       displayItems: items,
       elements: visibleElements,
+      docs,
       files: allFiles(),
       view: S.eds.board.view,
       viewport: { w, h: hh },
@@ -989,6 +992,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     });
     embedOverlay.sync({
       elements: visibleElements,
+      docs,
       view: S.eds.board.view,
       viewport: { w, h: hh },
       selectedIds,
@@ -1096,7 +1100,20 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   }
   // The plain `link` of a text or a shape: any strict http(s):// URL, parsed again right before opening, by core and by
   // the browser, which must both read its scheme as http or https.
-  function openSafeTextLink(rawUrl) {
+  function openSafeTextLink(rawUrl, previous = S.navigationState(ui.localView)) {
+    const target = parsePrototypeLink(rawUrl);
+    if (target) {
+      const ok = S.navigatePrototype(target, previous, {
+        jumpToFrame, activateView,
+        restoreFilter(localView) {
+          ui.localView = localView;
+          syncLocalLayerFilter({ force: true });
+          chromeDirty = dirty = true;
+        },
+      });
+      if (!ok && target.kind !== "back") toast(`Linked ${target.kind} not found`);
+      return ok;
+    }
     const url = safeHttpUrl(rawUrl), parsed = url ? browserUrl(url) : null;
     if (!url || !parsed || (parsed.protocol !== "https:" && parsed.protocol !== "http:")) return false;
     const opener = globalThis.window?.open ?? globalThis.open;
@@ -1105,7 +1122,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   }
   // A press on a link, opened by its release if it stayed a click or tap: movement, a second pointer, a cancelled
   // pointer, a context menu, a long press and Escape all drop it. The press still reaches the session (a drag pans).
-  /** @type {{ pointerId: number, x: number, y: number, slop: number, id: string, url: string, card: boolean } | null} */
+  /** @type {{ pointerId: number, x: number, y: number, slop: number, id: string, url: string, card: boolean, previous: ReturnType<typeof S.navigationState> } | null} */
   let linkPress = null;
   const isLinkTap = (e, p) => !!linkPress && (e.pointerId ?? 0) === linkPress.pointerId && Math.hypot(p.x - linkPress.x, p.y - linkPress.y) < linkPress.slop;
   const navigation = () => !S.may() || S.tool === "hand" || (ui.workspaceMode === "present" && S.tool !== "laser");
@@ -1140,7 +1157,8 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   function syncLinkHint() {
     linkHintDirty = false;
     const link = linkPointer && canOpenLinks() && (!S.gesture || linkPress) ? visibleLink(linkPointer) : null;
-    const url = link && browserUrl(link.url);
+    const prototype = link && parsePrototypeLink(link.url);
+    const url = link && (prototype ? { host: link.url, pathname: "/", search: "", hash: "" } : browserUrl(link.url));
     linkHint.hidden = !url;
     const indicator = url ? link.indicatorKey ?? "" : "";
     if (hoveredIndicator !== indicator) { hoveredIndicator = indicator; dirty = true; }
@@ -1149,7 +1167,8 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     // The host always in full, it says who gets the click; only the rest is cut.
     const rest = url.pathname === "/" && !url.search && !url.hash ? "" : url.pathname + url.search + url.hash;
     linkHint.classList.toggle("viewer-link", !S.may());
-    const gesture = !S.may() ? "Open" : navigation() || link.action ? "Click or tap to open" : "Cmd/Ctrl+click to open";
+    const direct = prototype ? ui.workspaceMode === "present" : navigation() || link.action;
+    const gesture = !S.may() ? "Open" : direct ? "Click or tap to open" : "Cmd/Ctrl+click to open";
     const text = `${gesture} ${url.host}${rest.length > 60 ? `${rest.slice(0, 59)}…` : rest} ↗`;
     if (linkHint.textContent !== text) linkHint.textContent = text;
     const { w, h: hh } = S.eds.board.size, { x, y, clientX, clientY } = linkPointer;
@@ -1158,12 +1177,12 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     linkHint.style.top = `${clientY + (flipY ? -12 : 20)}px`;
     linkHint.style.transform = `translate(${flipX ? "-100%" : "0"}, ${flipY ? "-100%" : "0"})`;
   }
-  function armLinkPress(e, p, hit) {
+  function armLinkPress(e, p, hit, previous) {
     const ed = S.gesture ? S.eds[S.gesture] : null, pointerId = e.pointerId ?? 0;
     // No gesture: a press the session refused (someone else's note). Otherwise it must be the only pointer, off the handles, not a palm.
     if (ed && (!ed.g || ed.pointers.size !== 1 || !ed.pointers.has(pointerId) || HANDLE_GESTURES.has(ed.g.kind))) return;
     if (!ed) S.flash = null;   // the "someone else's note" notice is about editing it, not opening its link
-    linkPress = { pointerId, x: p.x, y: p.y, slop: S.eds.board.dragSlop(e.pointerType || "mouse"), id: hit.el.id, url: hit.url, card: !!hit.card };
+    linkPress = { previous, pointerId, x: p.x, y: p.y, slop: S.eds.board.dragSlop(e.pointerType || "mouse"), id: hit.el.id, url: hit.url, card: !!hit.card };
   }
   function findEmbedHit(p, { playOnly = true } = {}) {
     for (const ed of S.paintedEditors().reverse()) {
@@ -1209,7 +1228,9 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
         chromeDirty = true;
         return;
       }
-      if (link && (navigation() || link.action || (modified && clicks < 2)) && browserUrl(link.url)) pending = link;
+      if (link && parsePrototypeLink(link.url)) {
+        if (!S.may() || ui.workspaceMode === "present" || modified) pending = link;
+      } else if (link && (navigation() || link.action || (modified && clicks < 2)) && browserUrl(link.url)) pending = link;
       const embedHit = pending ? null : findEmbedHit(p, { playOnly: clicks < 2 });
       if (embedHit) {
         embedOverlay.activate(embedHit.el.id);
@@ -1220,9 +1241,10 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     if (S.tool === "image" && !pending) { openPicker(); return; }
     // Present may still have a drawing tool selected. Dragging from a link must pan.
     const input = pmods(e);
-    if (pending && (pending.action || ui.workspaceMode === "present")) input.space = true;
+    if (pending && (pending.action || parsePrototypeLink(pending.url) || ui.workspaceMode === "present")) input.space = true;
+    const previous = pending && S.navigationState(ui.localView);
     S.pointerDown(p, input);
-    if (pending) armLinkPress(e, p, pending);
+    if (pending) armLinkPress(e, p, pending, previous);
     if (!ui.review) longPress.onPointerDown(e, p);
     if (collab && S.tool === "laser" && e.button === 0 && S.ed.pointers.size <= 1) collab.laser(worldAt(p));
   });
@@ -1268,7 +1290,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     const link = tapped && canOpenLinks() && visibleLink(p);   // the board may have changed under the press: open only what is still there
     if (link && link.el.id === tapped.id && link.url === tapped.url && !!link.card === tapped.card) {
       if (tapped.card) openSafeLink(link.url);
-      else openSafeTextLink(link.url);
+      else openSafeTextLink(link.url, tapped.previous);
     }
     collabTick();
   });
@@ -2515,8 +2537,8 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     const sel = ed ? ed.selected().filter(e => !isLabel(e)) : [];
     const selCard = sel.length === 1 ? parseLinkCardFromElement(sel[0]) : null;
     const selColor = sel[0]?.strokeColor ?? "#3B48E8";
-    const selectedUrl = sel.length === 1 && elementLinkUrl(sel[0]);
-    const openLinkPill = selectedUrl && browserUrl(selectedUrl)
+    const selectedUrl = sel.length === 1 && elementLinkTarget(sel[0]);
+    const openLinkPill = selectedUrl && (parsePrototypeLink(selectedUrl) || browserUrl(selectedUrl))
       ? h("div.grp.link-card-pill", { "aria-label": selCard ? "Link card action" : sel[0].type === "text" ? "Text link action" : "Link action" },
           h("button.btn.ghost", {
             "data-action": "open-link",
@@ -2524,7 +2546,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
             "aria-label": selCard ? `Open ${selCard.providerName} ${selCard.kind} ${selCard.key}` : `Open ${selectedUrl}`,
             onclick: () => {
               const current = activeEditor().selected().filter(e => !isLabel(e));
-              if (current.length !== 1 || elementLinkUrl(current[0]) !== selectedUrl) return;
+              if (current.length !== 1 || elementLinkTarget(current[0]) !== selectedUrl) return;
               if (selCard) openSafeLink(selectedUrl);
               else openSafeTextLink(selectedUrl);
             },
@@ -3097,7 +3119,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     const { canUndo, canRedo } = undoRedoState();
     const ed = activeEditor();
     const sel = ed ? ed.selected().filter(e => !isLabel(e)) : [];
-    const selLinkUrl = sel.length === 1 ? (elementLinkUrl(sel[0]) ?? "") : "";
+    const selLinkUrl = sel.length === 1 ? (elementLinkTarget(sel[0]) ?? "") : "";
     const phoneSel = isPhone() ? sel : [];
     return JSON.stringify([boardInfo(S.eds.board.doc).framesSig, S.eds.board.frameAt, canUndo, canRedo, phoneSel.length, phoneSel[0]?.strokeColor ?? "", selLinkUrl, ui.localView, viewsOf(S.eds.board.doc)]);
   };

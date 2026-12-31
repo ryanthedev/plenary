@@ -1,4 +1,5 @@
 // @ts-check
+import { mediaClip } from "./media-clip.js";
 // Click-to-activate DOM overlay manager for content embeds: YouTube, Figma, docs, PDF pages, and direct media (Issues #112, #24).
 // Modeled on web/adapters/dom/video-overlay.js:
 // - Mounts ZERO iframes or remote media elements until the user explicitly clicks Play/Open (or calls activate(id)),
@@ -582,14 +583,15 @@ export function createEmbedOverlay({
      * Synchronize embed overlay containers with visible embed elements and camera transform.
      * No iframe/video/img is created for an element unless it has been activated and is allowed by policy.
      */
-    sync({ elements = [], view = { x: 0, y: 0, scale: 1 }, viewport = { w: 0, h: 0 }, selectedIds = null, dragging = false, policy: syncPolicy = undefined } = {}) {
+    sync({ elements = [], docs = null, view = { x: 0, y: 0, scale: 1 }, viewport = { w: 0, h: 0 }, selectedIds = null, dragging = false, policy: syncPolicy = undefined } = {}) {
       if (destroyed) return;
       if (syncPolicy !== undefined) activePolicy = syncPolicy;
-      lastSyncArgs = { elements, view, viewport, selectedIds, dragging };
+      lastSyncArgs = { elements, docs, view, viewport, selectedIds, dragging };
       lastTargets.clear();
 
       const liveIds = new Set();
       const visibleIds = new Set();
+      const clip = mediaClip(elements, view, docs);
 
       for (const el of elements) {
         if (!el || el.isDeleted) continue;
@@ -608,6 +610,7 @@ export function createEmbedOverlay({
         if (pdfPage) entry.wrap.setAttribute("data-pdf-page", String(pdfPage));
         else entry.wrap.removeAttribute?.("data-pdf-page");
         entry.wrap.style.transform = rect.transform;
+        entry.wrap.style.clipPath = clip(el, rect);
         entry.wrap.style.width = `${rect.w}px`;
         entry.wrap.style.height = `${rect.h}px`;
         entry.wrap.style.opacity = String(Math.max(0, Math.min(1, num(el.opacity, 100) / 100)));

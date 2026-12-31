@@ -314,6 +314,29 @@ export function createSession({ join, fetchSnapshot = null, uploadBlob = null, f
     const a = eds[from], b = eds[from === "board" ? "notes" : "board"];
     if (b.view.x !== a.view.x || b.view.y !== a.view.y || b.view.scale !== a.view.scale) { b.view = { ...a.view }; b.changed(); }
   };
+  // Tab-local navigation. Capture the intended destination before pointerDown cancels an in-flight fit.
+  const prototypeHistory = [];
+  s.navigationState = localView => ({
+    camera: { ...(eds.board.camAnim?.to ?? eds.board.view) },
+    localView: { ...localView }, frame: eds.board.frameAt,
+  });
+  s.navigatePrototype = (target, previous, { jumpToFrame, activateView, restoreFilter }) => {
+    if (target.kind === "back") {
+      const state = prototypeHistory.pop();
+      if (!state) return false;
+      restoreFilter(state.localView);
+      eds.board.frameAt = state.frame;
+      eds.notes.cancelCamera();
+      eds.board.animateViewTo(state.camera);
+      onChange();
+      return true;
+    }
+    const jump = target.kind === "frame" ? jumpToFrame : activateView;
+    if (!jump(target.id, { animate: true })) return false;
+    prototypeHistory.push(previous);
+    if (prototypeHistory.length > 100) prototypeHistory.shift();
+    return true;
+  };
   /** Move the one view both Editors share, without a gesture in either. */
   s.setView = view => {
     eds.board.cancelCamera(); eds.notes.cancelCamera();
@@ -753,7 +776,11 @@ export function createSession({ join, fetchSnapshot = null, uploadBlob = null, f
 
   // ── clipboard (the page's copy/cut/paste events) ──
   s.copy = () => eds[s.active].copy();
-  s.cut = () => { const t = eds[s.active].copy(); if (t) s.act(s.active, ed => ed.deleteIds([...ed.sel])); return t; };
+  s.cut = (stream = s.active) => {
+    let text = null;
+    s.act(stream, ed => { text = ed.cut(); });
+    return text;
+  };
   s.paste = (text, at) => s.act(s.role === "presenter" ? s.active : "notes", ed => ed.paste(text, at));
 
   // ── painting ──

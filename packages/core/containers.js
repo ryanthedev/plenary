@@ -4,8 +4,10 @@
 //
 // No imports from Herdr, the DOM, or Node: this module runs everywhere.
 
+import { ancestorFrames } from "./frame-tree.js";
+export { ancestorFrames, clippingAncestors } from "./frame-tree.js";
 import { BASE_LAYER, isLabel, isLinear, makeElement, newId } from "./model.js";
-import { angleOf, bbox, bounds, center, centerOf, corners, inBox, rotate, toLocal, unionBox } from "./geometry.js";
+import { insideFrames, outlineDistance, angleOf, bbox, bounds, center, centerOf, corners, rotate, unionBox } from "./geometry.js";
 
 /**
  * @typedef {{ x: number, y: number, width: number, height: number }} RectBounds
@@ -75,7 +77,7 @@ export function childrenOfContainer(doc, containerId) {
 }
 
 /**
- * Return the topmost visible, unlocked live container whose bounds enclose `el`'s center.
+ * Return the deepest (then topmost) visible, unlocked live container whose bounds enclose `el`'s center.
  * Respects layer visibility, and never matches `el` itself or locked containers.
  * @param {any} doc
  * @param {any} el
@@ -91,6 +93,7 @@ export function findContainingFrame(doc, el) {
   const visible = doc.visible();
   const canCheckEditable = typeof doc.editable === "function";
 
+  let best = null, depth = -1;
   for (let i = visible.length - 1; i >= 0; i--) {
     const candidate = visible[i];
     if (!isContainer(candidate) || candidate.isDeleted) continue;
@@ -99,9 +102,14 @@ export function findContainingFrame(doc, el) {
     if (canCheckEditable && !doc.editable(candidate)) continue;
     const fb = bbox(candidate);
     if (!fb || !(fb.w > 0 && fb.h > 0)) continue;
-    if (inBox(toLocal(candidate, c), fb)) return candidate;
+    if (isContainer(el) && fb.w * fb.h <= Math.abs(el.width * el.height)) continue;
+    if (outlineDistance(candidate, c) > 0 || !insideFrames(doc, candidate, c)) continue;
+    const parents = ancestorFrames(doc, candidate);
+    if (parents.length <= depth || parents.some(f => f.id === el.id)) continue;
+    best = candidate;
+    depth = parents.length;
   }
-  return null;
+  return best;
 }
 
 /**

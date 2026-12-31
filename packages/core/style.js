@@ -8,6 +8,7 @@
 export function cornerRadius(el, size) {
   const r = el.roundness;
   if (!r) return 0;
+  if ((el.type === "rectangle" || el.type === "frame") && Number.isFinite(r.value)) return Math.max(0, Math.min(size / 2, r.value));
   if (r.type === 2) return size * 0.25;
   return size <= 128 ? size * 0.25 : 32;
 }
@@ -109,3 +110,83 @@ export function fontClass(fontFamily) {
   return "sans";
 }
 export const FONT_FAMILY = { hand: 5, sans: 2, mono: 3 };
+
+const finiteStyle = (n) => (Number.isFinite(n) ? Math.max(-1e6, Math.min(1e6, n)) : 0);
+export const hexColor = (c) => typeof c === "string" && /^#(?:[a-f\d]{3}|[a-f\d]{6}|[a-f\d]{8})$/i.test(c);
+export function radiiOf(el, { w, h }) {
+  const radii = el.customData?.style?.radii;
+  const value = el.roundness?.value;
+  if (!(Array.isArray(radii) && radii.length === 4) && !Number.isFinite(value)) return null;
+  const r = (Array.isArray(radii) && radii.length === 4 ? radii : Array(4).fill(value)).map((n) =>
+    Math.max(0, finiteStyle(n)),
+  );
+  let scale = 1;
+  for (let i = 0; i < 4; i++) {
+    const sum = r[i] + r[(i + 1) % 4];
+    if (sum) scale = Math.min(scale, (i % 2 ? h : w) / sum);
+  }
+  return r.map((n) => n * scale);
+}
+
+/** Clockwise from the top edge. Each pair of commands describes a side and its next corner. */
+export function roundedRect({ x, y, w, h }, radii) {
+  const [a, b, c, d] = radii;
+  const X = x + w,
+    Y = y + h,
+    k = 1 - 0.5522847;
+  return [
+    ["M", x + a, y],
+    ["L", X - b, y],
+    ...(b ? [["C", X, y + b, X - k * b, y, X, y + k * b]] : []),
+    ["L", X, Y - c],
+    ...(c ? [["C", X - c, Y, X, Y - k * c, X - k * c, Y]] : []),
+    ["L", x + d, Y],
+    ...(d ? [["C", x, Y - d, x + k * d, Y, x, Y - k * d]] : []),
+    ["L", x, y + a],
+    ...(a ? [["C", x + a, y, x, y + k * a, x + k * a, y]] : []),
+    ["Z"],
+  ];
+}
+
+export function linearFill(el) {
+  const f = el.customData?.style?.fill;
+  if (!Array.isArray(f?.stops) || (f.type && f.type !== "linear")) return null;
+  const stops = [];
+  for (const stop of f.stops.slice(0, 256)) {
+    const color = stop?.color ?? stop?.[1],
+      offset = stop?.offset ?? stop?.[0] ?? stop?.at;
+    if (hexColor(color) && Number.isFinite(offset))
+      stops.push({ color, offset: Math.max(0, Math.min(1, offset)) });
+  }
+  return stops.length >= 2
+    ? { angle: (finiteStyle(f.angle) * Math.PI) / 180, stops: stops.sort((a, b) => a.offset - b.offset) }
+    : null;
+}
+
+export function shadowsOf(el) {
+  const shadows = el.customData?.style?.shadows;
+  if (!Array.isArray(shadows)) return [];
+  return shadows
+    .slice(0, 4)
+    .filter((v) => hexColor(v?.color))
+    .map((v) => ({
+      color: v.color,
+      x: finiteStyle(v.x ?? v.offsetX ?? v.dx),
+      y: finiteStyle(v.y ?? v.offsetY ?? v.dy),
+      blur: Math.max(0, finiteStyle(v.blur)),
+      spread: Math.max(0, finiteStyle(v.spread)),
+      alpha: Number.isFinite(v.opacity) ? Math.max(0, Math.min(1, v.opacity)) : 0.25,
+    }));
+}
+
+export function styleExtent(el) {
+  const style = el.customData?.style;
+  if (!style) return 0;
+  return Math.max(
+    0,
+    ...shadowsOf(el).map((v) => Math.hypot(v.x, v.y) + Math.SQRT2 * (v.blur + v.spread)),
+    ...["top", "right", "bottom", "left"].map(
+      (side, i) => finiteStyle((style.borders?.[side] ?? style.borders?.[i])?.width) / 2,
+    ),
+  );
+}

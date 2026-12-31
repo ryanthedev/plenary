@@ -370,8 +370,9 @@ export function shapeLinkUrl(el) {
  * @returns {string | null}
  */
 export function linkAfterTextEdit(el, text) {
+  if (prototypeLink(el)) return el.link;
   const link = el.link ?? null, url = textLinkUrl(el);
-  return url && url === safeHttpUrl(el.text) ? safeHttpUrl(text) : link;
+  return url && url === safeHttpUrl(el.text) ? (parsePrototypeLink(text) ? text : safeHttpUrl(text)) : link;
 }
 
 /** Extract a query parameter value from a raw `?a=1&b=2` query string. */
@@ -704,3 +705,21 @@ export function isPointInLinkCardOpenAction(el, p, pad = 4) {
   if (lx < x || lx > x + w || ly < y || ly > y + h) return false;
   return lx >= r.x - pad && lx <= r.x + r.w + pad && ly >= r.y - pad && ly <= r.y + r.h + pad;
 }
+
+/** Same-board targets only. IDs use the same alphabet and length as parseDeepLink. */
+export function parsePrototypeLink(raw) {
+  if (raw === "#back") return { kind: "back" };
+  const match = typeof raw === "string" && /^#(frame|view)=([A-Za-z0-9._:-]{1,128})$/.exec(raw);
+  return match ? { kind: match[1], id: match[2] } : null;
+}
+
+/** Kept separate from URL validation so browser openers can only receive HTTP(S). */
+export function prototypeLink(el) {
+  if (!el || el.isDeleted || el.containerId || el.customData?.linkCard || el.customData?.embed) return null;
+  if (!["frame", "rectangle", "diamond", "ellipse", "text"].includes(el.type)) return null;
+  return parsePrototypeLink(el.link) ? el.link : null;
+}
+
+export const elementLinkTarget = el => prototypeLink(el) ?? elementLinkUrl(el);
+export const textLinkTarget = el => el?.type === "text" ? prototypeLink(el) ?? textLinkUrl(el) : null;
+export const shapeLinkTarget = el => el?.type !== "text" ? prototypeLink(el) ?? shapeLinkUrl(el) : null;

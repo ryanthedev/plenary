@@ -4,6 +4,7 @@
 
 import { exportScene, paintedBox, boardTheme, LIGHT, DARK } from "./export.js";
 import { paintElement, project } from "./render.js";
+import { ancestorFrames } from "./containers.js";
 import { bounds } from "./geometry.js";
 import { toSvgBlendMode, clipPathCommands } from "./effects.js";
 
@@ -61,18 +62,18 @@ function elementsInFrame(doc, frame, box) {
   const all = typeof doc.visible === "function" ? doc.visible() : (Array.isArray(doc.elements) ? doc.elements.filter(e => e && !e.isDeleted) : []);
   const includedIds = new Set();
   for (const el of all) {
-    if (!el || el.isDeleted || el.type === "frame") continue;
-    if (el.frameId === frame.id) {
+    if (!el || el.isDeleted) continue;
+    if (el.id === frame.id || ancestorFrames(doc, el).some(f => f.id === frame.id)) {
       includedIds.add(el.id);
       continue;
     }
-    if (el.type === "text" && el.containerId) continue; // resolved in second pass with container
+    if (el.type === "frame" || (el.type === "text" && el.containerId)) continue; // resolved in second pass with container
     const eb = bounds(el, doc);
     if (eb && boxesIntersect(eb, box)) includedIds.add(el.id);
   }
   const out = [];
   for (const el of all) {
-    if (!el || el.isDeleted || el.type === "frame") continue;
+    if (!el || el.isDeleted) continue;
     if (includedIds.has(el.id) || (el.type === "text" && el.containerId && includedIds.has(el.containerId))) {
       out.push(el);
     }
@@ -88,7 +89,7 @@ function color(c, opacity = 1) {
 }
 function d(cmds) {
   const f = v => num(v).toFixed(1);
-  return cmds.map(c => (c[0] === "Q" ? `Q${f(c[3])} ${f(c[4])} ${f(c[1])} ${f(c[2])}` : `${c[0] === "L" ? "L" : "M"}${f(c[1])} ${f(c[2])}`)).join("");
+  return cmds.map(c => (c[0] === "Z" ? "Z" : c[0] === "C" ? "C" + [c[3], c[4], c[5], c[6], c[1], c[2]].map(f).join(" ") : c[0] === "Q" ? `Q${f(c[3])} ${f(c[4])} ${f(c[1])} ${f(c[2])}` : `${c[0] === "L" ? "L" : "M"}${f(c[1])} ${f(c[2])}`)).join("");
 }
 
 /**
@@ -158,7 +159,7 @@ export function toSvg(items, { width, height, background, files = {}, scale = 1,
     const id = `pl-clip-${++clipSeq}`;
     const deg = num(cs.angle) * 180 / Math.PI;
     const turn = deg ? ` transform="rotate(${deg.toFixed(2)} ${num(cs.cx).toFixed(1)} ${num(cs.cy).toFixed(1)})"` : "";
-    defs.push(`<clipPath id="${id}"><path d="${d(cmds)}Z"${turn}/></clipPath>`);
+    defs.push(`<clipPath id="${id}"><path d="${d(cmds).replace(/Z$/, "")}Z"${turn}/></clipPath>`);
     return id;
   };
   const body = [];
@@ -182,7 +183,22 @@ export function toSvg(items, { width, height, background, files = {}, scale = 1,
     const seg = [];
     if (it.t === "path") {
       if (!Array.isArray(it.cmds) || !it.cmds.length) continue;
-      if (it.fill) { const [c, o] = color(it.fill, op); seg.push(`<path d="${d(it.cmds)}Z" fill="${c}" fill-opacity="${o.toFixed(3)}"/>`); }
+      if (it.fill) {
+        let [c, o] = color(it.fill, op);
+        const g = it.gradient;
+        if (g) {
+          const id = "pl-gradient-" + ++clipSeq;
+          const stops = g.stops.map(stop => {
+            const [ink, alpha] = color(stop.color);
+            return `<stop offset="${num(stop.offset)}" stop-color="${ink}" stop-opacity="${alpha}"/>`;
+          });
+          defs.push(`<linearGradient id="${id}" gradientUnits="userSpaceOnUse" x1="${num(g.from[0])}" y1="${num(g.from[1])}" x2="${num(g.to[0])}" y2="${num(g.to[1])}">${stops.join("")}</linearGradient>`);
+          c = `url(#${id})`; o = op;
+        }
+        const path = d(it.cmds);
+        const rule = it.rule ? ` fill-rule="${it.rule === "evenodd" ? "evenodd" : "nonzero"}"` : "";
+        seg.push(`<path d="${path}${path.endsWith("Z") ? "" : "Z"}" fill="${c}" fill-opacity="${o.toFixed(3)}"${rule}/>`);
+      }
       else { const [c, o] = color(it.stroke, op); seg.push(`<path d="${d(it.cmds)}" fill="none" stroke="${c}" stroke-opacity="${o.toFixed(3)}" stroke-width="${num(it.width, 1)}" stroke-linecap="round" stroke-linejoin="round"${Array.isArray(it.dash) ? ` stroke-dasharray="${it.dash.map(v => num(v)).join(" ")}"` : ""}/>`); }
     } else if (it.t === "image") {
       const url = files?.[it.fileId]?.dataURL;
@@ -224,7 +240,12 @@ export function toSvg(items, { width, height, background, files = {}, scale = 1,
       const deg = num(it.angle) * 180 / Math.PI;
       if (deg) seg.push(`<g transform="rotate(${deg.toFixed(2)} ${num(it.cx).toFixed(1)} ${num(it.cy).toFixed(1)})">`);
       const size = num(it.size, 16), lines = text.split("\n"), lh = size * num(it.lineHeight, 1.25), [c, o] = color(it.color, op);
-      const attrs = `font-family="${face(it.font)}" font-size="${size.toFixed(1)}" fill="${c}" fill-opacity="${o.toFixed(3)}"`;
+      let attrs = `font-family="${face(it.font)}" font-size="${size.toFixed(1)}" fill="${c}" fill-opacity="${o.toFixed(3)}"`;
+      if (it.weight) attrs += ` font-weight="${num(it.weight, 400)}"`;
+      if (it.italic) attrs += ' font-style="italic"';
+      if (it.letterSpacing) attrs += ` letter-spacing="${num(it.letterSpacing)}"`;
+      if (!it.box && it.align === "center") attrs += ' text-anchor="middle"';
+      if (!it.box && it.align === "right") attrs += ' text-anchor="end"';
       if (it.box) {
         const cx = num(it.box.x) + num(it.box.w) / 2, top = num(it.box.y) + num(it.box.h) / 2 - (lines.length * lh) / 2;
         lines.forEach((l, i) => seg.push(`<text x="${cx.toFixed(1)}" y="${(top + lh * (i + 0.75)).toFixed(1)}" ${attrs} text-anchor="middle">${esc(l)}</text>`));
@@ -232,11 +253,12 @@ export function toSvg(items, { width, height, background, files = {}, scale = 1,
       if (deg) seg.push("</g>");
     }
     if (!seg.length) continue;
-    if (shapeClipId || itemClipId || blend) {
+    if (it.frameClips || shapeClipId || itemClipId || blend) {
       let wrapped = seg.join("");
       if (shapeClipId) wrapped = `<g clip-path="url(#${shapeClipId})">${wrapped}</g>`;
       if (itemClipId) wrapped = `<g clip-path="url(#${itemClipId})">${wrapped}</g>`;
       if (blend) wrapped = `<g style="mix-blend-mode: ${blend}">${wrapped}</g>`;
+      for (const clip of (it.frameClips ?? []).slice().reverse()) wrapped = `<g clip-path="url(#${addShapeClip(clip)})">${wrapped}</g>`;
       body.push(wrapped);
     } else {
       body.push(...seg);
@@ -279,7 +301,7 @@ export function exportOptions(doc, { page = "board", theme = "light", scale = 2,
       const items = [];
       const P = project(view);
       for (const el of elementsInFrame(doc, frame, box)) {
-        paintElement(doc, el, P, view, t, items, { allText: true });
+        paintElement(doc, el, P, view, t, items, { allText: true, exportTarget: el.id === frame.id });
       }
       return {
         items,

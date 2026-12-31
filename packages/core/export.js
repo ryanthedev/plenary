@@ -25,7 +25,9 @@ export function paintedBox(doc, theme, items = paintScene(doc, { x: 0, y: 0, sca
     } else if (it.t === "text") {
       if (it.box) { add(it.box.x, it.box.y); add(it.box.x + it.box.w, it.box.y + it.box.h); continue; }
       const lines = String(it.text ?? "").split("\n"), size = it.size ?? 16;
-      add(it.x, it.y); add(it.x + Math.max(...lines.map(l => lineWidth(l, size, it.font))), it.y + lines.length * size * (it.lineHeight ?? 1.25));
+      const width = Math.max(...lines.map(l => lineWidth(l, size, it.font, it)));
+      const x = it.x - (it.align === "center" ? width / 2 : it.align === "right" ? width : 0);
+      add(x, it.y); add(x + width, it.y + lines.length * size * (it.lineHeight ?? 1.25));
     } else if (it.t === "image" || it.t === "video") {
       const a = it.angle || 0, c = Math.cos(a), s = Math.sin(a);
       for (const [dx, dy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {

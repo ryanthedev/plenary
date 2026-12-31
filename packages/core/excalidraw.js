@@ -16,6 +16,7 @@ import {
   DEFAULT_STROKE, BASE_LAYER, makeElement, clone, newId, randomInt,
   clampPressure, textSize, isLinear, utf8Bytes,
 } from "./model.js";
+import { parsePrototypeLink } from "./link-card.js";
 import { Doc } from "./doc.js";
 import { normalize, normAngle, fileScene } from "./geometry.js";
 
@@ -317,7 +318,7 @@ function sanitizeElement(raw, { allowVideo = false, now = Date.now() } = {}) {
     : [];
   const frameId = safeId(raw.frameId);
   const rawLink = typeof raw.link === "string" ? raw.link.trim() : "";
-  const link = rawLink.length > 0 && rawLink.length <= 2048 && SAFE_LINK_RE.test(rawLink) ? rawLink : null;
+  const link = parsePrototypeLink(raw.link) ? raw.link : rawLink.length > 0 && rawLink.length <= 2048 && SAFE_LINK_RE.test(rawLink) ? rawLink : null;
   const boundElements = Array.isArray(raw.boundElements)
     ? raw.boundElements
       .filter(b => isPlainObj(b) && safeId(b.id) && (b.type === "text" || b.type === "arrow" || b.type === "line"))

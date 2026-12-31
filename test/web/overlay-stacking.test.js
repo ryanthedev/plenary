@@ -43,13 +43,24 @@ describe("canvas overlay z-index stacking order (D1, D2)", () => {
 
     expect(videoZ).toBe(1);
     expect(embedZ).toBe(2);
-    expect(collabZ).toBe(3);
-    expect(inkZ).toBe(4);
-    expect(hudRailZ).toBe(5);
+    expect(collabZ).toBe(6);
+    expect(inkZ).toBe(8);
+    expect(hudRailZ).toBe(9);
 
     expect(videoZ).toBeLessThan(embedZ);
     expect(embedZ).toBeLessThan(collabZ);
     expect(collabZ).toBeLessThan(inkZ);
     expect(inkZ).toBeLessThan(hudRailZ);
   });
+});
+
+test("artboard and foreground stay below interaction chrome", () => {
+  const css = readFileSync(new URL("../../web/style.css", import.meta.url), "utf8");
+  expect(extractZIndex(css, /#board \{[^}]+\}/)).toBe(0);
+  expect(extractZIndex(css, /\.artboard-overlay-layer \{[^}]+\}/)).toBe(3);
+  expect(extractZIndex(css, /#board-fg \{[^}]+\}/)).toBe(5);
+  expect(extractZIndex(css, /\.banner \{[^}]+\}/)).toBe(10);
+  expect(extractZIndex(css, /\.dock \{[^}]+z-index:[^}]+\}/)).toBe(11);
+  for (const rule of [/#board-fg \{[^}]+\}/, /\.artboard-overlay-layer \{[^}]+\}/, /\.artboard-overlay-layer iframe \{[^}]+\}/])
+    expect(css.match(rule)[0]).toContain("pointer-events: none");
 });

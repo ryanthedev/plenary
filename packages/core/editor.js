@@ -9,6 +9,7 @@
 import {
   DEFAULT_STROKE, makeElement, clone, touch, isShape, isLinear, isLabel, layerOf, zOf, defaultLayer, newId, textSize, clampPressure, utf8Bytes,
 } from "./model.js";
+import { artboardOf } from "./artboard.js";
 import { layoutChanges } from "./auto-layout.js";
 import { Doc } from "./doc.js";
 import {
@@ -144,7 +145,7 @@ export class Editor {
   }
 
   // `files`: image blobs that ride along in the same op (so no replica sees the element without its file).
-  commit(before, dirty, history = true, files) {
+  commit(before, dirty, history = true, files, metadataOnly = false) {
     if (!dirty.size) return true;
     const elements = [];
     for (const [, el] of dirty) {
@@ -157,9 +158,11 @@ export class Editor {
       elements.push(next);
     }
     this.doc.apply({ elements }, { force: true });
-    elements.push(...this.settleAutoLayout(new Set(dirty.keys()), before));
-    const settled = this.settleArrows(new Set(elements.map(el => el.id)));
-    if (settled.length) elements.push(...settled);
+    if (!metadataOnly) {
+      elements.push(...this.settleAutoLayout(new Set(dirty.keys()), before));
+      const settled = this.settleArrows(new Set(elements.map(el => el.id)));
+      if (settled.length) elements.push(...settled);
+    }
     if (files) this.doc.apply({ files });
     this.emitElementsOp(elements, files);
     if (history) { this.undoStack.push(before); this.redoStack = []; if (this.undoStack.length > 200) this.undoStack.shift(); }
@@ -1550,6 +1553,36 @@ export class Editor {
     this.transact(tx => tx.add(el), { files });
     this.select([el.id]);
     return el.id;
+  }
+
+  // Geometry previews can outrank a committed element by version. Carry the
+  // authoritative pointer into the preview, its next move and its undo/cancel.
+  syncGestureArtboard(el) {
+    const g = this.g;
+    if (!g?.orig?.has(el.id)) return;
+    const pointer = artboardOf(el);
+    if (!pointer || el.isDeleted) return;
+    for (const copy of [g.orig.get(el.id), g.before.get(el.id), this.doc.get(el.id)]) {
+      if (artboardOf(copy)) copy.customData.artboard = clone(pointer);
+    }
+  }
+
+  // A new AST keeps the poster and all geometry. Never bundle unrelated
+  // layout or bound-arrow changes into the single pointer update.
+  /** @param {string} id @param {import("./artboard.js").Artboard} artboard */
+  setArtboardPointer(id, artboard) {
+    const el = this.doc.get(id);
+    if (this.readOnly || el?.type !== "image" || !el.customData?.artboard || !this.doc.editable(el)) return false;
+    // Publish the committed geometry, never the intermediate drag position.
+    const before = this.g?.orig?.has(id) ? this.g.before.get(id) : el;
+    const next = clone(before);
+    next.customData.artboard = artboard;
+    if (!this.commit(new Map([[id, clone(before)]]), new Map([[id, next]]), true, undefined, true)) return false;
+    if (before !== el) {
+      this.syncGestureArtboard(next);
+      this.livePut({ ...el, customData: next.customData });
+    }
+    return true;
   }
 
   // Non-destructively set or clear (pass null) the source crop rect on an image element.

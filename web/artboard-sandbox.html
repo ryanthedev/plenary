@@ -1,0 +1,70 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>html,body{margin:0;overflow:hidden}</style>
+<style id="rules"></style>
+<body inert>
+<main id="content"></main>
+<script>
+"use strict";
+(() => {
+  const nonce = location.hash.slice(1);
+  if (!nonce || parent === window) return;
+  const content = document.getElementById("content");
+  const rules = document.getElementById("rules");
+  let port;
+  let render = 0;
+  let scheduled = false;
+
+  function measureAll() {
+    scheduled = false;
+    if (!render) return;
+    const layoutTable = [];
+    for (const node of content.querySelectorAll("[data-node-id]")) {
+      const { x, y, width, height } = node.getBoundingClientRect();
+      const type = node.dataset.nodeType;
+      const link = node.closest("a")?.getAttribute("href");
+      layoutTable.push({
+        nodeId: node.dataset.nodeId,
+        parentId: node.parentElement.closest("[data-node-id]")?.dataset.nodeId ?? null,
+        type, rect: { x, y, width, height }, isText: type === "text",
+        ...(link ? { link } : {})
+      });
+    }
+    port.postMessage({ render, layoutTable });
+  }
+
+  function schedule() {
+    if (!scheduled && render) {
+      scheduled = true;
+      requestAnimationFrame(measureAll);
+    }
+  }
+
+  function receive({ data }) {
+    if (!data || typeof data.html !== "string" || typeof data.css !== "string"
+        || Object.keys(data).length !== 2) return;
+    // Parse inertly. Remove navigation and executable elements before attachment.
+    const template = document.createElement("template");
+    template.innerHTML = data.html;
+    for (const el of template.content.querySelectorAll("script,meta,base,iframe,object,embed,link"))
+      el.remove();
+    rules.textContent = data.css;
+    content.replaceChildren(template.content);
+    render++;
+    schedule();
+    document.fonts.ready.then(schedule);
+  }
+
+  function connect(event) {
+    if (event.source !== parent || event.data?.nonce !== nonce || event.ports.length !== 1) return;
+    removeEventListener("message", connect);
+    port = event.ports[0];
+    port.onmessage = receive;
+    new ResizeObserver(schedule).observe(content);
+    addEventListener("resize", schedule);
+    document.fonts.addEventListener("loadingdone", schedule);
+  }
+  addEventListener("message", connect);
+  parent.postMessage({ nonce }, "*");
+})();
+</script>

@@ -34,6 +34,7 @@ import { PRESENCE_BACKLOG_BYTES } from "../ports/transport.js";
 // core is untouched.
 const GESTURE_ENDS = ["pointerDown", "pointerUp", "key", "setTool"];
 const SHA1_RE = /^[0-9a-f]{40}$/;
+const SHA256_RE = /^[0-9a-f]{64}$/;
 const OP_CHUNK_TARGET_BYTES = 512 * 1024;
 const OP_WRAPPER_BYTES = 16;
 
@@ -448,10 +449,18 @@ export function openLink({ transport, fetchSnapshot = null, token: firstToken, b
       limited = null;
       reopen();
     },
+    /** Budget the full pointer envelope before editing, including the largest counter and nonce. */
+    fitsArtboardOp(el, artboard) {
+      const next = { ...el, customData: { ...el.customData, artboard },
+        version: (replica.streams.board.getAny(el.id)?.version ?? 0) + 1,
+        versionNonce: 2147483647, updated: Number.MAX_SAFE_INTEGER };
+      const msg = { t: "op", id: replica.client + ":" + Number.MAX_SAFE_INTEGER, stream: "board", op: { elements: [next] } };
+      return utf8Bytes(JSON.stringify(msg)) <= 1024;
+    },
     /** Request a signed blob URL over the active WS link (§ Blobs). */
     requestBlobUrl(sha1, { put = false } = {}) {
       if (closed || down || !replica.welcomed) return Promise.reject(new Error("blob: not connected"));
-      if (typeof sha1 !== "string" || !SHA1_RE.test(sha1)) return Promise.reject(new Error("blob: invalid sha1"));
+      if (typeof sha1 !== "string" || (!SHA1_RE.test(sha1) && !SHA256_RE.test(sha1))) return Promise.reject(new Error("blob: invalid sha1"));
       return new Promise((resolve, reject) => {
         const entry = { sha1, resolve, reject, timer: null };
         if (timed) {
@@ -500,6 +509,10 @@ export function openLink({ transport, fetchSnapshot = null, token: firstToken, b
       const prune = stack => stack.map(m => new Map([...m].filter(([id, old]) => old !== null || d.getAny(id)))).filter(m => m.size);
       editor.undoStack = prune(editor.undoStack); editor.redoStack = prune(editor.redoStack);
       editor.load({ elements: [...d.byId.values()].map(clone), appState: clone(d.appState), files });
+      if (editor.g?.orig) for (const id of editor.g.orig.keys()) {
+        const el = d.get(id);
+        if (el) editor.syncGestureArtboard(el);
+      }
       resets++;
       onSettings();
     }
@@ -509,7 +522,9 @@ export function openLink({ transport, fetchSnapshot = null, token: firstToken, b
     function feed(ids) {
       if (!ids.size) return;
       const d = doc();
-      editor.receive({ elements: [...ids].map(id => d.getAny(id)).filter(Boolean).map(clone) });
+      const elements = [...ids].map(id => d.getAny(id)).filter(Boolean).map(clone);
+      editor.receive({ elements });
+      if (editor.g?.orig) for (const el of elements) editor.syncGestureArtboard(el);
     }
     // Settings shown = the Replica's (room order, own unacked patches on top). They change on entries and
     // also on an ack (an own patch stops covering a later one), so compare every time, and replace rather

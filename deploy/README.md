@@ -405,3 +405,11 @@ Use the same persistent COOKIE_KEY on all nodes to protect signing secrets.
 Before upgrading a Postgres runtime role without CREATE privileges, run the
 owner migrate step to add reg_webhooks, reg_api_tokens and reg_board_ai_runs.
 An unmigrated runtime startup fails with denied.
+
+### Artboard sandbox
+
+The app serves the sandbox itself by default. For a dedicated origin, set
+`PLENARY_SANDBOX_ORIGIN` on both servers to the same bare HTTPS origin
+(e.g. `https://preview.example.org`, without a trailing slash). Route
+`/artboard-sandbox.html` there with its CSP intact. Local development
+also accepts `http://localhost:8081`. The iframe remains sandboxed in both modes.

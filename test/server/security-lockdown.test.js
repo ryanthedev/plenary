@@ -43,6 +43,7 @@ async function makeTestServer(opts = {}) {
     bus,
     http,
     publicUrl: opts.publicUrl,
+    static: { sandboxOrigin: opts.sandboxOrigin },
     hideHealthStats: opts.hideHealthStats ?? false,
     trustProxy: opts.trustProxy ?? false,
     rateLimit: opts.rateLimit ?? false,
@@ -169,4 +170,25 @@ test("promoteTenantAdmin refuses promoting a userId that has never signed into a
     body: JSON.stringify({ userId: "google:outsider999" }),
   });
   expect(res.status).toBe(404);
+});
+
+test("only the inspector relaxes framing", async () => {
+  for (const sandboxOrigin of ["", "https://preview.example.org"]) {
+    const { srv } = await makeTestServer({ sandboxOrigin });
+    for (const path of ["/", "/health", "/not-found", "/artboard-sandbox.html"]) {
+      const res = await fetch(srv.url + path);
+      expect(res.headers.get("x-frame-options")).toBe(path.endsWith(".html") ? sandboxOrigin ? null : "SAMEORIGIN" : "DENY");
+      if (path === "/") {
+        expect((await res.text()).includes('name="plenary-sandbox-origin"')).toBe(!!sandboxOrigin);
+        expect(res.headers.get("content-security-policy")).toContain("frame-src 'self' https://www.youtube-nocookie.com" + (sandboxOrigin ? " " + sandboxOrigin : "") + ";");
+      }
+    }
+  }
+});
+
+test("server refuses non-origin or insecure sandbox configuration before opening storage", async () => {
+  const {start}=await import("../../server/main.js");
+  for (const raw of ["http://example.com", "https://user@example.com","https://example.com/path",
+    "https://example.com?x", "https://example.com#x", "https://x;script-src", "javascript:alert(1)"])
+    await expect(start({PLENARY_SANDBOX_ORIGIN:raw})).rejects.toThrow("PLENARY_SANDBOX_ORIGIN");
 });

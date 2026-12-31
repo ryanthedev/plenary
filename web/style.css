@@ -272,7 +272,10 @@ body:has(#timeline:not([hidden])) .tool-rail { bottom: calc(102px + env(safe-are
 .offline-veil { position: absolute; inset: 0; pointer-events: none; background: repeating-linear-gradient(135deg, transparent 0 18px, color-mix(in srgb, var(--fg) 3%, transparent) 18px 20px); }
 
 /* the board canvas and its text input */
-.canvas canvas.board, #board { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; outline: none; display: block; }
+.canvas #board-fg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 5; }
+.canvas .artboard-overlay-layer { position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: 3; }
+.canvas .artboard-overlay-layer iframe { position: absolute; left: 0; top: 0; border: 0; pointer-events: none; }
+.canvas canvas.board, #board { z-index: 0; position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; outline: none; display: block; }
 .canvas .video-overlay-layer { position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: 1; }
 .canvas .video-el { position: absolute; left: 0; top: 0; transform-origin: 50% 50%; pointer-events: none; overflow: hidden; border-radius: 4px; background: #18181b; }
 /* Review gestures on a video or embed belong to the canvas. */
@@ -288,7 +291,7 @@ body[data-review] .canvas .video-el *, body[data-review] .canvas .embed-el, body
 .canvas .video-controls { position: absolute; left: 8px; bottom: 8px; display: flex; gap: 6px; z-index: 1; }
 .canvas .video-btn { width: 28px; height: 28px; border-radius: 999px; border: 1px solid rgba(255,255,255,0.22); background: rgba(24,24,27,0.72); color: #fff; font-size: 12px; display: grid; place-items: center; cursor: pointer; backdrop-filter: blur(4px); }
 .canvas .video-btn:hover { background: rgba(24,24,27,0.9); }
-.canvas textarea.ink { position: absolute; display: none; resize: none; border: 1.5px dashed var(--accent); border-radius: 6px; background: color-mix(in srgb, var(--surface) 82%, transparent); color: var(--ink); padding: 4px 6px; outline: none; font-family: var(--font); line-height: 1.25; z-index: 4; overflow: hidden; }
+.canvas textarea.ink { position: absolute; display: none; resize: none; border: 1.5px dashed var(--accent); border-radius: 6px; background: color-mix(in srgb, var(--surface) 82%, transparent); color: var(--ink); padding: 4px 6px; outline: none; font-family: var(--font); line-height: 1.25; z-index: 8; overflow: hidden; }
 .toast { position: absolute; top: 14px; left: 50%; transform: translateX(-50%); z-index: 28; background: var(--fg); color: var(--surface); border: 1px solid transparent; border-radius: 999px; padding: 6px 14px; font-size: 12px; font-weight: 500; box-shadow: var(--shadow-md); pointer-events: none; transition: opacity .2s; }
 .link-hint { position: fixed; z-index: 1300; max-width: min(340px, calc(50vw + 12px)); padding: 5px 10px; border-radius: 8px; background: var(--fg); color: var(--surface); font-size: 12px; font-weight: 500; line-height: 1.35; overflow-wrap: anywhere; box-shadow: var(--shadow-md); pointer-events: none; }
 .link-hint.viewer-link::before { content: "Click or tap · "; }
@@ -670,7 +673,7 @@ textarea.field { resize: vertical; }
 .cp-swatch-add:hover { background: var(--surface-hover); color: var(--fg); }
 
 /* ── bottom HUD rail on the canvas (flex layout — zero overlap by construction) ── */
-.hud-rail { position: absolute; left: 0; right: 0; bottom: var(--canvas-bottom, calc(12px + env(safe-area-inset-bottom))); padding: 0 calc(12px + env(safe-area-inset-right)) 0 calc(12px + env(safe-area-inset-left)); display: flex; align-items: flex-end; justify-content: space-between; gap: 10px; pointer-events: none; z-index: 5; }
+.hud-rail { position: absolute; left: 0; right: 0; bottom: var(--canvas-bottom, calc(12px + env(safe-area-inset-bottom))); padding: 0 calc(12px + env(safe-area-inset-right)) 0 calc(12px + env(safe-area-inset-left)); display: flex; align-items: flex-end; justify-content: space-between; gap: 10px; pointer-events: none; z-index: 9; }
 .hud { display: flex; gap: 6px; align-items: center; pointer-events: auto; min-width: 0; }
 .hud:empty { display: none; }
 .hud .grp { display: flex; align-items: center; gap: 2px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 3px; box-shadow: var(--shadow-md); max-width: 100%; }
@@ -714,7 +717,7 @@ textarea.field { resize: vertical; }
 @media (prefers-reduced-motion: reduce) {
   .track .span, .sheet { transition: none !important; }
 }
-.banner { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); z-index: 6; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 7px 14px; font-size: 12px; box-shadow: var(--shadow-md); white-space: nowrap; display: flex; gap: 8px; align-items: center; }
+.banner { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); z-index: 10; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 7px 14px; font-size: 12px; box-shadow: var(--shadow-md); white-space: nowrap; display: flex; gap: 8px; align-items: center; }
 .emote-picker { position: absolute; z-index: 21; background: var(--surface); border: 1px solid var(--border); border-radius: 22px; padding: 4px 6px; display: flex; gap: 2px; box-shadow: var(--shadow-lg); }
 .emote-picker button { font-size: 20px; width: 34px; height: 34px; border-radius: 17px; }
 .emote-picker button:hover { background: var(--surface-hover); }
@@ -766,7 +769,7 @@ body .phone-only { display: none !important; }
   .pill .sub { display: none; }
   .av { width: 24px; height: 24px; }
   .panel, .panel[data-ribbon-layout="vertical"], .drawer, .timeline { display: none; }
-  .dock { display: flex; position: absolute; left: calc(10px + env(safe-area-inset-left)); right: calc(10px + env(safe-area-inset-right)); bottom: calc(10px + env(safe-area-inset-bottom)); z-index: 8; background: var(--surface); border: 1px solid var(--border); border-radius: 18px; box-shadow: var(--shadow-md); padding: 4px 5px; justify-content: space-between; overflow-x: auto; scrollbar-width: none; }
+  .dock { display: flex; position: absolute; left: calc(10px + env(safe-area-inset-left)); right: calc(10px + env(safe-area-inset-right)); bottom: calc(10px + env(safe-area-inset-bottom)); z-index: 11; background: var(--surface); border: 1px solid var(--border); border-radius: 18px; box-shadow: var(--shadow-md); padding: 4px 5px; justify-content: space-between; overflow-x: auto; scrollbar-width: none; }
   .dock::-webkit-scrollbar { display: none; }
   .dock .tb { flex: 1 1 0; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; height: 46px; flex-direction: column; gap: 2px; font-size: 8.75px; padding: 0; font-weight: 500; border-radius: 13px; }
   .dock .tb .ic { font-size: 18px; }

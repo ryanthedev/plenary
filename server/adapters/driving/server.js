@@ -38,14 +38,15 @@ const json = (status, body, extraHeaders = {}) =>
 /**
  * Apply baseline HTTP security headers to every response without clobbering stricter route-specific headers.
  * @param {Response} res
- * @param {{ https: boolean, isEmbed: boolean }} opts
+ * @param {{ https: boolean, isEmbed: boolean, sandbox?: boolean, separate?: boolean }} opts
  */
-function hardenResponse(res, { https, isEmbed }) {
+function hardenResponse(res, { https, isEmbed, sandbox, separate }) {
   const h = res.headers;
   if (!h.has("x-content-type-options")) h.set("x-content-type-options", "nosniff");
   if (!h.has("referrer-policy")) h.set("referrer-policy", "no-referrer");
   if (!h.has("permissions-policy")) h.set("permissions-policy", BASE_SECURITY_HEADERS["permissions-policy"]);
-  if (!isEmbed && !h.has("x-frame-options")) h.set("x-frame-options", "DENY");
+  if (sandbox && !separate) h.set("x-frame-options", "SAMEORIGIN");
+  if (!sandbox && !isEmbed && !h.has("x-frame-options")) h.set("x-frame-options", "DENY");
   if (!isEmbed && !h.has("cross-origin-resource-policy")) h.set("cross-origin-resource-policy", "same-origin");
   if (https && !h.has("strict-transport-security")) h.set("strict-transport-security", "max-age=63072000; includeSubDomains");
   const ct = h.get("content-type") ?? "";
@@ -135,7 +136,7 @@ function clientIpOf(req, srv, trustProxy) {
  *   http?: (((req: Request, url: URL) => Response | undefined | Promise<Response | undefined>) & { stats?: () => object }) | null,
  *   blobKey?: Uint8Array, quotaBytes?: number, blobCacheBytes?: number, blobUsageTtlMs?: number, publicUrl?: string, maxBlobPuts?: number, blobHttp?: Record<string, any>, idleTimeoutSec?: number,
  *   metrics?: import("../../ports/metrics.js").Metrics, metricsEndpoint?: { token: string, render: () => string } | null,
- *   limits?: Record<string, any>, host?: Record<string, any>, static?: false | { mounts?: readonly { url: string, dir: string }[], cache?: boolean },
+ *   limits?: Record<string, any>, host?: Record<string, any>, static?: false | { mounts?: readonly { url: string, dir: string }[], cache?: boolean, sandboxOrigin?: string },
  *   roles?: { gateway: boolean, host: boolean }, node?: string, now?: () => number, timers?: Record<string, any>,
  *   deflate?: ((data: string | Uint8Array) => Promise<Uint8Array | null>) | null,
  *   gzip?: ((data: string | Uint8Array) => Promise<Uint8Array | null>) | null,
@@ -173,7 +174,9 @@ export function createServer({ auth, registry, store, bus, blobs = null, log = q
   const gw = roles.gateway ? makeGateway({ auth, registry, store, bus, rooms, log, limits, metrics, snapshotTickets, ...(deflate ? { deflate } : {}), ...(gzip ? { gzip } : {}), ...(access ? { blobUrl: access.url } : {}), ...(now ? { now } : {}), ...(timers ? { timers } : {}), ...(onWelcomed ? { onWelcomed } : {}) }) : null;
 
   const metricsHttp = metricsRoute({ ...metricsEndpoint, log });
-  const finish = (res, pathname) => hardenResponse(res, { https: isHttps, isEmbed: pathname.startsWith("/embed/") });
+  const finish = (res, pathname) => hardenResponse(res, { https: isHttps, isEmbed: pathname.startsWith("/embed/"),
+    sandbox: pathname === "/artboard-sandbox.html" && (res.status === 200 || res.status === 304),
+    separate: !!(web && web.sandboxOrigin) });
   const server = Bun.serve({
     port, hostname,
     // Bun's default is 10 s without a byte either way, which would cut a slow upload of a 10 MB picture mid-body (WebSockets have their

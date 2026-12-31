@@ -645,7 +645,12 @@ export function createSession({ join, fetchSnapshot = null, uploadBlob = null, f
     s.act(stream, ed => { id = ed.addVideo(file, at); });
     return id;
   };
-  /** Upload picture/video bytes via signed PUT URL over the active WS link + HTTP blob adapter. */
+  /** Fetch AST bytes separately from the media queue and Doc.files. @param {string} hash */
+  s.fetchAstBytes = async (hash) => {
+    if (typeof fetchBlob !== "function" || typeof hash !== "string" || !/^[0-9a-f]{64}$/.test(hash)) throw new Error("AST blob unavailable");
+    return (await fetchBlob(await C.requestBlobUrl(hash, { put: false }))).bytes;
+  };
+  /** Upload media or AST bytes through the existing signed PUT path. */
   s.uploadBlob = async (sha1, bytes, mimeType) => {
     if (typeof uploadBlob !== "function") return false;
     const url = await C.requestBlobUrl(sha1, { put: true });
@@ -718,7 +723,7 @@ export function createSession({ join, fetchSnapshot = null, uploadBlob = null, f
     if (key === missingKey) return missingMap;
     const have = id => Object.values(eds).some(ed => ed.doc.files?.[id]), out = new Map();
     for (const ed of Object.values(eds)) for (const el of ed.doc.byId.values())
-      if ((el.type === "image" || el.type === "video") && !el.isDeleted && typeof el.fileId === "string" && !have(el.fileId)) out.set(el.fileId, `${out.get(el.fileId) ?? ""}${el.id}:${el.version ?? 0};`);
+      if ((el.type === "image" || el.type === "video") && !el.isDeleted && typeof el.fileId === "string" && SHA1_RE.test(el.fileId) && !have(el.fileId)) out.set(el.fileId, `${out.get(el.fileId) ?? ""}${el.id}:${el.version ?? 0};`);
     missingKey = key; missingMap = out;
     return out;
   };
@@ -787,7 +792,10 @@ export function createSession({ join, fetchSnapshot = null, uploadBlob = null, f
   /** Board items, then notes on top (hidden while the timeline plays). */
   s.displayList = theme => {
     s.tick();
-    const editors = s.paintedEditors(), items = editors.flatMap(ed => ed.displayList(theme));
+    const editors = s.paintedEditors(), items = eds.board.displayList(theme);
+    // Ids are unique within a stream only. Keep the boundary for DOM replacements.
+    s.boardPaintCount = items.length;
+    if (editors.includes(eds.notes)) for (const item of eds.notes.displayList(theme)) items.push(item);
     appendLinkIndicators(items, editors);
     return items;
   };

@@ -179,6 +179,25 @@ function mapJustifyCss(justify) {
   }
 }
 
+/** @param {string} k @param {unknown} val */
+export function validateToken(k, val) {
+  if (!isValidTokenName(k)) {
+    throw new Error("Invalid CSS token name: " + k);
+  }
+  if (typeof val !== "string" || !val.trim() || hasControlChar(val) || UNSAFE_TOKEN_RE.test(val)) {
+    throw new Error("Invalid CSS token value for " + k);
+  }
+  if (
+    !isValidCssColor(val) &&
+    !isValidCssLength(val) &&
+    !isValidCssFill(val) &&
+    !/^-?\d+(?:\.\d+)?$/.test(val.trim()) &&
+    !/^[A-Za-z0-9\s,'"-]+$/.test(val.trim())
+  ) {
+    throw new Error("Disallowed CSS token value for " + k);
+  }
+}
+
 /**
  * Resolve & validate merged tokens from `doc.tokens` and `options.tokens`.
  * @param {UiAstDocument} doc
@@ -198,22 +217,8 @@ function resolveTokens(doc, options) {
       if (k === "__proto__" || k === "constructor" || k === "prototype") {
         throw new Error("Forbidden prototype key in tokens: " + k);
       }
-      if (!isValidTokenName(k)) {
-        throw new Error("Invalid CSS token name: " + k);
-      }
       const val = src[k];
-      if (typeof val !== "string" || !val.trim() || hasControlChar(val) || UNSAFE_TOKEN_RE.test(val)) {
-        throw new Error("Invalid CSS token value for " + k);
-      }
-      if (
-        !isValidCssColor(val) &&
-        !isValidCssLength(val) &&
-        !isValidCssFill(val) &&
-        !/^-?\d+(?:\.\d+)?$/.test(val.trim()) &&
-        !/^[A-Za-z0-9\s,'"-]+$/.test(val.trim())
-      ) {
-        throw new Error("Disallowed CSS token value for " + k);
-      }
+      validateToken(k, val);
       merged[k] = val.trim();
     }
   }

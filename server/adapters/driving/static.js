@@ -44,7 +44,7 @@ export const DEFAULT_MOUNTS = Object.freeze([
 ]);
 
 export const CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; " +
-  "frame-src https://www.youtube-nocookie.com; connect-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+  "frame-src 'self' https://www.youtube-nocookie.com; connect-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
 export const MIME = Object.freeze({
   ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".html": "text/html; charset=utf-8",
@@ -152,12 +152,12 @@ const extOf = p => { const i = p.lastIndexOf("."); return i > p.lastIndexOf("/")
 
 /**
  * Build the servable set and the request handler.
- * @param {{ mounts?: readonly { url: string, dir: string }[], log?: { info: Function, warn: Function }, cache?: boolean }} [o]
+ * @param {{ mounts?: readonly { url: string, dir: string }[], log?: { info: Function, warn: Function }, cache?: boolean, sandboxOrigin?: string }} [o]
  *   mounts: URL prefix (ends with "/") -> folder; the first is the web root (index.html, style.css, main.js).
  * @returns {{ handle: (req: Request, url?: URL) => Promise<Response | null>, files: Map<string, string>, skipped: object[], build: string }}
  *   files: URL path -> real file path (what is served). skipped: what the scan found and left out, with why.
  */
-export function staticSite({ mounts = DEFAULT_MOUNTS, log = { info() {}, warn() {} }, cache = false } = {}) {
+export function staticSite({ mounts = DEFAULT_MOUNTS, log = { info() {}, warn() {} }, cache = false, sandboxOrigin = "" } = {}) {
   const roots = mounts.map(m => ({ url: m.url, dir: resolve(m.dir), real: real(resolve(m.dir)) })).filter(m => m.real);
   const web = roots.find(m => m.url === "/");
   const files = new Map(), skipped = [], seen = new Set();
@@ -191,9 +191,10 @@ export function staticSite({ mounts = DEFAULT_MOUNTS, log = { info() {}, warn() 
   };
 
   if (web) {
-    for (const f of ["index.html", "style.css", "main.js"]) if (isFile(join(web.dir, f))) add(join(web.dir, f), "(entry)", f, "entry");
+    for (const f of ["index.html", "artboard-sandbox.html", "style.css", "main.js"]) if (isFile(join(web.dir, f))) add(join(web.dir, f), "(entry)", f, "entry");
     while (queue.length) {
       const { abs, url } = queue.shift();
+      if (url === "/artboard-sandbox.html") continue;
       const ext = extOf(abs);
       if (ext !== ".js" && ext !== ".mjs" && ext !== ".html" && ext !== ".webmanifest") continue;
       let src;
@@ -226,14 +227,29 @@ export function staticSite({ mounts = DEFAULT_MOUNTS, log = { info() {}, warn() 
   }
   // E-5: pre-read and pre-hash every allowed file at start-up so a join wave does zero disk I/O and zero sha-256 per
   // request, and compute a single build id for immutable `/v/<build>/...` URLs.
+  const pageCsp = sandboxOrigin ? CSP.replace("youtube-nocookie.com;", "youtube-nocookie.com " + sandboxOrigin + ";") : CSP;
+  function readEntry(key, file, st) {
+    let body = readFileSync(file);
+    let csp = pageCsp;
+    if (key === "/artboard-sandbox.html") {
+      const script = body.toString().match(/<script>([\s\S]*?)<\/script>/)?.[1];
+      if (!script) throw new Error("Missing inspector script");
+      const hash = createHash("sha256").update(script).digest("base64");
+      csp = `sandbox allow-scripts; default-src 'none'; script-src 'sha256-${hash}'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'`;
+    } else if (sandboxOrigin && key === "/index.html") {
+      body = Buffer.from(body.toString().replace("<head>", `<head>\n<meta name="plenary-sandbox-origin" content="${sandboxOrigin}">`));
+    }
+    const etag = `"${createHash("sha256").update(body).digest("base64url")}"`;
+    return { body, csp, etag, mtimeMs: st.mtimeMs, size: st.size };
+  }
   const entries = new Map();
   const buildHash = createHash("sha256");
   for (const url of [...files.keys()].sort()) {
     const file = files.get(url);
     try {
-      const st = statSync(file), body = readFileSync(file);
-      const etag = `"${createHash("sha256").update(body).digest("base64url")}"`;
-      entries.set(url, { body, etag, mtimeMs: st.mtimeMs, size: st.size });
+      const entry = readEntry(url, file, statSync(file));
+      entries.set(url, entry);
+      const { etag } = entry;
       buildHash.update(url).update("\0").update(etag).update("\n");
     } catch { /* unreadable after add: handled on request */ }
   }
@@ -250,7 +266,7 @@ export function staticSite({ mounts = DEFAULT_MOUNTS, log = { info() {}, warn() 
     if (path.startsWith("/v/")) {
       if (!path.startsWith(versionPrefix)) return null;
       key = "/" + path.slice(versionPrefix.length);
-      if (key === "/index.html") return null;   // index.html is always unversioned (entry point)
+      if (key === "/index.html" || key === "/artboard-sandbox.html") return null;   // index.html is always unversioned (entry point)
       immutable = true;
     }
     if (denied(key)) return null;                      // belt and braces: the map never holds one
@@ -263,9 +279,7 @@ export function staticSite({ mounts = DEFAULT_MOUNTS, log = { info() {}, warn() 
         if (!entry || st.mtimeMs !== entry.mtimeMs || st.size !== entry.size) {
           const r = realpathSync(file);                // swapped for a symlink since start-up?
           if (!roots.some(m => r.startsWith(m.real + sep))) return null;
-          const body = readFileSync(r);
-          const etag = `"${createHash("sha256").update(body).digest("base64url")}"`;
-          entry = { body, etag, mtimeMs: st.mtimeMs, size: st.size };
+          entry = readEntry(key, r, st);
           entries.set(key, entry);
         }
       } catch { return null; }
@@ -275,7 +289,7 @@ export function staticSite({ mounts = DEFAULT_MOUNTS, log = { info() {}, warn() 
       "content-type": MIME[extOf(key)],
       "cache-control": immutable ? "public, max-age=31536000, immutable" : "no-cache",
       "etag": etag,
-      "content-security-policy": CSP,
+      "content-security-policy": entry.csp,
       "x-content-type-options": "nosniff",
       "referrer-policy": "no-referrer",
     };

@@ -151,7 +151,7 @@ test("headers are exact: CSP, nosniff, no-referrer, no-cache, a strong ETag", as
   const p = plant();
   const res = await get(staticSite({ mounts: p.mounts }), "/main.js");
   expect(res.headers.get("content-security-policy")).toBe("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
-    "img-src 'self' data: blob:; media-src 'self' blob:; frame-src https://www.youtube-nocookie.com; connect-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
+    "img-src 'self' data: blob:; media-src 'self' blob:; frame-src 'self' https://www.youtube-nocookie.com; connect-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
   expect(CSP).toBe(res.headers.get("content-security-policy"));
   expect(res.headers.get("x-content-type-options")).toBe("nosniff");
   expect(res.headers.get("referrer-policy")).toBe("no-referrer");
@@ -336,7 +336,7 @@ async function bundlerGraph() {
       .filter(s => typeof s === "string")
       .map(s => (s.startsWith("/") ? s : "/" + s))
     : [];
-  const served = new Set(["/index.html", ...[...sheets, ...pwaLinks, ...manifestIcons].filter(u => !denied(u))]), seen = new Set(), q = [join(repo, "web/main.js")];
+  const served = new Set(["/index.html", "/artboard-sandbox.html", ...[...sheets, ...pwaLinks, ...manifestIcons].filter(u => !denied(u))]), seen = new Set(), q = [join(repo, "web/main.js")];
   while (q.length) {
     const f = q.shift();
     if (seen.has(f)) continue;
@@ -471,4 +471,31 @@ test("M5 PWA: GET & HEAD /manifest.webmanifest and every declared icon return 20
   expect((await get(planted, "/../secret.png"))?.status ?? 404).toBe(404);
   expect((await get(planted, "/secret.png"))?.status ?? 404).toBe(404);
   expect((await get(planted, "/dev.js"))?.status ?? 404).toBe(404);
+});
+
+test("sandbox CSP authenticates the sole script on GET, HEAD and 304", async () => {
+  const site = staticSite();
+  const path = "/artboard-sandbox.html";
+  const res = await get(site, path);
+  const scripts = [...(await res.text()).matchAll(/<script>([\s\S]*?)<\/script>/g)];
+  expect(scripts).toHaveLength(1);
+  const hash = new Bun.CryptoHasher("sha256").update(scripts[0][1]).digest("base64");
+  const request = opts => site.handle(new Request("http://localhost" + path, opts));
+  const cached = await request({headers: {"if-none-match": res.headers.get("etag")}});
+  expect(cached.status).toBe(304);
+  for (const response of [res, cached, await request({method:"HEAD"})])
+    expect(response.headers.get("content-security-policy")).toBe(`sandbox allow-scripts; default-src 'none'; script-src 'sha256-${hash}'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'`);
+  expect(await get(site, "/v/" + site.build + path)).toBeNull();
+});
+
+test("uncached inspector changes refresh both the ETag and script hash", async () => {
+  const {mounts,put}=plant();
+  const file="web/artboard-sandbox.html";
+  put(file,"<script>1</script>");
+  const site=staticSite({mounts});
+  const first=await get(site,"/artboard-sandbox.html");
+  put(file,"<script>22</script>");
+  const second=await get(site,"/artboard-sandbox.html");
+  expect(second.headers.get("etag")).not.toBe(first.headers.get("etag"));
+  expect(second.headers.get("content-security-policy")).toContain(new Bun.CryptoHasher("sha256").update("22").digest("base64"));
 });

@@ -21,6 +21,8 @@ services:
     environment:
       PORT: "8080"
       PLENARY_DATA_DIR: /data
+      # Optional dedicated HTTPS origin serving /artboard-sandbox.html
+      PLENARY_SANDBOX_ORIGIN: ${PLENARY_SANDBOX_ORIGIN:-}
       LOG_LEVEL: ${LOG_LEVEL:-info}
       # Dev tokens, for local use only: JSON mapping token to user. Empty = off, and every hello is refused
       # (Google sign-in is separate: set GOOGLE_CLIENT_ID/SECRET below). See deploy/README.md.

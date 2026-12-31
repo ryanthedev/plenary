@@ -7,6 +7,7 @@
 //   picture put through one node would be unreadable through another. PLENARY_BLOBS=local-disk opts in to disk for a
 //   cluster with a single gateway (the start warns).
 //
+// PLENARY_SANDBOX_ORIGIN optionally serves the artboard inspector from a separate HTTPS origin (HTTP on localhost).
 // Environment (no secrets in the repo; none of these values is ever logged):
 //   PORT                 default 8080 (0 = any free port)
 //   HOST                 default 127.0.0.1 (a container needs HOST=0.0.0.0)
@@ -390,6 +391,15 @@ export async function start(env = {}, { fetch: fetchFn = globalThis.fetch, write
   // write: tests capture log lines; hostname: tests fix the default node id; adapters: tests replace the cluster
   // adapter factories ({ postgresStore?, postgresRegistry?, natsBus? }) with fakes.
   // Every line this node logs, from any component, has the URLs' secrets redacted (p4-wire2 L2).
+  let sandboxOrigin = "";
+  if (env.PLENARY_SANDBOX_ORIGIN) {
+    const raw = env.PLENARY_SANDBOX_ORIGIN;
+    const url = URL.parse(raw);
+    if (!url || !/^(?:[a-z0-9.-]+|\[[a-f0-9:]+\])$/i.test(url.hostname) || raw.endsWith(":") || !/^https?:\/\/[^/?#@\\\s]+$/.test(raw) ||
+        !(url.protocol === "https:" || (url.protocol === "http:" && url.hostname === "localhost")))
+      throw new Error("PLENARY_SANDBOX_ORIGIN must be a bare HTTPS origin or HTTP localhost");
+    sandboxOrigin = url.origin;
+  }
   const envSecrets = [env.S3_SECRET_ACCESS_KEY, env.S3_SESSION_TOKEN, env.GOOGLE_CLIENT_SECRET, env.MICROSOFT_CLIENT_SECRET, env.OIDC_CLIENT_SECRET, env.COOKIE_KEY, env.SESSION_KEY, env.PLENARY_METRICS_TOKEN];
   const log = redactingLogger(createLogger({ level: /** @type {"debug"|"info"|"warn"|"error"} */ (env.LOG_LEVEL || "info"), ...(write ? { write } : {}) }), [env.DATABASE_URL, env.NATS_URL, env.WEBHOOK_EGRESS_PROXY], envSecrets);
   // Every refusal of the cluster env comes before anything is created, connected or listening.
@@ -743,7 +753,7 @@ export async function start(env = {}, { fetch: fetchFn = globalThis.fetch, write
   http.stats = signedIn.stats;
   server = createServer({ auth, registry, store, bus, blobs, blobKey, snapshotTickets, ...(env.PUBLIC_URL || env.OIDC_REDIRECT_URI ? { publicUrl: origin } : {}), ...(quotaRaw ? { quotaBytes: Number(quotaRaw) } : {}), ...(cacheRaw !== undefined ? { blobCacheBytes: Number(cacheRaw) } : {}), blobUsageTtlMs: Number(reapRaw ?? 600_000), log, limits, http, deflate: zlibDeflate(), gzip: zlibGzip(), onWelcomed: recentRecorder({ registry, log: log.child({ component: "home" }) }), port: Number(env.PORT ?? 8080), hostname: env.HOST || "127.0.0.1",
     roles, node, host: { hostname: node, leaseTtlMs, onCommitted:dispatcher.onCommitted }, metrics, ...(prom ? { metricsEndpoint: { token: metricsToken, render: prom.render } } : {}),
-    static: { cache: isProd || isPublicOrigin }, hideHealthStats, trustProxy, rateLimit });
+    static: { sandboxOrigin, cache: isProd || isPublicOrigin }, hideHealthStats, trustProxy, rateLimit });
   // The purge of Trash: every node sweeps on a timer (the claim is a conditional write and every delete a no-op the second time, so two nodes are safe). The timer is the only wall-clock wait; tests drive `sweep()` on an injected clock.
   const sweeper = trashSweeper({ registry: rawRegistry, store, clock: { now: Date.now }, log: log.child({ component: "trash" }) });
   const sweepTimer = setInterval(() => { sweeper.sweep().then(r => { if (r.boards || r.spaces || r.failed) log.info("trash sweep", r); }); }, Number(sweepRaw ?? 600_000));

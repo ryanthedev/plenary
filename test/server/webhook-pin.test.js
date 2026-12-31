@@ -1,0 +1,146 @@
+import { expect, test } from "bun:test";
+import { createServer } from "node:https";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { httpWebhookDelivery } from "../../server/adapters/driven/webhooks/http.js";
+import { isForbiddenWebhookHost } from "../../server/core/webhooks.js";
+
+const sub = { url: "https://hooks.example.org/a", secret: "secret", id: "h", events: ["board.changed"] };
+const event = { id: "evt", type: "board.changed", timestamp: 1, data: {} };
+const publicAnswer = { address: "93.184.216.34" };
+
+test("rejects reserved ranges, mixed answers and rebinding on retry", async () => {
+  for (const address of [
+    "10.0.0.1",
+    "fd00::1",
+    "0:0:0:0:0:ffff:10.0.0.1",
+    "64:ff9b::abcd",
+    "64:ff9b:1::1",
+    "2002::1",
+    "2001:0000::1",
+    "2001:db8::1",
+    "198.51.100.1",
+  ]) {
+    expect(isForbiddenWebhookHost(address)).toBe(true);
+    for (const answers of [[{ address }], [publicAnswer, { address }]]) {
+      let calls = 0;
+      const adapter = httpWebhookDelivery({
+        lookup: async () => answers,
+        fetchImpl: async () => {
+          calls++;
+          return new Response();
+        },
+      });
+      expect((await adapter.deliver(sub, event)).error).toBe("forbidden-host");
+      expect(calls).toBe(0);
+    }
+  }
+  expect(isForbiddenWebhookHost("[2606:4700:4700::1111]")).toBe(false);
+  let count = 0;
+  const adapter = httpWebhookDelivery({
+    baseBackoffMs: 0,
+    lookup: async () => [count++ ? { address: "::1" } : publicAnswer],
+    fetchImpl: async () => new Response(null, { status: 503 }),
+  });
+  expect((await adapter.deliver(sub, event)).error).toBe("forbidden-host");
+  expect(count).toBe(2);
+  expect(() => httpWebhookDelivery({ proxy: "invalid" })).toThrow();
+});
+
+test("pinned TLS keeps SNI, Host and hostname verification", async () => {
+  const cwd = mkdtempSync(tmpdir() + "/pin-");
+  try {
+    execFileSync(
+      "openssl",
+      [
+        "req",
+        "-x509",
+        "-newkey",
+        "rsa:2048",
+        "-nodes",
+        "-keyout",
+        "key",
+        "-out",
+        "cert",
+        "-days",
+        "1",
+        "-subj",
+        "/CN=hooks.example.org",
+        "-addext",
+        "subjectAltName=DNS:hooks.example.org",
+      ],
+      { cwd, stdio: "ignore" },
+    );
+    const cert = readFileSync(cwd + "/cert", "utf8");
+    const seen = [];
+    const server = createServer({ cert, key: readFileSync(cwd + "/key") }, (req, res) => {
+      seen.push([req.socket.servername, req.headers.host]);
+      res.end("ok");
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const port = server.address().port;
+      const dials = [];
+      const adapter = httpWebhookDelivery({
+        maxRetries: 0,
+        lookup: async () => [publicAnswer],
+        fetchImpl: (url, init) => {
+          const dest = new URL(url);
+          dials.push(dest.hostname);
+          dest.hostname = "127.0.0.1";
+          return fetch(dest, { ...init, tls: { ...init.tls, ca: cert } });
+        },
+      });
+      const send = (name) => adapter.deliver({ ...sub, url: `https://${name}:${port}/a` }, event);
+      expect(await send("hooks.example.org")).toMatchObject({ ok: true });
+      expect(await send("wrong.example.org")).toMatchObject({ ok: false, error: "network-error" });
+      expect(dials).toEqual([publicAnswer.address, publicAnswer.address]);
+      expect(seen).toEqual([["hooks.example.org", `hooks.example.org:${port}`]]);
+    } finally {
+      server.close();
+    }
+  } finally {
+    rmSync(cwd, { recursive: true });
+  }
+});
+
+test("proxy connects only to the verified address, never falls back on refusal", async () => {
+  const { createServer } = await import("node:net");
+  const attempts = [];
+  const proxy = createServer((socket) => {
+    socket.once("data", (data) => {
+      attempts.push(data.toString().split("\r\n")[0]);
+      socket.end("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
+    });
+  });
+  await new Promise((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+  try {
+    const adapter = httpWebhookDelivery({
+      lookup: async () => [publicAnswer],
+      maxRetries: 0,
+      proxy: `http://test:private-password@127.0.0.1:${proxy.address().port}`,
+    });
+    const result = await adapter.deliver(sub, event);
+    expect(result.ok).toBe(false);
+    expect(JSON.stringify(result)).not.toContain("private-password");
+    expect(attempts).toEqual(["CONNECT 93.184.216.34:443 HTTP/1.1"]);
+  } finally {
+    proxy.close();
+  }
+});
+
+test("DNS time is charged to the attempt timeout", async () => {
+  let dialed = false;
+  const adapter = httpWebhookDelivery({
+    timeoutMs: 10,
+    maxRetries: 0,
+    lookup: () => new Promise(() => {}),
+    fetchImpl: async () => {
+      dialed = true;
+      return new Response();
+    },
+  });
+  expect((await adapter.deliver(sub, event)).error).toBe("timeout");
+  expect(dialed).toBe(false);
+});

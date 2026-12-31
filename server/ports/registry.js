@@ -64,7 +64,7 @@
 // Every method is async. Ids are server-minted over [a-z0-9-] (no ".", "*", ">"), never a domain name, so they
 // are safe in bus subjects (PROTOCOL.md § Bus). Mint them with `mint` below, so every adapter shares the format.
 
-import { randomId, normEmail } from "../core/auth/util.js";
+import { randomId, normEmail, b64url } from "../core/auth/util.js";
 
 /** The method names of the Registry port (the typedef below, in order; `batch` ones included). test/server/adapter-surface.test.js checks every adapter against it. */
 export const REGISTRY_METHODS = Object.freeze([
@@ -81,6 +81,8 @@ export const REGISTRY_METHODS = Object.freeze([
   "grants", "createInvite", "invite", "invites", "invitesFor", "revokeInvite",
   "createLink", "link", "linkPasscodeHash", "links", "revokeLink", "addLinkUse", "linkUses",
   "appendAudit", "listAudit",
+  "createWebhook", "listWebhooks", "deleteWebhook", "createApiToken", "verifyApiToken", "revokeApiToken",
+  "createAiRun", "getAiRun", "listAiRuns", "markAiRunReverted",
   "createBoardVersion", "listBoardVersions", "getBoardVersion", "deleteBoardVersion",
   "idemGet", "markOpened", "recents", "setStarred", "starred", "starredAmong",
   "sharedBoards", "searchBoards", "spaceCandidates", "groupCandidates", "requestAccess", "accessRequest",
@@ -109,6 +111,10 @@ export const mint = {
   invite: () => "i-" + randomId(16),
   link: () => randomId(26),
   request: () => "ar-" + randomId(12),
+  webhook: () => "wh-" + randomId(16),
+  apiToken: () => "at-" + randomId(16),
+  bearer: () => "pl_" + randomId(48),
+  aiRun: () => "ai-" + randomId(20),
   version: () => "v-" + randomId(16),
 };
 
@@ -230,6 +236,16 @@ export const mint = {
  *   linkUsesFor?(board: string, users: string[]): Promise<Map<string, string[]>>,   // OPTIONAL batch (below)
  *   appendAudit(o: { tenant: string, board?: string|null, actor: string, action: string, target?: string|null, detail?: any, at?: number }): Promise<AuditEvent>,
  *   listAudit(o: { tenant: string, board?: string|null, limit?: number, before?: string|null }): Promise<AuditPage>,
+ *   createWebhook(input: Omit<Webhook,"id"|"createdAt">): Promise<Webhook>,
+ *   listWebhooks(tenant:string): Promise<Webhook[]>,
+ *   deleteWebhook(tenant:string,id:string): Promise<boolean>,
+ *   createApiToken(input: Omit<ApiPrincipal,"tokenId"|"boardScope"> & {name?:string,boardScope?:string|null,expiresAt?:number|null}): Promise<{id:string,token:string}>,
+ *   verifyApiToken(token:string): Promise<ApiPrincipal|null>,
+ *   revokeApiToken(tenant:string,id:string): Promise<boolean>,
+ *   createAiRun(input: Omit<AiRun,"id"|"createdAt"|"revertedAt"|"triggerThreadId"> & {triggerThreadId?:string|null}): Promise<AiRun>,
+ *   listAiRuns(input:{tenant:string,board:string,limit?:number,offset?:number}): Promise<AiRun[]>,
+ *   getAiRun(key:RunKey): Promise<AiRun|null>,
+ *   markAiRunReverted(key:RunKey): Promise<number|null>,
  *   createBoardVersion(o: { tenantId: string, boardId: string, label: string, createdBy: string, createdByName?: string|null, elementCount: number, snapshotJson: string, maxPerBoard?: number, at?: number }): Promise<BoardVersionMeta>,   // atomically enforces maxPerBoard (code "limit") and board/tenant match
  *   listBoardVersions(o: { tenantId: string, boardId: string, limit?: number }): Promise<BoardVersionMeta[]>,   // metadata only (omits snapshot_json), newest first
  *   getBoardVersion(o: { tenantId: string, boardId: string, versionId: string }): Promise<BoardVersion|null>,
@@ -531,3 +547,17 @@ export function domainList(domain, domains = []) {
   return out;
 }
 
+
+/**
+ * @typedef {{id:string,tenant:string,url:string,events:readonly ("board.changed"|"comment.added"|"role.changed")[],secretEnc:string,active:boolean,createdBy:string,createdAt:number}} Webhook
+ * @typedef {{tokenId:string,tenant:string,user:string,scopes:readonly string[],boardScope:string|null}} ApiPrincipal
+ * @typedef {{tenant:string,board:string,id:string}} RunKey
+ * @typedef {{stream:string,op:Record<string,unknown>}} InverseOp
+ * @typedef {RunKey & {actor:string,triggerThreadId:string|null,summary:string,inverseOps:InverseOp[],createdAt:number,revertedAt:number|null}} AiRun
+ */
+
+/** @param {string} token */
+export async function tokenHash(token) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
+  return b64url(digest);
+}

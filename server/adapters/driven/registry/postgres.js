@@ -1,4 +1,5 @@
 // @ts-check
+import { publicTables } from "../../support/registry/public.js";
 // The Registry port on Postgres (PROTOCOL.md § Registry): tenants (Units), boards, grants, invites, share links, link uses, and
 // the board organization (Groups, Spaces, Teams, scoped grants, roles, `accessContext`). The organization tables are created
 // like the rest (only if missing, to_regclass); nothing is ever altered, and a store from an older shape is refused (code "old-format").
@@ -102,6 +103,9 @@ const REGISTRY_TABLE_DDL = {
   reg_links: "n BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, id TEXT NOT NULL UNIQUE, board TEXT NOT NULL REFERENCES $S.reg_boards(id), role TEXT NOT NULL, expires_at BIGINT, revoked BOOLEAN NOT NULL, by_user TEXT, created_at BIGINT NOT NULL, passcode_hash TEXT, no_download BOOLEAN NOT NULL DEFAULT FALSE, allow_anonymous BOOLEAN NOT NULL DEFAULT FALSE",
   reg_link_uses: "board TEXT NOT NULL, member TEXT NOT NULL, link TEXT NOT NULL REFERENCES $S.reg_links(id), n BIGINT GENERATED ALWAYS AS IDENTITY, PRIMARY KEY (board, member, link)",
   reg_audit: "id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, tenant TEXT NOT NULL REFERENCES $S.reg_tenants(id), board TEXT, actor TEXT NOT NULL, action TEXT NOT NULL, target TEXT, detail TEXT, at BIGINT NOT NULL",
+  reg_webhooks: `id TEXT PRIMARY KEY, tenant TEXT NOT NULL REFERENCES $S.reg_tenants(id), url TEXT NOT NULL, events_json TEXT NOT NULL, secret_enc TEXT NOT NULL, active INTEGER NOT NULL, created_by TEXT NOT NULL, created_at BIGINT NOT NULL`,
+  reg_api_tokens: `id TEXT PRIMARY KEY, tenant TEXT NOT NULL REFERENCES $S.reg_tenants(id), "user" TEXT NOT NULL, name TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, scopes_json TEXT NOT NULL, board_scope TEXT, expires_at BIGINT, revoked_at BIGINT, created_at BIGINT NOT NULL`,
+  reg_board_ai_runs: `id TEXT PRIMARY KEY, tenant TEXT NOT NULL REFERENCES $S.reg_tenants(id), board TEXT NOT NULL REFERENCES $S.reg_boards(id) ON DELETE CASCADE, actor TEXT NOT NULL, trigger_thread_id TEXT, summary TEXT NOT NULL, inverse_ops_json TEXT NOT NULL, created_at BIGINT NOT NULL, reverted_at BIGINT`,
   reg_board_versions: "id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL REFERENCES $S.reg_tenants(id), board_id TEXT NOT NULL REFERENCES $S.reg_boards(id) ON DELETE CASCADE, label TEXT NOT NULL, created_by TEXT NOT NULL, created_by_name TEXT, created_at BIGINT NOT NULL, element_count INTEGER NOT NULL, snapshot_json TEXT NOT NULL",
   // Board organization (PROTOCOL.md § Registry, "Organization"). Every board has exactly one reg_board_spaces row.
   reg_tenant_meta: "tenant TEXT PRIMARY KEY REFERENCES $S.reg_tenants(id), kind TEXT NOT NULL",
@@ -130,6 +134,7 @@ export const REGISTRY_INDEXES = {
   reg_links_board: "reg_links (board)",
   reg_audit_tenant: "reg_audit (tenant, at DESC, id DESC)",
   reg_audit_board: "reg_audit (tenant, board, at DESC, id DESC)",
+  reg_runs_board: "reg_board_ai_runs (tenant, board, created_at DESC, id DESC)",
   reg_board_versions_board: "reg_board_versions (tenant_id, board_id, created_at DESC, id DESC)",
   reg_spaces_tenant: "reg_spaces (tenant)",
   reg_spaces_grp: "reg_spaces (grp, id)",
@@ -218,7 +223,7 @@ export async function postgresRegistry({ url, sql, max, schema = "public", now =
           await ensureColumn(tx, s, "reg_links", "no_download", "BOOLEAN NOT NULL DEFAULT FALSE");
           await ensureColumn(tx, s, "reg_links", "allow_anonymous", "BOOLEAN NOT NULL DEFAULT FALSE");
         }
-        const addTables = await missing(tx, s, ["reg_tenant_members", "reg_audit", "reg_board_versions"]);
+        const addTables = await missing(tx, s, ["reg_tenant_members", "reg_audit", "reg_board_versions", "reg_webhooks", "reg_api_tokens", "reg_board_ai_runs"]);
         if (addTables.length) {
           const all = registryTables(s);
           await tx.unsafe(addTables.map(t => `CREATE TABLE "${s}".${t} (${all[t]})`).join(";\n"));
@@ -1004,6 +1009,12 @@ export async function postgresRegistry({ url, sql, max, schema = "public", now =
       return { events, nextBefore: hasMore ? `${last.at}:${last.id}` : null };
     },
 
+    ...publicTables(`"${s}".`, now, async (sql,args) => {
+      ready();
+      let index = 0;
+      const statement = sql.replace(/\?/g, () => "$" + ++index);
+      return sql.startsWith("SELECT") ? db.unsafe(statement, args) : write(tx => tx.unsafe(statement, args));
+    }),
     async createBoardVersion({ tenantId, boardId, label, createdBy, createdByName = null, elementCount = 0, snapshotJson, maxPerBoard = BOARD_VERSIONS.maxPerBoard, at }) {
       ready();
       if (!key(tenantId) || !key(boardId)) throw new Error("registry: no such board");

@@ -41,47 +41,32 @@ function isPrivateIpv4(ip) {
   if (a === 192 && b === 0 && c === 0) return true;     // 192.0.0.0/24 (IETF protocol)
   if (a === 192 && b === 168) return true;              // 192.168.0.0/16 (RFC1918)
   if (a === 198 && (b === 18 || b === 19)) return true; // 198.18.0.0/15 (benchmarking)
+  if (a === 192 && ((b === 0 && c === 2) || (b === 88 && c === 99))) return true;
+  if (a === 198 && b === 51 && c === 100) return true;
+  if (a === 203 && b === 0 && c === 113) return true;
   if (a >= 224) return true;                            // 224.0.0.0/4 multicast + 240.0.0.0/4 reserved
   return false;
 }
 
-/**
- * Decode an IPv4-mapped IPv6 suffix (either dotted-quad or `xxxx:xxxx` hex form)
- * into a dotted-quad IPv4 string, or null if not IPv4-mapped.
- * @param {string} bareV6 lowercase IPv6 without brackets
- * @returns {string | null}
- */
-function extractMappedIpv4(bareV6) {
-  const dotted = /^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/.exec(bareV6);
-  if (dotted) return dotted[1];
-  const hex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(bareV6);
-  if (hex) {
-    const hi = parseInt(hex[1], 16);
-    const lo = parseInt(hex[2], 16);
-    return `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
-  }
-  return null;
-}
-
-/**
- * Check whether an IPv6 literal (with or without surrounding `[...]`) is
- * loopback, unspecified, ULA, link-local, multicast, or maps to a private IPv4.
- * @param {string} host
- * @returns {boolean}
- */
+/** @param {string} host */
 function isPrivateIpv6(host) {
   const bare = host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
-  if (!bare.includes(":")) return false;
-  const low = bare.toLowerCase();
-  if (low === "::" || low === "::1") return true;
-  if (/^(?:0+:){7}0+$/.test(low) || /^(?:0+:){7}0*1$/.test(low)) return true;
-  const mapped = extractMappedIpv4(low);
-  if (mapped) return isPrivateIpv4(mapped);
-  const firstGroup = low.split(":")[0];
-  if (/^f[cd][0-9a-f]{2}$/.test(firstGroup)) return true;   // fc00::/7 ULA
-  if (/^fe[89ab][0-9a-f]$/.test(firstGroup)) return true;   // fe80::/10 link-local
-  if (/^ff[0-9a-f]{2}$/.test(firstGroup)) return true;      // ff00::/8 multicast
-  return false;
+  if (!/^[a-f0-9:.]+$/i.test(bare)) return true;
+  // WHATWG parsing validates and canonicalizes embedded IPv4 and zero runs.
+  try {
+    const canonical = new URL(`https://[${bare}]/`).hostname.slice(1, -1);
+    const [left, right] = canonical.split("::");
+    const prefix = left ? left.split(":") : [];
+    const suffix = right ? right.split(":") : [];
+    const [a,b] = [...prefix, ...Array(8-prefix.length-suffix.length).fill("0"), ...suffix]
+      .map(word => parseInt(word, 16));
+    // Only global unicast. This excludes mapped, translation and discard prefixes.
+    return a < 0x2000 || a >= 0x4000 || a === 0x2002 ||
+      (a === 0x2001 && (b < 0x200 || b === 0xdb8)) || // IETF assignments (incl Teredo), docs
+      (a === 0x3fff && b < 0x1000) || a === 0x3ffe;
+  } catch {
+    return true;
+  }
 }
 
 /**
@@ -445,4 +430,26 @@ export function createRateLimiter({
   }
 
   return { consume, remaining, reset };
+}
+
+/** @param {CryptoKey} rootHmacKey */
+export async function webhookSecrets(rootHmacKey) {
+  const raw = await crypto.subtle.sign("HMAC", rootHmacKey, enc.encode("plenary/webhook-secret/v1"));
+  const key = await crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt","decrypt"]);
+  /** @param {Uint8Array<ArrayBuffer>} iv @param {string} tenant @param {string} url */
+  const params = (iv, tenant, url) => ({ name:"AES-GCM", iv, additionalData:enc.encode(JSON.stringify([tenant,url])) });
+  return {
+    /** @param {string} tenant @param {string} url @param {string} secret */
+    async seal(tenant,url,secret) {
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const data = await crypto.subtle.encrypt(params(iv,tenant,url),key,enc.encode(secret));
+      return btoa(String.fromCharCode(...iv,...new Uint8Array(data)));
+    },
+    /** @param {import("../ports/registry.js").Webhook} hook */
+    async open({tenant,url,secretEnc}) {
+      const bytes = Uint8Array.from(atob(secretEnc), ch => ch.charCodeAt(0));
+      const data = await crypto.subtle.decrypt(params(bytes.slice(0,12),tenant,url),key,bytes.slice(12));
+      return new TextDecoder().decode(data);
+    },
+  };
 }

@@ -1025,3 +1025,17 @@ describe("stuck host (#65)", () => {
     for (const o of [{ stuckMs: 0 }, { stuckMs: 1.5 }, { storeTimeoutMs: -1 }, { storeTimeoutMs: "x" }]) expect(() => roomHost({ store: {}, bus, ...o })).toThrow(RangeError);
   });
 });
+
+test("a rejecting commit observer cannot hold a durable ack", async () => {
+  const store = await sqliteMaker().open(), bus = memoryBus(), gw = fakeGateway(bus), commits = [];
+  const host = roomHost({store,bus,onCommitted:async (...args) => { commits.push(args); throw Error("observer"); }});
+  try {
+    await host.open(T,B);
+    await gw.hello("c","writer");
+    await gw.welcome("c");
+    await gw.op("c","writer",1);
+    await gw.ack("c","writer:1");
+    await until(() => commits.length,"observer");
+    expect(commits).toMatchObject([[T,B,[{seq:1}]]]);
+  } finally { await host.close(); await store.close(); await bus.close(); }
+});

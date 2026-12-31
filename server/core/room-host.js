@@ -90,6 +90,7 @@ export function newHolder(hostname) {
  *   sweepMs?: number, heartbeatMs?: number, pageSize?: number, pageBytes?: number, rules?: Record<string, any>, maxBusBytes?: number,
  *   tailFoldBytes?: number, foldUnits?: number, schedule?: (fn: () => void) => void, checkpointTimeoutMs?: number,
  *   holder?: string, hostname?: string, leaseTtlMs?: number, watchIdleMs?: number, storeTimeoutMs?: number, stuckMs?: number, monotonic?: () => number, timers?: Record<string, any>,
+ *   onCommitted?:(tenant:string, board:string, entries:import("./webhook-dispatcher.js").Entry[])=>void|Promise<void>,
  *   metrics?: import("../ports/metrics.js").Metrics }} o   metrics: plenary_boards_hosted, plenary_ops_total, plenary_lease_changes_total (PROTOCOL.md § Metrics; default records nothing)
  *   now: the rooms' clock (entries' `at`, the 30 s gateway silence). rules: per rules version { W, H, every } (tests).
  *   holder: this instance's lease holder id (tests); default newHolder(hostname). leaseTtlMs: the Store lease's ttl
@@ -100,7 +101,7 @@ export function newHolder(hostname) {
  *   long is stopped (default 2 x appendTimeoutMs; checked every heartbeatMs).
  *   timers: { setTimeout, clearTimeout, setInterval, clearInterval } this host's timers (default the globals).
  */
-export function roomHost({ store, bus, log = quietLogger, codec = jsonCodec, now = Date.now, appendTimeoutMs = 4_000, sweepMs = 1_000,
+export function roomHost({ onCommitted, store, bus, log = quietLogger, codec = jsonCodec, now = Date.now, appendTimeoutMs = 4_000, sweepMs = 1_000,
   heartbeatMs = 2_000, pageSize = 1_000, pageBytes = 4 * 1024 * 1024, rules, maxBusBytes = bus.maxBytes ?? MAX_BUS_BYTES, tailFoldBytes = CHECKPOINT_BYTES, foldUnits, schedule, checkpointTimeoutMs = 30_000,
   holder, hostname = globalThis.process?.env?.HOSTNAME, leaseTtlMs = 10_000, watchIdleMs = 60_000, storeTimeoutMs = 10_000, stuckMs = 2 * appendTimeoutMs, monotonic = performance.now.bind(performance), timers = globalThis, metrics = noopMetrics }) {
   // tailFoldBytes: the Room's byte trigger for a checkpoint (§ Recovery, "When"): the log since the last one reaches this
@@ -190,6 +191,10 @@ export function roomHost({ store, bus, log = quietLogger, codec = jsonCodec, now
           if (slot.leaseLost) return;
           if (expired(slot)) return lost(slot, "the host deadline passed before an append's result");
           slot.durable = entries[entries.length - 1].seq; publishEntries(slot, entries);
+          if (onCommitted) setImmediate(() => {
+            Promise.resolve().then(() => onCommitted(tenant, board, entries))
+              .catch(() => log.warn("commit callback failed", {tenant,board}));
+          });
         }, err => { fenced("append", err); throw err; });
       },
       putCheckpoint(cp) {

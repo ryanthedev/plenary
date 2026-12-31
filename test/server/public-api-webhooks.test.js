@@ -180,6 +180,7 @@ describe("adapters/driven/webhooks: http & memory", () => {
     const sleeps = [];
 
     const adapter = httpWebhookDelivery({
+      lookup: async () => [{ address: "93.184.216.34" }],
       now: () => 1_700_000_000_000,
       maxRetries: 2,
       baseBackoffMs: 50,
@@ -209,6 +210,7 @@ describe("adapters/driven/webhooks: http & memory", () => {
   test("http adapter does NOT retry 4xx responses", async () => {
     let calls = 0;
     const adapter = httpWebhookDelivery({
+      lookup: async () => [{ address: "93.184.216.34" }],
       maxRetries: 3,
       baseBackoffMs: 1,
       sleep: async () => {},
@@ -228,6 +230,7 @@ describe("adapters/driven/webhooks: http & memory", () => {
   test("http adapter blocks SSRF targets without calling fetch", async () => {
     let called = false;
     const adapter = httpWebhookDelivery({
+      lookup: async () => [{ address: "93.184.216.34" }],
       fetchImpl: /** @type {typeof fetch} */ (async () => {
         called = true;
         return new Response("ok", { status: 200 });
@@ -243,6 +246,7 @@ describe("adapters/driven/webhooks: http & memory", () => {
   test("http adapter enforces request timeout and retries", async () => {
     let calls = 0;
     const adapter = httpWebhookDelivery({
+      lookup: async () => [{ address: "93.184.216.34" }],
       timeoutMs: 15,
       maxRetries: 1,
       baseBackoffMs: 1,

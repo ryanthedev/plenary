@@ -7,6 +7,7 @@
 
 import {
   WEBHOOK_EVENTS,
+  isForbiddenWebhookHost,
   signWebhookPayload,
   verifyWebhookSignature,
   validateWebhookUrl,
@@ -15,6 +16,7 @@ import {
 
 export {
   WEBHOOK_EVENTS,
+  isForbiddenWebhookHost,
   signWebhookPayload,
   verifyWebhookSignature,
   validateWebhookUrl,

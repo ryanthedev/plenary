@@ -20,12 +20,12 @@ export const restoreAppGlobals = () => { restoreGlobals(); delete globalThis.Ima
 /** @param {{ url: string, board: string, token: string, user: string, name?: string }   // name: the client id (no colon)} o */
 export function appClient({ url, board, token, user, name = user.replace(/\W/g, "") }) {
   installPage(); stubImage();
-  const clock = browserClock(), transports = [];
+  const clock = browserClock();
   const net = wsNet({ url, WebSocket, clock });
   const wanted = [];
   const want = net.want; net.want = id => { wanted.push(id); return want(id); };   // observed, never replaced: the app is what calls it
   const app = mountApp({
-    startSession: ({ mine, onChange }) => createSession({ join: () => { const t = net.join(); transports.push(t); return t; }, token, board, client: name, user, mine, onChange, clock }),
+    startSession: ({ mine, onChange }) => createSession({ join: () => net.join(), token, board, client: name, user, mine, onChange, clock }),
     net, board, me: { user, name, role: null }, prefs: memoryStore(), theme: "light", clock,
   });
   const pump = () => { const q = stub.frames; stub.frames = []; for (const fn of q) fn(); };
@@ -35,6 +35,7 @@ export function appClient({ url, board, token, user, name = user.replace(/\W/g, 
     until: (fn, what, ms = 15_000) => until(() => { pump(); return fn(); }, what, ms),
     /** What app.js does with a decoded picture. */
     upload(file) { const id = this.S.addPicture(file); if (id) net.put(file); return id; },
-    close() { for (const t of transports.splice(0)) t.close(); },
+    // Closing the session cancels reconnect and blob timers before the page globals go away.
+    close() { app.S.connection.close(); },
   };
 }

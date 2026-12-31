@@ -2190,3 +2190,37 @@ Tests that change:
 4. **Names saved with comments:** v1 stores the author's display name on each comment when it is written, so it
    still shows after they leave. It stays in the log and doesn't follow a later rename. OK, or should names be
    looked up live (needs a directory of past users)?
+
+### Public API and outgoing webhooks
+
+Gateways accept Registry bearer tokens only on /api/v1/. The Registry provides
+createApiToken (returns the random token once), verifyApiToken and revokeApiToken.
+Only a hash persists. Expired and revoked tokens fail authentication. Scopes
+(boards:read/write, webhooks:read/write and ai-runs:read/write, or *) are
+additional restrictions on live permissions. A boardScope limits even bots to
+one board and excludes creation of boards and all webhook administration.
+For Workspace users without a dev identity, an active member directory row
+in the token tenant establishes domain membership on each request. The token
+itself grants no membership. Offboarded users are refused.
+
+GET and POST /api/v1/boards list accessible boards and create a board within
+the token tenant. GET /api/v1/boards/:id reads one. GET and POST /api/v1/webhooks
+and DELETE /api/v1/webhooks/:id require a live tenant admin. Registry
+createWebhook, listWebhooks and deleteWebhook store tenant subscriptions
+with encrypted secrets. Only creation returns the plaintext secret.
+
+Active subscriptions receive signed HTTPS POSTs with { id, type, timestamp, data }.
+X-Plenary-Signature signs the timestamp and exact body. After durable commit,
+comment.added includes boardId, threadId, commentId (threadId for a new thread),
+text, anchor (null if unknown), actorType and seq. board.changed includes boardId
+after two seconds of quiet per board. Bot entries trigger neither. role.changed
+includes boardId and user when known for board grant announcements. Delivery
+is best effort on each node. Queue overflow, shutdown or a crash can lose events.
+
+GET /api/v1/boards/:id/ai-runs returns { runs } newest first (limit, offset)
+to board readers. POST accepts { summary, triggerThreadId?, inverseOps } and
+returns { run }. POST /api/v1/boards/:id/ai-runs/:runId/revert sends the stored
+ops with stable ids through normal room sequencing and version resolution.
+Both writes require editor or owner. Registry createAiRun, listAiRuns, getAiRun
+and markAiRunReverted maintain a separate journal without snapshot retention
+limits. Only complete acknowledgement sets revertedAt. Retries reuse it.

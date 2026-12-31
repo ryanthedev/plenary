@@ -5,7 +5,10 @@
 // - Enforces per-attempt request timeout
 // - Retries on 5xx responses and transient network/timeout errors with backoff
 
+import { lookup as resolve } from "node:dns/promises";
+import { isIP } from "node:net";
 import {
+  isForbiddenWebhookHost,
   signWebhookPayload,
   validateWebhookUrl,
 } from "../../../ports/webhook-delivery.js";
@@ -16,11 +19,18 @@ export const DEFAULT_WEBHOOK_BACKOFF_MS = 200;
 
 /**
  * @param {number} ms
+ * @param {AbortSignal} [signal]
  * @returns {Promise<void>}
  */
-function defaultSleep(ms) {
+function defaultSleep(ms, signal) {
   return new Promise(resolve => {
-    const t = /** @type {any} */ (setTimeout(resolve, ms));
+    function finish() {
+      clearTimeout(t);
+      signal?.removeEventListener("abort",finish);
+      resolve();
+    }
+    const t = setTimeout(finish, ms);
+    signal?.addEventListener("abort",finish,{once:true});
     t?.unref?.();
   });
 }
@@ -29,7 +39,10 @@ function defaultSleep(ms) {
  * Create an HTTP webhook delivery adapter implementing `WebhookDeliveryPort`.
  *
  * @param {{
- *   fetchImpl?: typeof fetch,
+ *   fetchImpl?: (url: string, init: RequestInit & { proxy:string, tls:{serverName:string,rejectUnauthorized:boolean} }) => Promise<Response>,
+ *   lookup?: (hostname: string, options: {all:true}) => Promise<readonly {address:string, family?:number}[]>,
+ *   proxy?: string|null,
+ *   signal?: AbortSignal,
  *   timeoutMs?: number,
  *   maxRetries?: number,
  *   baseBackoffMs?: number,
@@ -40,12 +53,24 @@ function defaultSleep(ms) {
  */
 export function httpWebhookDelivery({
   fetchImpl = fetch,
+  lookup = resolve,
+  proxy = process.env.WEBHOOK_EGRESS_PROXY,
+  signal,
   timeoutMs = DEFAULT_WEBHOOK_TIMEOUT_MS,
   maxRetries = DEFAULT_WEBHOOK_MAX_RETRIES,
   baseBackoffMs = DEFAULT_WEBHOOK_BACKOFF_MS,
-  sleep = defaultSleep,
+  sleep,
   now = () => Date.now(),
 } = {}) {
+  if (proxy != null) {
+    try {
+      const parsed = new URL(proxy);
+      if (!/^https?:\/\/[^/]/i.test(proxy) || !["http:", "https:"].includes(parsed.protocol) ||
+          parsed.pathname !== "/" || /[?#\s\\]/.test(proxy) || /%(?![0-9a-f]{2})/i.test(proxy)) throw Error();
+    } catch {
+      throw Error("Invalid WEBHOOK_EGRESS_PROXY");
+    }
+  }
   /**
    * Deliver a single signed webhook event to `sub.url`.
    * @param {import("../../../ports/webhook-delivery.js").WebhookSubscription} sub
@@ -94,13 +119,33 @@ export function httpWebhookDelivery({
       lastSignature = await signWebhookPayload(sub.secret, tsSec, body);
 
       const ctl = new AbortController();
-      const timer = /** @type {any} */ (setTimeout(() => ctl.abort(), timeoutMs));
+      const timer = setTimeout(() => ctl.abort(), timeoutMs);
+      const abort = signal ? AbortSignal.any([signal, ctl.signal]) : ctl.signal;
       timer?.unref?.();
 
       try {
-        const res = await fetchImpl(urlCheck.url, {
+        abort.throwIfAborted();
+        const target = new URL(urlCheck.url);
+        const hostname = target.hostname.replace(/^\[|\]$/g, "");
+        const answers = await Promise.race([
+          lookup(hostname, { all: true }),
+          /** @type {Promise<never>} */ (new Promise((_, reject) => abort.addEventListener("abort", () => reject(Error()), { once: true }))),
+        ]);
+        if (!answers.length || answers.some(({address}) => !isIP(address) || isForbiddenWebhookHost(address))) {
+          return { ok: false, status: 0, attempts: attempt, deliveredAt: now(), error: "forbidden-host",
+            message: "webhook host is not allowed" };
+        }
+        const host = target.host;
+        const address = answers[0].address;
+        target.hostname = isIP(address) === 6 ? `[${address}]` : address;
+        abort.throwIfAborted();
+        const res = await fetchImpl(target.href, {
+          keepalive: false,
+          proxy: proxy ?? "",
+          tls: { serverName: hostname, rejectUnauthorized: true },
           method: "POST",
           headers: {
+            host,
             "content-type": "application/json",
             "user-agent": "Plenary-Webhooks/1.0",
             "x-plenary-signature": lastSignature,
@@ -109,7 +154,7 @@ export function httpWebhookDelivery({
           },
           body,
           redirect: "error",
-          signal: ctl.signal,
+          signal: abort,
         });
         if (res.body) res.body.cancel().catch(() => {});
 
@@ -146,14 +191,16 @@ export function httpWebhookDelivery({
           lastMessage = "webhook delivery timed out";
         } else {
           lastError = "network-error";
-          lastMessage = err instanceof Error ? err.message : "network error";
+          lastMessage = !proxy && err instanceof Error ? err.message : "network error";
         }
       } finally {
         clearTimeout(timer);
       }
 
+      if (signal?.aborted) break;
       if (attempt < totalAttempts && baseBackoffMs > 0) {
-        await sleep(baseBackoffMs * 2 ** (attempt - 1));
+        const delay = baseBackoffMs * 2 ** (attempt - 1);
+        await (sleep ? sleep(delay) : defaultSleep(delay,signal));
       }
     }
 

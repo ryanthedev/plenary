@@ -136,8 +136,8 @@ describe("server/live-sources/http — Prometheus, K8s, SSRF & secret isolation"
     expect(calls).toHaveLength(2);
     expect(calls[0].init?.method).toBe("GET");
     expect(calls[0].init?.redirect).toBe("error");
-    expect(/** @type {Record<string, string>} */ (calls[0].init?.headers).authorization).toBe("Bearer prom-tok-xyz987");
-    expect(/** @type {Record<string, string>} */ (calls[1].init?.headers).authorization).toBe("Bearer k8s-sa-tok-abc123");
+    expect(calls[0].init?.headers?.authorization).toBe("Bearer prom-tok-xyz987");
+    expect(calls[1].init?.headers?.authorization).toBe("Bearer k8s-sa-tok-abc123");
 
     expect(resolved["el-cpu"]).toEqual({ ok: true, value: 84.25, fetchedAt: 1_700_000_000_000 });
     expect(resolved["el-cpu-dup"]).toEqual({ ok: true, value: 84.25, fetchedAt: 1_700_000_000_000 });

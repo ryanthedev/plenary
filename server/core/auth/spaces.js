@@ -248,14 +248,14 @@ export function spaceService({ registry, tenancy, home = null, announce = async 
     /**
      * POST /boards: a board in `space` (needs `board.create` there) or, with none, in the caller's personal space (always allowed).
      * The caller becomes its owner. `memberRole` absent = inherit the Space (null).
-     * @param {Identity} identity @param {{ title?: string, space?: string|null, memberRole?: string|null }} o @param {import("../../ports/registry.js").Idem} [idem] the Idempotency-Key of a keyed create
+     * @param {Identity} identity @param {{ title?: string, space?: string|null, memberRole?: string|null, tenant?: string }} o @param {import("../../ports/registry.js").Idem} [idem] the Idempotency-Key of a keyed create
      */
-    async createBoard(identity, { title = "", space = null, memberRole } = {}, idem) {
+    async createBoard(identity, { title = "", space = null, memberRole, tenant } = {}, idem) {
       const t = titleOf(title);
       if (memberRole !== undefined && memberRole !== null && (!ROLES.includes(memberRole) || memberRole === "owner")) throw bad("bad memberRole");
       if (space !== null && !idOf(space)) throw bad("bad space");
       const unit = await unitOf(identity);
-      if (!unit) throw refused();
+      if (!unit || (tenant !== undefined && unit.id !== tenant)) throw refused();
       let target;
       if (space === null) target = (await registry.ensurePersonalSpace(unit.id, identity.user, { name: identity.name, email: identity.email })).id;
       else {

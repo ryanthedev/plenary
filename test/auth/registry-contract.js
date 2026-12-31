@@ -31,6 +31,45 @@ export function registryContract(name, makeRegistry, opts = {}) {
       const b = await mkBoard(r, { tenant: t.id, ...o });
       return { t, b };
     };
+    test("AI journals page beyond fifty without consuming versions", async () => {
+      const { t, b } = await tenantWithBoard();
+      const key = { tenant: t.id, board: b.id };
+      for (let i = 0; i < 52; i++) {
+        clock.t++;
+        await r.createAiRun({ ...key, actor: "dev:ed", summary: String(i), inverseOps: [] });
+      }
+      expect((await r.listAiRuns({ ...key, limit: 100 })).length).toBe(52);
+      expect((await r.listAiRuns({ ...key, limit: 2, offset: 50 })).map(run => run.summary)).toEqual(["1", "0"]);
+      expect(await r.listBoardVersions({ tenantId: t.id, boardId: b.id })).toEqual([]);
+      await r.trashBoard({ board: b.id, from: b.space, by: "dev:ed" });
+      await r.purgeClaim({ type: "board", id: b.id, before: clock.t });
+      expect(await r.purgeBoard(b.id)).toBe(true);
+      expect(await r.listAiRuns(key)).toEqual([]);
+    });
+    test("public credentials and AI journal are tenant-bound and revocable", async () => {
+      const {t,b} = await tenantWithBoard();
+      const tenant=t.id, board=b.id, user="bot:tester";
+      const input={tenant,user,boardScope:board,scopes:["*"]};
+      const {id,token}=await r.createApiToken(input);
+      expect(await r.verifyApiToken(token)).toMatchObject(input);
+      expect(await r.verifyApiToken("missing")).toBeNull();
+      await r.revokeApiToken(tenant,id);
+      expect(await r.verifyApiToken(token)).toBeNull();
+      const expired=await r.createApiToken({...input,expiresAt:T0});
+      expect(await r.verifyApiToken(expired.token)).toBeNull();
+      const hook=await r.createWebhook({tenant,createdBy:user,url:"https://example.org",events:["role.changed"],active:true,secretEnc:"sealed"});
+      expect(await r.listWebhooks(tenant)).toEqual([hook]);
+      expect(await r.deleteWebhook("other",hook.id)).toBe(false);
+      expect(await r.deleteWebhook(tenant,hook.id)).toBe(true);
+      const run=await r.createAiRun({tenant,board,actor:user,summary:"edit",inverseOps:[]});
+      expect(await r.listAiRuns({tenant,board})).toEqual([run]);
+      expect(await r.getAiRun({...run,tenant:"other"})).toBeNull();
+      expect(await r.markAiRunReverted(run)).toBe(T0);
+      clock.t++;
+      expect(await r.markAiRunReverted(run)).toBe(T0);
+      await r.deleteBoard(board);
+      expect(await r.getAiRun(run)).toBeNull();
+    });
     const sorted = async b => (await r.grants(b)).sort((x, y) => x.user.localeCompare(y.user));
     const owners = async b => (await r.grants(b)).filter(g => g.role === "owner").map(g => g.user).sort();
 
@@ -2405,4 +2444,24 @@ export function registryContract(name, makeRegistry, opts = {}) {
       });
     });
   });
+}
+
+export async function publicUpgrade(open, removeTables) {
+  let r=await open();
+  try {
+    const {id:tenant}=await r.createTenant({domain:"upgrade.example"});
+    const {id:board}=await mkBoard(r,{tenant});
+    await r.close();
+    await removeTables(["reg_board_ai_runs","reg_api_tokens","reg_webhooks"]);
+    r=await open();
+    expect((await r.board(board)).tenant).toBe(tenant);
+    const {token}=await r.createApiToken({tenant,user:"dev:ada",scopes:["*"]});
+    const hook=await r.createWebhook({tenant,url:"https://example.org",events:["board.changed"],active:true,createdBy:"dev:ada",secretEnc:"sealed"});
+    const run=await r.createAiRun({tenant,board,actor:"dev:ada",summary:"edit",inverseOps:[]});
+    await r.close();
+    r=await open();
+    expect((await r.verifyApiToken(token)).tenant).toBe(tenant);
+    expect(await r.listWebhooks(tenant)).toEqual([hook]);
+    expect(await r.getAiRun(run)).toEqual(run);
+  } finally { await r.close(); }
 }

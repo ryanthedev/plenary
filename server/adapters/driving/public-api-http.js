@@ -3,6 +3,8 @@
 //   GET    /api/v1/boards
 //   POST   /api/v1/boards
 //   GET    /api/v1/boards/:id
+//   GET/POST /api/v1/boards/:id/ai-runs
+//   POST   /api/v1/boards/:id/ai-runs/:runId/revert
 //   GET    /api/v1/webhooks
 //   POST   /api/v1/webhooks
 //   DELETE /api/v1/webhooks/:id
@@ -15,6 +17,8 @@ import {
   generateWebhookSecret,
   validateWebhookSubscription,
 } from "../../core/webhooks.js";
+import { PublicError } from "../../core/public-api.js";
+import { AdminError } from "../../core/admin/boards.js";
 import { isId } from "../../core/ids.js";
 
 const DEFAULT_MAX_BODY_BYTES = 64 * 1024;
@@ -25,6 +29,7 @@ const MAX_BOARD_TITLE_LENGTH = 200;
 /**
  * @typedef {{
  *   tokenId?: string,
+ *   boardScope?: string|null,
  *   tenant: string,
  *   user: string,
  *   scopes: readonly string[],
@@ -47,7 +52,7 @@ const MAX_BOARD_TITLE_LENGTH = 200;
  *   id: string,
  *   url: string,
  *   events: readonly import("../../core/webhooks.js").WebhookEventType[],
- *   secret: string,
+ *   secret?: string,
  *   active?: boolean,
  *   createdAt?: number | string,
  * }} ApiWebhookRecord
@@ -131,10 +136,20 @@ async function readJsonBody(req, maxBytes) {
   if (lenHeader && /^\d+$/.test(lenHeader) && Number(lenHeader) > maxBytes) {
     return { ok: false, status: 413, code: "payload-too-large", message: "request body exceeds size limit" };
   }
-  const text = await req.text();
-  if (new TextEncoder().encode(text).byteLength > maxBytes) {
-    return { ok: false, status: 413, code: "payload-too-large", message: "request body exceeds size limit" };
+  const reader = req.body?.getReader();
+  const decoder = new TextDecoder();
+  let text = "", size = 0;
+  while (reader) {
+    const chunk = await reader.read();
+    if (chunk.done) break;
+    size += chunk.value.byteLength;
+    if (size > maxBytes) {
+      await reader.cancel();
+      return { ok:false,status:413,code:"payload-too-large",message:"request body exceeds size limit" };
+    }
+    text += decoder.decode(chunk.value,{stream:true});
   }
+  text += decoder.decode();
   if (!text.trim()) {
     return { ok: false, status: 400, code: "bad-json", message: "request body must be valid JSON" };
   }
@@ -160,13 +175,15 @@ async function readJsonBody(req, maxBytes) {
  *     create(principal: ApiTokenPrincipal, input: { url: string, events: import("../../core/webhooks.js").WebhookEventType[], secret: string, active: boolean }): Promise<ApiWebhookRecord> | ApiWebhookRecord,
  *     remove(principal: ApiTokenPrincipal, webhookId: string): Promise<boolean> | boolean,
  *   },
+ *   admin?:(principal:ApiTokenPrincipal)=>Promise<boolean>,
+ *   runs?:ReturnType<typeof import("../../core/public-api.js").publicServices>["runs"],
  *   rateLimit?: { capacity?: number, refillPerSec?: number },
  *   clock?: () => number,
  *   maxBodyBytes?: number,
  * }} opts
  */
 export function publicApiRoutes({
-  verifyApiToken,
+  verifyApiToken, admin, runs,
   boards,
   webhooks,
   rateLimit = {},
@@ -185,7 +202,7 @@ export function publicApiRoutes({
    * @param {URL} [parsedUrl]
    * @returns {Promise<Response | undefined>}
    */
-  async function handle(req, parsedUrl) {
+  async function route(req, parsedUrl) {
     const url = parsedUrl ?? new URL(req.url);
     const path = url.pathname;
     if (!path.startsWith("/api/v1/")) return undefined;
@@ -221,6 +238,38 @@ export function publicApiRoutes({
         { ...rateHeaders, "retry-after": String(rl.retryAfterSec) },
         { retryAfterSec: rl.retryAfterSec },
       );
+    }
+
+    const scoped = principal.boardScope != null;
+    if (path === "/api/v1/webhooks" || path.startsWith("/api/v1/webhooks/")) {
+      if (scoped || (admin && !await admin(principal)))
+        return errorResponse(403,"forbidden","tenant admin required",rateHeaders);
+    }
+    if (scoped && path === "/api/v1/boards" && req.method === "POST")
+      return errorResponse(403,"forbidden","board token cannot create boards",rateHeaders);
+    const target = /^\/api\/v1\/boards\/([^/]+)/.exec(path);
+    if (target && scoped && decodeURIComponent(target[1]) !== principal.boardScope)
+      return errorResponse(404,"not-found","board not found",rateHeaders);
+
+    const journal = /^\/api\/v1\/boards\/([^/]+)\/ai-runs(?:\/([^/]+)\/revert)?$/.exec(path);
+    if (runs && journal) {
+      const board = decodeURIComponent(journal[1]), id = journal[2] && decodeURIComponent(journal[2]);
+      if (!isId(board) || (id && !isId(id))) return errorResponse(400,"bad-id","invalid id",rateHeaders);
+      const read = req.method === "GET" && !id;
+      if (!read && req.method !== "POST") return errorResponse(405,"method-not-allowed","method not allowed",rateHeaders);
+      const scope = read ? "ai-runs:read" : "ai-runs:write";
+      if (!hasScope(principal,scope)) return errorResponse(403,"insufficient-scope","missing required scope: "+scope,rateHeaders);
+      if (read) {
+        const limit = Number(url.searchParams.get("limit") ?? 50);
+        const offset = Number(url.searchParams.get("offset") ?? 0);
+        if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000 || !Number.isSafeInteger(offset) || offset < 0)
+          return errorResponse(400,"bad-page","invalid limit or offset",rateHeaders);
+        return json(200,{runs:await runs.list(principal,board,limit,offset)},rateHeaders);
+      }
+      if (id) return json(200,{revertedAt:await runs.revert(principal,board,id)},rateHeaders);
+      const body = await readJsonBody(req,maxBodyBytes);
+      if (!body.ok) return errorResponse(body.status,body.code,body.message,rateHeaders);
+      return json(201,{run:await runs.create(principal,board,body.value)},rateHeaders);
     }
 
     // ---- /api/v1/boards ----
@@ -336,5 +385,15 @@ export function publicApiRoutes({
     return errorResponse(404, "not-found", "unknown API v1 route", rateHeaders);
   }
 
+  /** @param {Request} req @param {URL} [url] */
+  async function handle(req,url) {
+    try { return await route(req,url); }
+    catch (err) {
+      if (err instanceof PublicError) return errorResponse(err.status,err.code,err.message);
+      if (err instanceof AdminError) return errorResponse(err.code === "bad-request" ? 400 : 403,err.code,err.message);
+      if (err instanceof URIError) return errorResponse(400,"bad-id","invalid id");
+      return errorResponse(503,"unavailable","API unavailable");
+    }
+  }
   return { handle, limiter };
 }

@@ -8,7 +8,7 @@ import { describe, test, expect, afterAll, setDefaultTimeout } from "bun:test";
 import { SQL } from "bun";
 import { postgresRegistry, registryTables, REGISTRY_INDEXES } from "../../server/adapters/driven/registry/postgres.js";
 import { memoryRegistry } from "../../server/adapters/driven/auth/registry.js";
-import { registryContract } from "../auth/registry-contract.js";
+import { registryContract, publicUpgrade } from "../auth/registry-contract.js";
 import { accessRace } from "../auth/access-race.js";
 import { accessEquivalence } from "../auth/access-equivalence.js";
 import { tenancy } from "../../server/core/auth/tenancy.js";
@@ -41,6 +41,14 @@ describe.skipIf(!url)("postgres registry", () => {
   let n = 0;
   const schemaName = () => `pl_test_reg_${process.pid}_${Date.now().toString(36)}_${++n}`;
   const drop = s => client().unsafe(`DROP SCHEMA IF EXISTS "${s}" CASCADE`);
+  test("additive public API upgrade persists across opens", async () => {
+    const schema=schemaName();
+    try {
+      await publicUpgrade(() => postgresRegistry({sql:client(),schema}), async names => {
+        for (const name of names) await client().unsafe(`DROP TABLE "${schema}".${name}`);
+      });
+    } finally { await drop(schema); }
+  });
   const schemas = new Map();
   /** For the trash races: waits until the call under test is blocked on ANY lock in this schema, or has already settled (then the caller's assertions on the outcome decide: a missing lock shows as a settled call, never as a timeout). */
   const blockedOrSettled = async (f, schema) => {
@@ -716,6 +724,9 @@ describe.skipIf(!url)("postgres registry", () => {
       expect((await r.tenant(t.id)).admins).toEqual(["google:a", "google:b"]);
       expect(await r.grants(b.id)).toEqual([{ user: "google:a", role: "owner" }]);
       await r.close();
+      await client().unsafe(`DROP TABLE "${schema}".reg_webhooks`);
+      const unmigrated = await postgresRegistry({ sql: app, schema }).then(() => null, err => err);
+      expect(unmigrated).toMatchObject({ code: "denied" });
       // The same role on a schema nobody migrated: refused loudly, with what to do (so the start above created nothing).
       const err = await postgresRegistry({ sql: app, schema: bare }).then(() => null, e => e);
       expect(err?.message).toMatch(/^postgres registry: start-up in schema "pl_test_reg_\w+" was refused for lack of a privilege \(permission denied.*run the migrate step as the schema owner/);

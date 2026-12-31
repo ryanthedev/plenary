@@ -82,6 +82,11 @@ import { hostname as osHostname } from "node:os";
 import { mkdirSync, readFileSync, writeFileSync, renameSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { createLogger } from "./core/log.js";
+import { publicApiRoutes } from "./adapters/driving/public-api-http.js";
+import { publicServices } from "./core/public-api.js";
+import { webhookDispatcher } from "./core/webhook-dispatcher.js";
+import { webhookSecrets } from "./core/webhooks.js";
+import { httpWebhookDelivery } from "./adapters/driven/webhooks/http.js";
 import { createServer } from "./adapters/driving/server.js";
 import { prometheusMetrics } from "./adapters/driven/metrics/prometheus.js";
 import { noopMetrics } from "./ports/metrics.js";
@@ -207,6 +212,7 @@ export function urlSecrets(value) {
     const info = at < 0 ? "" : authority.slice(0, at);
     if (info) {
       const colon = info.indexOf(":");
+      if (colon > 0 && /^https?:/i.test(scheme)) both(info.slice(0,colon));
       if (colon >= 0) { both(info.slice(colon + 1)); if (colon > 0 && colon < info.length - 1) parts.push(info); }
       else if (!/^postgres(ql)?:\/\//i.test(scheme)) both(info);
     }
@@ -273,16 +279,19 @@ export function redactingLogger(log, urls, extraSecrets = []) {
  * skips the announcement. A share-link use (addLinkUse) is not announced (p5-load, p-audit F4): it only adds access,
  * for the redeemer alone, whose next hello reads it fresh; announcing it made every gateway re-check the whole
  * board on every redemption. The redeemer's other open sockets pick up the higher role on the next timed re-check.
+ * @param {(tenant:string,board:string,user?:string)=>void|Promise<void>} [onRole]
  */
-export function announcingRegistry(registry, bus, log) {
+export function announcingRegistry(registry, bus, log, onRole) {
   // board → tenant and link → board don't move between tenants/boards (evicted on deleteBoard): remembered, bounded, so a
   // redemption wave costs no extra Registry reads (p5-load).
   const tenantOf = new Map(), boardOfLink = new Map();
   const remember = (m, k, v) => { if (m.size >= 10_000) m.delete(m.keys().next().value); m.set(k, v); };
-  const announce = async (board, user) => {
+  const announce = async (board, user, affected = user) => {
     try {
       let tenant = tenantOf.get(board);
       if (!tenant) { const b = await registry.board(board); if (!b) return; tenant = b.tenant; remember(tenantOf, board, tenant); }
+      if (onRole) Promise.resolve().then(() => onRole(tenant,board,affected))
+        .catch(() => log.warn("role callback failed",{board}));
       await bus.publish(subjects.grants(tenant, board), typeof user === "string" ? { board, user } : { board });
     }
     catch (err) { log.warn("grants announcement failed", { board, err }); }
@@ -291,7 +300,7 @@ export function announcingRegistry(registry, bus, log) {
     const before = await boardOf(...args);
     const out = await registry[name](...args);
     const board = before ?? (out && typeof out === "object" ? out.board : null);
-    if (typeof board === "string") await announce(board);
+    if (typeof board === "string") await announce(board, undefined, name === "setGrant" ? args[1] : undefined);
     return out;
   };
   return {
@@ -381,9 +390,12 @@ export async function start(env = {}, { fetch: fetchFn = globalThis.fetch, write
   // adapter factories ({ postgresStore?, postgresRegistry?, natsBus? }) with fakes.
   // Every line this node logs, from any component, has the URLs' secrets redacted (p4-wire2 L2).
   const envSecrets = [env.S3_SECRET_ACCESS_KEY, env.S3_SESSION_TOKEN, env.GOOGLE_CLIENT_SECRET, env.MICROSOFT_CLIENT_SECRET, env.OIDC_CLIENT_SECRET, env.COOKIE_KEY, env.SESSION_KEY, env.PLENARY_METRICS_TOKEN];
-  const log = redactingLogger(createLogger({ level: /** @type {"debug"|"info"|"warn"|"error"} */ (env.LOG_LEVEL || "info"), ...(write ? { write } : {}) }), [env.DATABASE_URL, env.NATS_URL], envSecrets);
+  const log = redactingLogger(createLogger({ level: /** @type {"debug"|"info"|"warn"|"error"} */ (env.LOG_LEVEL || "info"), ...(write ? { write } : {}) }), [env.DATABASE_URL, env.NATS_URL, env.WEBHOOK_EGRESS_PROXY], envSecrets);
   // Every refusal of the cluster env comes before anything is created, connected or listening.
   const { cluster, node, roles, leaseTtlMs, requestDeadlineMs } = nodeConfig(env, hostname ?? osHostname());
+  const controller = new AbortController();
+  const delivery = httpWebhookDelivery({proxy:env.WEBHOOK_EGRESS_PROXY ?? null, signal:controller.signal,
+    fetchImpl:fetchFn, lookup:adapters?.webhookLookup});
   const sweepRaw = env.PLENARY_TRASH_SWEEP_MS;   // checked here, before anything opens
   const reapRaw = env.PLENARY_BLOB_REAP_MS;
   if (reapRaw !== undefined && !(/^\d{4,8}$/.test(reapRaw) && Number(reapRaw) >= 1000 && Number(reapRaw) <= 86_400_000)) throw new Error("PLENARY_BLOB_REAP_MS must be an integer from 1000 to 86400000");
@@ -428,6 +440,7 @@ export async function start(env = {}, { fetch: fetchFn = globalThis.fetch, write
   // Signed blob URLs & guest tokens: domain-separated subkeys of the shared cookie key, so every node verifies every
   // other node's tokens and the key itself never signs two kinds of thing.
   const rootHmacKey = await crypto.subtle.importKey("raw", new TextEncoder().encode(cookieKey), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const secrets = await webhookSecrets(rootHmacKey);
   const blobKey = new Uint8Array(await crypto.subtle.sign("HMAC", rootHmacKey, new TextEncoder().encode("plenary/blob-url/v1")));
   const guestKey = new Uint8Array(await crypto.subtle.sign("HMAC", rootHmacKey, new TextEncoder().encode("plenary/guest-token/v1")));
   const guestTokens = await createGuestTokens({ key: guestKey });
@@ -438,7 +451,8 @@ export async function start(env = {}, { fetch: fetchFn = globalThis.fetch, write
     rawRegistry: sqliteRegistry({ path: join(dataDir, "registry.db"), busyTimeoutMs: SQLITE_BUSY_MS }),
   };
   const store = prom ? instrumentedStore(rawStore, metrics) : rawStore;   // store latency (PROTOCOL.md § Metrics)
-  const registry = announcingRegistry(rawRegistry, bus, log);
+  const dispatcher = webhookDispatcher({registry:rawRegistry,delivery,secrets,log,controller});
+  const registry = announcingRegistry(rawRegistry, bus, log, dispatcher.onRole);
   const dev = devAuth(tokens ? { enabled: true, tokens } : undefined);
   const sessions = await makeSessions({ key: sessionKey });
   const tenancy = makeTenancy({ registry });
@@ -705,9 +719,21 @@ export async function start(env = {}, { fetch: fetchFn = globalThis.fetch, write
   };
   let server;
   const snapshot = { get: (board, seq) => server?.gateway?.snapshot(board, seq) ?? null };
-  const http = httpRoutes({ registry, sessions, oidc, providers, tenancy, home, spaces, access, offboard, now: Date.now, config, log: log.child({ component: "auth" }), snapshot, snapshotTickets, guestTokens, playground, ...(dev.enabled ? { dev } : {}) });
+  const signedIn = httpRoutes({ registry, sessions, oidc, providers, tenancy, home, spaces, access, offboard, now: Date.now, config, log: log.child({ component: "auth" }), snapshot, snapshotTickets, guestTokens, playground, ...(dev.enabled ? { dev } : {}) });
+  const api = publicApiRoutes(publicServices({
+    registry, tenancy, spaces, bus, signal: controller.signal, secrets: env.COOKIE_KEY ? secrets : null,
+    open: (tenant, board) => server.rooms.open(tenant, board),
+    async devIdentity(user) {
+      if (!dev.enabled || !user.startsWith("dev:")) return null;
+      const token = Object.keys(tokens).find(k => "dev:" + tokens[k].name === user);
+      return token ? dev.verify(token) : null;
+    },
+  }));
+  /** @param {Request} req @param {URL} url */
+  const http = (req, url) => url.pathname.startsWith("/api/v1/") ? api.handle(req, url) : signedIn(req, url);
+  http.stats = signedIn.stats;
   server = createServer({ auth, registry, store, bus, blobs, blobKey, snapshotTickets, ...(env.PUBLIC_URL || env.OIDC_REDIRECT_URI ? { publicUrl: origin } : {}), ...(quotaRaw ? { quotaBytes: Number(quotaRaw) } : {}), blobUsageTtlMs: Number(reapRaw ?? 600_000), log, limits, http, deflate: zlibDeflate(), onWelcomed: recentRecorder({ registry, log: log.child({ component: "home" }) }), port: Number(env.PORT ?? 8080), hostname: env.HOST || "127.0.0.1",
-    roles, node, host: { hostname: node, leaseTtlMs }, metrics, ...(prom ? { metricsEndpoint: { token: metricsToken, render: prom.render } } : {}),
+    roles, node, host: { hostname: node, leaseTtlMs, onCommitted:dispatcher.onCommitted }, metrics, ...(prom ? { metricsEndpoint: { token: metricsToken, render: prom.render } } : {}),
     static: { cache: isProd || isPublicOrigin }, hideHealthStats, trustProxy, rateLimit });
   // The purge of Trash: every node sweeps on a timer (the claim is a conditional write and every delete a no-op the second time, so two nodes are safe). The timer is the only wall-clock wait; tests drive `sweep()` on an injected clock.
   const sweeper = trashSweeper({ registry: rawRegistry, store, clock: { now: Date.now }, log: log.child({ component: "trash" }) });
@@ -717,8 +743,12 @@ export async function start(env = {}, { fetch: fetchFn = globalThis.fetch, write
   const reaper = roles.gateway ? blobReaper({ store, blobs, clock: { now: Date.now }, log: log.child({ component: "blob-reaper" }), onDeleted: tenant => server.recountBlobs(tenant) }) : null;
   const reapTimer = reaper && setInterval(() => { reaper.sweep().then(r => { if (r.deleted || r.failed) log.info("blob sweep", r); }); }, Number(reapRaw ?? 600_000));
   reapTimer?.unref?.();
-  return { server, store, bus, registry, log, devBoard, playground, sweeper, reaper, oidc, providers, node, roles, cluster, clusterId, leaseTtlMs,
-    async stop() { clearInterval(sweepTimer); clearInterval(reapTimer); await server.stop(); await Promise.race([access.settled().then(() => spaces.settled()), new Promise(r => setTimeout(r, 2000).unref?.())]);   // let grants announcements finish (bounded)
+  return { server, store, bus, registry, dispatcher, log, devBoard, playground, sweeper, reaper, oidc, providers, node, roles, cluster, clusterId, leaseTtlMs,
+    async stop() { clearInterval(sweepTimer); clearInterval(reapTimer); await server.stop();
+      await dispatcher.stop();
+      let timer;
+      try { await Promise.race([access.settled().then(() => spaces.settled()), new Promise(r => { timer=setTimeout(r, 2000); })]); }
+      finally { clearTimeout(timer); }   // let grants announcements finish (bounded)
       spaces.close();                                   // nothing more starts against the buses and stores closed below
       await bus.close(); await rawStore.close(); await rawRegistry.close(); } };
 }
@@ -750,7 +780,7 @@ function openBlobs(env, dataDir, cluster, log) {
  */
 async function openCluster(env, node, log, adapters = {}, requestDeadlineMs = REQUEST_DEADLINE_MS) {
   const make = { postgresStore, postgresRegistry, natsBus, ...adapters };
-  const urls = [env.DATABASE_URL, env.NATS_URL];
+  const urls = [env.DATABASE_URL, env.NATS_URL, env.WEBHOOK_EGRESS_PROXY];
   const opened = [];
   const open = async (what, name, fn) => {
     try { const x = await fn(); opened.push(x); return x; }
@@ -795,14 +825,14 @@ async function openCluster(env, node, log, adapters = {}, requestDeadlineMs = RE
 
 if (import.meta.main) {
   const env = process.env;   // the process entry point is the one place that reads the real environment
-  const log = redactingLogger(createLogger({ level: /** @type {"debug"|"info"|"warn"|"error"} */ (env.LOG_LEVEL || "info") }), [env.DATABASE_URL, env.NATS_URL]);
+  const log = redactingLogger(createLogger({ level: /** @type {"debug"|"info"|"warn"|"error"} */ (env.LOG_LEVEL || "info") }), [env.DATABASE_URL, env.NATS_URL, env.WEBHOOK_EGRESS_PROXY]);
   // Handlers catch their own errors; these are the last line, so one bug never takes every board down with it.
   process.on("uncaughtException", err => log.error("uncaught exception", { err }));
   process.on("unhandledRejection", err => log.error("unhandled rejection", { err }));
   let app;
   // A refused start (bad env, an adapter that won't open) prints its message and exits non-zero, before listening.
   try { app = await start(env); }
-  catch (err) { log.error("start refused", { message: redact(err?.message ?? String(err), [env.DATABASE_URL, env.NATS_URL]) }); process.exit(1); }
+  catch (err) { log.error("start refused", { message: redact(err?.message ?? String(err), [env.DATABASE_URL, env.NATS_URL, env.WEBHOOK_EGRESS_PROXY]) }); process.exit(1); }
   let stopping = false;
   for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, async () => {
     if (stopping) return; stopping = true;

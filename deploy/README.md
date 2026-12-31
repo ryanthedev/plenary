@@ -395,3 +395,12 @@ Takes about 40 s warm.
 - **On failure** it prints the last container log lines before teardown. `--keep-image` keeps the built image.
 - **CI (not set up):** a job on a runner with docker would run `PLENARY_COMPOSE_REQUIRE=1 bun run test:compose`; GitHub's
   runners have docker and compose, and the first run pulls four images.
+
+Set WEBHOOK_EGRESS_PROXY to an HTTP or HTTPS CONNECT proxy URL (optional
+basic credentials). Invalid configuration prevents startup. When configured,
+webhook traffic requires the proxy and never falls back to direct delivery.
+Use the same persistent COOKIE_KEY on all nodes to protect signing secrets.
+
+Before upgrading a Postgres runtime role without CREATE privileges, run the
+owner migrate step to add reg_webhooks, reg_api_tokens and reg_board_ai_runs.
+An unmigrated runtime startup fails with denied.

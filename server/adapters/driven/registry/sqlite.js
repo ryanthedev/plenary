@@ -1,4 +1,5 @@
 // @ts-check
+import { publicTables } from "../../support/registry/public.js";
 // The Registry port on SQLite (PROTOCOL.md § Registry): tenants (Units), boards, grants, invites, share links, link uses, and
 // the board organization (Groups, Spaces, Teams, scoped grants, roles, `accessContext`). Start-up only ever ADDS tables
 // (CREATE TABLE IF NOT EXISTS); a file from an older shape is refused (code "old-format"), never migrated.
@@ -48,6 +49,12 @@ export function sqliteRegistry(opts) {
 }
 
 /** The Registry's tables and indexes. Run on the file (all IF NOT EXISTS) and on a scratch database, whose table shapes the file's must match. */
+const createPublicTables = d => {
+  d.run(`CREATE TABLE IF NOT EXISTS reg_webhooks (id TEXT PRIMARY KEY, tenant TEXT NOT NULL REFERENCES reg_tenants(id), url TEXT NOT NULL, events_json TEXT NOT NULL, secret_enc TEXT NOT NULL, active INTEGER NOT NULL, created_by TEXT NOT NULL, created_at INTEGER NOT NULL)`);
+  d.run(`CREATE TABLE IF NOT EXISTS reg_api_tokens (id TEXT PRIMARY KEY, tenant TEXT NOT NULL REFERENCES reg_tenants(id), "user" TEXT NOT NULL, name TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, scopes_json TEXT NOT NULL, board_scope TEXT, expires_at INTEGER, revoked_at INTEGER, created_at INTEGER NOT NULL)`);
+  d.run(`CREATE TABLE IF NOT EXISTS reg_board_ai_runs (id TEXT PRIMARY KEY, tenant TEXT NOT NULL REFERENCES reg_tenants(id), board TEXT NOT NULL REFERENCES reg_boards(id) ON DELETE CASCADE, actor TEXT NOT NULL, trigger_thread_id TEXT, summary TEXT NOT NULL, inverse_ops_json TEXT NOT NULL, created_at INTEGER NOT NULL, reverted_at INTEGER)`);
+};
+
 const createSchema = d => {
     d.run(`CREATE TABLE IF NOT EXISTS reg_tenants (
       id TEXT PRIMARY KEY, name TEXT, domain TEXT UNIQUE, created_at INTEGER NOT NULL)`);
@@ -142,6 +149,8 @@ const createSchema = d => {
       actor TEXT NOT NULL, action TEXT NOT NULL, target TEXT, detail TEXT, at INTEGER NOT NULL)`);
     d.run("CREATE INDEX IF NOT EXISTS reg_audit_tenant ON reg_audit (tenant, at DESC, id DESC)");
     d.run("CREATE INDEX IF NOT EXISTS reg_audit_board ON reg_audit (tenant, board, at DESC, id DESC)");
+    createPublicTables(d);
+    d.run("CREATE INDEX IF NOT EXISTS reg_runs_board ON reg_board_ai_runs (tenant, board, created_at DESC, id DESC)");
     d.run(`CREATE TABLE IF NOT EXISTS reg_board_versions (
       id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL REFERENCES reg_tenants(id), board_id TEXT NOT NULL REFERENCES reg_boards(id) ON DELETE CASCADE,
       label TEXT NOT NULL, created_by TEXT NOT NULL, created_by_name TEXT, created_at INTEGER NOT NULL, element_count INTEGER NOT NULL, snapshot_json TEXT NOT NULL)`);
@@ -182,6 +191,7 @@ function build(db, { path, now = Date.now, fullfsync = true, busyTimeoutMs = 500
         db.run("CREATE INDEX IF NOT EXISTS reg_audit_tenant ON reg_audit (tenant, at DESC, id DESC)");
         db.run("CREATE INDEX IF NOT EXISTS reg_audit_board ON reg_audit (tenant, board, at DESC, id DESC)");
       }
+      createPublicTables(db);
       if (!has("reg_board_versions")) {
         db.run(`CREATE TABLE IF NOT EXISTS reg_board_versions (
           id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL REFERENCES reg_tenants(id), board_id TEXT NOT NULL REFERENCES reg_boards(id) ON DELETE CASCADE,
@@ -1296,6 +1306,10 @@ function build(db, { path, now = Date.now, fullfsync = true, busyTimeoutMs = 500
       return { events, nextBefore: hasMore ? `${last.at}:${last.id}` : null };
     },
 
+    ...publicTables("", now, async (sql,args) => {
+      ready();
+      return db.query(sql).all(...args);
+    }),
     async createBoardVersion({ tenantId, boardId, label, createdBy, createdByName = null, elementCount = 0, snapshotJson, maxPerBoard = BOARD_VERSIONS.maxPerBoard, at }) {
       ready();
       if (!str(tenantId) || !str(boardId)) throw new Error("registry: no such board");

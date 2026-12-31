@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { sqliteRegistry } from "../../server/adapters/driven/registry/sqlite.js";
 import { memoryRegistry } from "../../server/adapters/driven/auth/registry.js";
-import { registryContract } from "../auth/registry-contract.js";
+import { registryContract, publicUpgrade } from "../auth/registry-contract.js";
 import { accessEquivalence } from "../auth/access-equivalence.js";
 import { Database } from "bun:sqlite";
 import { accessRace } from "../auth/access-race.js";
@@ -393,5 +393,14 @@ describe("sqlite registry", () => {
     expect(await r.link(protectedLink.id)).toEqual(protectedLink);
     expect(await r.linkPasscodeHash(protectedLink.id)).toBe("scrypt$16384$8$1$" + "a".repeat(32) + "$" + "b".repeat(64));
     await r.close();
+  });
+});
+
+test("additive public API upgrade persists across opens", async () => {
+  const path=file();
+  await publicUpgrade(() => sqliteRegistry({path}), names => {
+    const db=new Database(path);
+    try { for (const name of names) db.run("DROP TABLE "+name); }
+    finally { db.close(); }
   });
 });

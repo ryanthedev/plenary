@@ -3,7 +3,7 @@
 // last-owner and failure rules) is server/auth/registry-port.js; this adapter passes test/auth/registry-contract.js.
 
 import { normEmail, capTo, higher, ROLES, INVITE_ROLES, LINK_ROLES } from "../../../core/auth/util.js";
-import { batchScopes, mint, RegistryError, KINDS, domainList, orgDefaults, MEMBER_ROLE_ID, DEFAULT_MEMBER_PERMS, pageLimit, HOME, IDEM, idemErr, idemOf, smallLimit, searchQuery, asciiFold, TEAMS, TRASH, BOARD_VERSIONS, DIRECTORY, resolveAdminRemoval, likeOf, profileText, ROLE_LIMITS, capOf, isCustomRoleId, ASK, askLimited, askScope, askRole, askLive, askWait, askLimits } from "../../../ports/registry.js";
+import { tokenHash, batchScopes, mint, RegistryError, KINDS, domainList, orgDefaults, MEMBER_ROLE_ID, DEFAULT_MEMBER_PERMS, pageLimit, HOME, IDEM, idemErr, idemOf, smallLimit, searchQuery, asciiFold, TEAMS, TRASH, BOARD_VERSIONS, DIRECTORY, resolveAdminRemoval, likeOf, profileText, ROLE_LIMITS, capOf, isCustomRoleId, ASK, askLimited, askScope, askRole, askLive, askWait, askLimits } from "../../../ports/registry.js";
 
 /**
  * @typedef {import("../../../ports/registry.js").Registry} Registry
@@ -117,7 +117,61 @@ export function memoryRegistry({ now = Date.now } = {}) {
   /** The tenant a scope belongs to, or undefined if it doesn't exist. */
   const scopeTenant = (type, id) => (type === "unit" ? tenants.get(id) : type === "group" ? groups.get(id) : type === "space" ? spaces.get(id) : boards.get(id))?.[type === "unit" ? "id" : "tenant"];
 
+  /** @type {Map<string,import("../../../ports/registry.js").Webhook>} */
+  const hooks = new Map();
+  /** @type {Map<string,import("../../../ports/registry.js").AiRun>} */
+  const runs = new Map();
+  /** @type {Map<string,{principal:import("../../../ports/registry.js").ApiPrincipal,expiresAt:number|null}>} */
+  const tokens = new Map();
+  /** @param {import("../../../ports/registry.js").RunKey} key */
+  function findRun({tenant,board,id}) {
+    const run = runs.get(id);
+    return run && run.tenant === tenant && run.board === board ? run : null;
+  }
   return {
+    async createWebhook(input) {
+      if (!tenants.has(input.tenant)) throw Error("registry: no such tenant");
+      const row = {...input,id:mint.webhook(),createdAt:now()};
+      hooks.set(row.id,structuredClone(row));
+      return row;
+    },
+    async listWebhooks(tenant) {
+      return structuredClone([...hooks.values()].filter(h => h.tenant === tenant).sort((a,b) => a.id.localeCompare(b.id)));
+    },
+    async deleteWebhook(tenant,id) {
+      return hooks.get(id)?.tenant === tenant && hooks.delete(id);
+    },
+    async createApiToken({tenant,user,scopes,boardScope=null,expiresAt=null}) {
+      if (!tenants.has(tenant)) throw Error("registry: no such tenant");
+      const token = mint.bearer(), id = mint.apiToken();
+      tokens.set(await tokenHash(token),{principal:{tenant,user,scopes:[...scopes],boardScope,tokenId:id},expiresAt});
+      return {id,token};
+    },
+    async verifyApiToken(token) {
+      const row = tokens.get(await tokenHash(token));
+      return row && (row.expiresAt == null || row.expiresAt > now()) ? structuredClone(row.principal) : null;
+    },
+    async revokeApiToken(tenant,id) {
+      for (const [hash,{principal}] of tokens)
+        if (principal.tenant === tenant && principal.tokenId === id) return tokens.delete(hash);
+      return false;
+    },
+    async createAiRun(input) {
+      const b = boards.get(input.board);
+      if (!b || b.tenant !== input.tenant || b.trashedAt != null) throw Error("registry: no such board");
+      const row = {...input,triggerThreadId:input.triggerThreadId ?? null,id:mint.aiRun(),createdAt:now(),revertedAt:null};
+      runs.set(row.id,structuredClone(row));
+      return row;
+    },
+    async listAiRuns({tenant,board,limit=50,offset=0}) {
+      return structuredClone([...runs.values()].filter(r => r.tenant === tenant && r.board === board)
+        .sort((a,b) => b.createdAt-a.createdAt || b.id.localeCompare(a.id)).slice(offset,offset+limit));
+    },
+    async getAiRun(key) { return structuredClone(findRun(key)); },
+    async markAiRunReverted(key) {
+      const run = findRun(key);
+      return run ? (run.revertedAt ??= now()) : null;
+    },
     async close() {},
     async createTenant({ name = null, domain, domains = [], kind = "company", admins = [] }) {
       const ds = domainList(domain, domains);
@@ -260,6 +314,7 @@ export function memoryRegistry({ now = Date.now } = {}) {
       for (const k of [...uses.keys()]) if (k.startsWith(prefix)) uses.delete(k);
       for (const m of [recent, stars]) for (const x of m.values()) x.delete(id);
       for (const k of [...requests.keys()]) if (k.startsWith("board\n" + id + "\n")) requests.delete(k);
+      for (const [rid, run] of runs) if (run.board === id) runs.delete(rid);
       for (const [vid, v] of boardVersions) if (v.boardId === id) boardVersions.delete(vid);
       claimed.delete("b\n" + id);
       return true;
@@ -452,6 +507,7 @@ export function memoryRegistry({ now = Date.now } = {}) {
       for (const k of [...uses.keys()]) if (k.startsWith(board + "\n")) uses.delete(k);
       for (const m of [recent, stars]) for (const x of m.values()) x.delete(board);
       for (const k of [...requests.keys()]) if (k.startsWith("board\n" + board + "\n")) requests.delete(k);
+      for (const [rid, run] of runs) if (run.board === board) runs.delete(rid);
       for (const [vid, v] of boardVersions) if (v.boardId === board) boardVersions.delete(vid);
       boards.delete(board); claimed.delete("b\n" + board);
       return true;

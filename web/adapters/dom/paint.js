@@ -12,17 +12,14 @@
 // something drawImage takes, or null while it loads (the page owns loading; see imageCache).
 
 import { toCanvasComposite, clipPathCommands } from "../../../packages/core/effects.js";
+import { FACES } from "../../../packages/core/svg-export.js";
 
 const HEX = /^#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
 const num = (v, d = 0) => (Number.isFinite(+v) ? +v : d);
 // Board content is untrusted: only hex colors reach the context (as in the SVG adapter).
 export const color = c => (HEX.test(c ?? "") ? c : "#888888");
 
-export const FACES = {
-  hand: "Excalifont, Virgil, 'Chalkboard SE', 'Comic Sans MS', cursive",
-  mono: "'Cascadia Code', Menlo, Consolas, monospace",
-  sans: "Helvetica, Arial, sans-serif",
-};
+export { FACES };
 
 /** Maximum canvas backing-store pixel area (≈ 8 MP): keeps 3× iPhones crisp within WKWebView GPU limits. */
 export const MAX_CANVAS_PIXELS = 8_388_608;

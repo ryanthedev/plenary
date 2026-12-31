@@ -190,7 +190,7 @@ describe("server/live-sources/http — Prometheus, K8s, SSRF & secret isolation"
 
   test("enforces response size cap and timeout, and redacts secrets from upstream errors", async () => {
     const bigFetch = /** @type {typeof fetch} */ (async () =>
-      new Response("x".repeat(4096), { status: 200, headers: { "content-length": "4096" } }),
+      new Response("x".repeat(4096), { status: 200, headers: { "content-length": "4096" } })
     );
     const capped = httpLiveSources({
       allowHosts: ["prom.corp.example"],

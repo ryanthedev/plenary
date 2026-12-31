@@ -2481,6 +2481,7 @@ export class Editor {
     }
     const k = key.toLowerCase(), mod = m.cmd || m.ctrl;
     if (mod) {
+      if (m.alt) return false;
       const act = {
         z: () => (m.shift ? this.redo() : this.undo()), y: () => this.redo(),
         a: () => this.select(this.doc.visible().filter(e => !isLabel(e)).map(e => e.id)),

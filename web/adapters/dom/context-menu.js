@@ -110,10 +110,10 @@ export function buildCanvasMenuItems(ctx) {
 
     sep();
     items.push(
-      { id: "bring-front", label: "Bring to Front", icon: "bringFront", shortcut: "]", disabled: !canWrite, action: () => actions.reorder("front") },
-      { id: "bring-forward", label: "Bring Forward", icon: "bringForward", shortcut: "⌘]", disabled: !canWrite, action: () => actions.reorder("forward") },
-      { id: "send-backward", label: "Send Backward", icon: "sendBackward", shortcut: "⌘[", disabled: !canWrite, action: () => actions.reorder("backward") },
-      { id: "send-back", label: "Send to Back", icon: "sendBack", shortcut: "[", disabled: !canWrite, action: () => actions.reorder("back") },
+      { id: "bring-front", label: "Bring to Front", icon: "bringFront", shortcut: "⌘]", disabled: !canWrite, action: () => actions.reorder("front") },
+      { id: "bring-forward", label: "Bring Forward", icon: "bringForward", shortcut: "]", disabled: !canWrite, action: () => actions.reorder("forward") },
+      { id: "send-backward", label: "Send Backward", icon: "sendBackward", shortcut: "[", disabled: !canWrite, action: () => actions.reorder("backward") },
+      { id: "send-back", label: "Send to Back", icon: "sendBack", shortcut: "⌘[", disabled: !canWrite, action: () => actions.reorder("back") },
     );
 
     sep();

@@ -2,8 +2,8 @@
 /**
  * @module web/adapters/dom/admin-shell
  * Unified Enterprise Workspace Admin Shell & multi-level admin section views:
- * - Persistent 240px left navigation rail (slide-out drawer <= 640px) with 6 sections:
- *   People, Teams, Areas & Spaces, Roles & Permissions, Offboarding, Audit & Compliance.
+ * - Persistent 240px left navigation rail (slide-out drawer <= 640px) with 7 sections:
+ *   People, Teams, Areas & Spaces, Roles & Permissions, Offboarding, Audit & Compliance, Integrations.
  * - Zero accidental exits to Home: explicit `← Back to Workspace` button is the only exit;
  *   Plenary logo stays on `?admin=people`; no Home board-search bar.
  * - People directory with debounced server search, role chips, cursor pagination,
@@ -11,6 +11,7 @@
  *   Make/Remove Workspace Admin with confirmation & 409 last-admin guard, and User Detail Drawer.
  * - Areas & Spaces overview with filters and 2-click "Manage access" links.
  * - Audit & Compliance with filterable audit log, Export Workspace Data, and GDPR User Erasure.
+ * - Integrations: service tokens (`bot:` users) and webhooks of one Workspace, admins only.
  */
 
 import { h, replace } from "./dom.js";
@@ -20,6 +21,7 @@ import { brandMark, avatarEl, roleTone, auditTone, message } from "./spaces.js";
 import { createThemeToggle } from "./theme.js";
 import { act, setOff } from "./access.js";
 import { whenText } from "../../core/home.js";
+import { createTokenPanel, createWebhookPanel, tenantPicker } from "./integrations-panel.js";
 
 /** Ordered navigation sections for the Workspace Admin rail. */
 export const ADMIN_SECTIONS = Object.freeze([
@@ -29,6 +31,7 @@ export const ADMIN_SECTIONS = Object.freeze([
   Object.freeze({ id: "roles", label: "Roles & Permissions" }),
   Object.freeze({ id: "offboard", label: "Offboarding" }),
   Object.freeze({ id: "audit", label: "Audit & Compliance" }),
+  Object.freeze({ id: "integrations", label: "Integrations (API Tokens & Webhooks)" }),
 ]);
 
 /** @type {Set<string>} */
@@ -1130,4 +1133,58 @@ export function mountAdminAudit({ chrome, org, tenant, clock = { now: () => Date
       replace(main);
     },
   };
+}
+
+/**
+ * Integrations section (`?admin=integrations`): service tokens and webhooks of the chosen Workspace.
+ * Only Workspaces the person administers are offered; the server checks that again on every call.
+ * @param {{
+ *   chrome: ReturnType<typeof adminShell>,
+ *   integrations: import("../../ports/integrations.js").IntegrationsPort,
+ *   tenants: Array<{ id: string, name?: string | null, isAdmin: boolean }> | null,
+ *   clock?: { now(): number },
+ * }} o   `tenants`: null when they could not be loaded
+ */
+export function mountAdminIntegrations({ chrome, integrations, tenants, clock = { now: () => Date.now() } }) {
+  const { main } = chrome;
+  const title = () => h("h1", { id: "page-title", tabindex: "-1" }, "Integrations");
+  /** @type {{ destroy(): void }[]} */
+  let panels = [];
+  const drop = () => { for (const p of panels) p.destroy(); panels = []; };
+  const destroy = () => { drop(); replace(main); };
+
+  if (!tenants) {
+    replace(main, title(), message("Could not load your Workspaces.", "Check your connection, then reload this page."));
+    return { destroy };
+  }
+  const admin = tenants.filter(t => t.isAdmin);
+  if (!admin.length) {
+    replace(main, title(), message("Workspace Admin access required.", "Only Workspace Admins can manage service tokens and webhooks."));
+    return { destroy };
+  }
+
+  const badge = h("span.badge", {});
+  const host = h("div.integ-admin");
+  function show(id) {
+    const tenant = admin.find(t => t.id === id);
+    drop();
+    badge.textContent = tenant.name || "Workspace";
+    chrome.setWorkspaceName(tenant.name);
+    const tokens = createTokenPanel({ api: integrations, tenant: tenant.id, kind: "service", clock });
+    const hooks = createWebhookPanel({ api: integrations, tenant: tenant.id, clock });
+    panels = [tokens, hooks];
+    replace(host,
+      h("section.sp-card.integ-card", { "aria-labelledby": "integ-tokens-title" },
+        h("h2", { id: "integ-tokens-title" }, "Service tokens"),
+        h("p.muted", {}, "For bots and automations. A service token acts as its own bot user, not as a person."), tokens.el),
+      h("section.sp-card.integ-card", { "aria-labelledby": "integ-hooks-title" },
+        h("h2", { id: "integ-hooks-title" }, "Webhooks"),
+        h("p.muted", {}, "Plenary sends a signed POST to your URL when something happens in this Workspace."), hooks.el));
+  }
+  replace(main,
+    h("div.sp-head", {}, title(), badge),
+    tenantPicker(admin, admin[0].id, show),
+    host);
+  show(admin[0].id);
+  return { destroy };
 }

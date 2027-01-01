@@ -3,6 +3,7 @@
 // laser and a drag, Dev selecting), annotators with cursors, a hostile display name, and a crowd of viewers
 // sending emotes. Click the board to comment on a spot; click a shape to comment on it.
 import { createFakePort } from "../adapters/collab/fake.js";
+import { fakeAiRuns, AI_STATES } from "../adapters/ai-runs/fake.js";
 import { mountCollab } from "../adapters/dom/collab/ui.js";
 import { h, replace } from "../adapters/dom/collab/dom.js";
 import { ROLES, EMOTES } from "../core/collab/limits.js";
@@ -76,7 +77,7 @@ function paintBoard() {
 }
 
 fit(); paintBoard();
-const collab = mountCollab({ root: canvas, canvasOverlay: document.getElementById("overlay"), port, view, theme });
+const collab = mountCollab({ root: canvas, canvasOverlay: document.getElementById("overlay"), port, view, theme, aiRuns: fakeAiRuns({ state: pick("ai", AI_STATES, "off") }) });
 document.getElementById("avatars").replaceWith(collab.parts.avatars);
 document.getElementById("hudBC").append(collab.parts.emotes);
 document.getElementById("hudBR").append(collab.parts.emoteButton);

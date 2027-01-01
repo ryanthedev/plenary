@@ -21,14 +21,19 @@
 //   - Notes (notes(), noteAuthor, element(...)) come from the same link, which shows my own unacked ops.
 
 import { bounds as geomBounds, spotOf, spotAt } from "../../../packages/core/geometry.js";
+import { anchorLabel } from "./anchor-label.js";
 
 /**
  * @param {ReturnType<typeof import("../session.js").createSession>} session
- * @param {{ name: string, frame: (fn: () => void) => any, jumpTo?: (p: { x: number, y: number }) => void }} o
+ * @param {{ name: string, frame: (fn: () => void) => any, jumpTo?: (p: { x: number, y: number }) => void,
+ *   nodeRectOf?: import("./records-model.js").Locator["nodeRectOf"],
+ *   artboardAst?: (id: string) => import("../../../packages/core/ui-ast.js").UiAstDocument | null }} o
  *   name: the signed-in display name (welcome carries none). frame: schedules one call (required: core reads no
  *   browser timer; the adapter passes requestAnimationFrame). jumpTo: optional, centers the view on a world point.
+ *   nodeRectOf: optional, a layer's world bounds in an artboard. artboardAst: optional, an artboard's design (null while
+ *   it isn't loaded), for the names of its layers.
  */
-export function collabPort(session, { name, frame, jumpTo = null }) {
+export function collabPort(session, { name, frame, jumpTo = null, nodeRectOf = null, artboardAst = null }) {
   if (typeof frame !== "function") throw new TypeError("collabPort: pass frame (a one-shot scheduler)");
   const C = session.connection;
   const subs = { status: new Set(), presence: new Set(), leave: new Set(), here: new Set(), emotes: new Set(), records: new Set(), refused: new Set() };
@@ -108,9 +113,11 @@ export function collabPort(session, { name, frame, jumpTo = null }) {
     element: (stream, id) => elementBounds(stream, C.element(stream, id)),
     spotOf: (stream, id, p) => { const el = C.element(stream, id); return el ? spotOf(el, p, docOf(stream)) : null; },
     spotAt: (stream, id, spot) => { const el = C.element(stream, id); return el ? spotAt(el, spot, docOf(stream)) : null; },
+    anchorLabel: (stream, id, nodeId) => anchorLabel(C.element(stream, id), { nodeId, ast: stream === "board" && nodeId ? artboardAst?.(id) : null, get: other => C.element(stream, other) }),
     /** Release: no more callbacks, including a records frame already queued. mountCollab's destroy() calls it. */
     destroy() { for (const off of offs) off(); for (const k in subs) subs[k].clear(); },
   };
   if (jumpTo) port.jumpTo = jumpTo;
+  if (nodeRectOf) port.nodeRectOf = nodeRectOf;
   return port;
 }

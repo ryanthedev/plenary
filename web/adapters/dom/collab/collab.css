@@ -148,3 +148,10 @@
 .changelog button:disabled { color: var(--fg-muted); text-decoration: none; }
 .mp2-sheet .changelog button { min-height: 40px; }
 .collab-toast.success { border-color: var(--accent); }
+/* A mention in a comment: a chip that wraps with its line. The AI's has its own tint. */
+.mention-chip { padding: 1px 4px; border-radius: 4px; background: var(--accent-soft); color: var(--accent); font-weight: 500; overflow-wrap: anywhere; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+.mention-chip[data-mention="ai"] { background: color-mix(in srgb, var(--u-maya) 13%, var(--surface)); color: color-mix(in srgb, var(--u-maya) 80%, var(--fg)); }
+/* What a thread is on. Names can be any length: the header wraps, a row keeps to one line. */
+.collab-pop header .anchor, .collab-sheet-thread > header .anchor { min-width: 0; overflow-wrap: anywhere; }
+.thread-row .meta > span { flex: none; max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.thread-row .meta > .on-what { flex: 0 1 auto; max-width: none; min-width: 0; }

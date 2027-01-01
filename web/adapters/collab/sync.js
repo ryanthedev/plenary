@@ -6,7 +6,7 @@ import { collabPort } from "../../core/collab/port.js";
 
 /**
  * @param {ReturnType<typeof import("../../core/session.js").createSession>} session
- * @param {{ name: string, frame?: (fn: () => void) => any, jumpTo?: (p: { x: number, y: number }) => void }} o
+ * @param {Omit<Parameters<typeof collabPort>[1], "frame"> & { frame?: (fn: () => void) => any }} o
  *   frame: schedules one call (default requestAnimationFrame, else a 16 ms timeout). The rest: collabPort's.
  */
 export function syncCollabPort(session, { frame = null, ...o }) {

@@ -47,6 +47,25 @@ export function validLayout(data) {
   });
 }
 
+/** The topmost row at a point of the design, in the artboard's own pixels. @param {readonly LayoutRow[]} rows @param {Point} p @returns {LayoutRow | null} */
+export function rowAt(rows, p) {
+  for (let i = rows.length-1; i >= 0; i--) {
+    const r = rows[i].rect;
+    if (p.x >= r.x && p.y >= r.y && p.x < r.x+r.width && p.y < r.y+r.height) return rows[i];
+  }
+  return null;
+}
+/**
+ * The layer of the design a row belongs to. Component internals only exist in the resolved DOM. Walk actual layout
+ * parents rather than parsing generated ids (which may contain separators).
+ * @param {{ nodes: object }} ast @param {ReadonlyMap<string, LayoutRow>} rowById @param {string} nodeId @returns {LayoutRow | null}
+ */
+export function authoredRow(ast, rowById, nodeId) {
+  let row = rowById.get(nodeId);
+  while (row && !Object.hasOwn(ast.nodes, row.nodeId)) row = row.parentId === null ? undefined : rowById.get(row.parentId);
+  return row ?? null;
+}
+
 /** One transferable port, scoped to this browsing context and mount. */
 export function handshake(frame, nonce, connect) {
   let used = false;
@@ -289,18 +308,18 @@ function mount(doc, layer, store, invalidate) {
 
 const MEASURE_TIMEOUT_MS = 3000;
 /**
- * Where a design that isn't saved yet would put its nodes. It is laid out in a hidden sandbox of its own, so what shows
+ * Where a design puts its nodes, at a size, without showing it. It is laid out in a hidden sandbox of its own, so what shows
  * is left alone, and the sandbox is gone again once it has answered.
  * @param {Document} doc @param {HTMLElement} layer @param {import("../../../packages/core/ui-ast.js").UiAstDocument} ast
- * @param {Readonly<Record<string,string>>} tokens @param {AbortSignal} signal
- * @returns {Promise<Map<string, Placement>>}
+ * @param {Readonly<Record<string,string>>} tokens @param {AbortSignal} signal @param {{ width: number, height: number }} [size]
+ * @returns {Promise<LayoutRow[]>}
  */
-function measureDesign(doc, layer, ast, tokens, signal) {
+function measureDesign(doc, layer, ast, tokens, signal, size = ast) {
   return new Promise((resolve, reject) => {
     const win = doc.defaultView, content = emitHtmlCss(ast, { tokens });
     const { frame, nonce } = sandbox(doc);
     frame.setAttribute("data-artboard-measure", "1");
-    Object.assign(frame.style, { width: ast.width + "px", height: ast.height + "px" });
+    Object.assign(frame.style, { width: size.width + "px", height: size.height + "px" });
     /** @type {MessagePort | undefined} */
     let port;
     const close = () => {
@@ -318,7 +337,7 @@ function measureDesign(doc, layer, ast, tokens, signal) {
       port.onmessage = ({ data }) => {
         if (data?.render !== 1 || !validLayout(data.layoutTable)) return;
         close();
-        resolve(new Map(data.layoutTable.map(row => [row.nodeId, row.rect])));
+        resolve(data.layoutTable);
       };
       port.postMessage({ html: content.html, css: content.css });
     });
@@ -346,17 +365,15 @@ export function createArtboardOverlay(root, session, invalidate, doc = document,
   const measuring = new AbortController();
   let inspected = null, closed = false;
 
+  const boardTokens = () => normalizeTokens(session.eds.board.doc.appState?.herdr?.tokens).tokens;
   const mayShow = () => (session.canWriteStream("board") && !session.readOnly) || inspected !== null;
   /** @param {string} stream @param {string} elementId @param {string} nodeId @returns {Placement | null} */
   function nodeRectOf(stream, elementId, nodeId) {
     const entry = stream === "board" ? entries.get(elementId) : undefined;
     return entry?.shown?.rowById.get(nodeId)?.rect ?? null;
   }
-  // Component internals only exist in the resolved DOM. Walk actual layout
-  // parents rather than parsing generated ids (which may contain separators).
   function resolve(el, shown, nodeId) {
-    let row = shown.rowById.get(nodeId);
-    while (row && !Object.hasOwn(shown.ast.nodes, row.nodeId)) row = shown.rowById.get(row.parentId);
+    const row = authoredRow(shown.ast, shown.rowById, nodeId);
     return row ? { el, row, ast: shown.ast, hash: shown.hash, rows: shown.rows } : null;
   }
   // Answers from what shows. While a newer design is on its way that is the previous one, and its hash says so: the
@@ -367,14 +384,9 @@ export function createArtboardOverlay(root, session, invalidate, doc = document,
     const el = board.paintAt(p)?.el;
     const entry = entries.get(el?.id);
     if (!entry?.shown || !entry.visible || !artboardOf(el)) return null;
-    const point = projection(el, board.view).design(p), { rows } = entry.shown;
-    for (let i = rows.length-1; i >= 0; i--) {
-      const r = rows[i].rect;
-      if (point.x < r.x || point.y < r.y || point.x >= r.x+r.width || point.y >= r.y+r.height) continue;
-      const found = resolve(el, entry.shown, rows[i].nodeId);
-      return found && { ...found, link: rows[i].link };
-    }
-    return null;
+    const row = rowAt(entry.shown.rows, projection(el, board.view).design(p));
+    const found = row && resolve(el, entry.shown, row.nodeId);
+    return found && { ...found, link: row.link };
   }
 
   /** The node in the artboard's current design: undefined while that isn't what shows yet, null when it has no such node. */
@@ -436,7 +448,22 @@ export function createArtboardOverlay(root, session, invalidate, doc = document,
     /** Every node's rectangle in a design before it is saved. For people who edit: nobody else gets an iframe for it. @param {import("../../../packages/core/ui-ast.js").UiAstDocument} ast */
     measure: async ast => {
       if (closed || !session.canWriteStream("board") || session.readOnly) throw new Error("Board write access required");
-      return measureDesign(doc, layer, ast, normalizeTokens(session.eds.board.doc.appState?.herdr?.tokens).tokens, measuring.signal);
+      const rows = await measureDesign(doc, layer, ast, boardTokens(), measuring.signal);
+      return new Map(rows.map(row => [row.nodeId, row.rect]));
+    },
+    /**
+     * A saved design's layout at the size its artboard has, for the comments on its layers. Anyone who can read the board
+     * may ask: it changes nothing and shows nothing. Callers ask for one at a time.
+     * @param {import("../../../packages/core/ui-ast.js").UiAstDocument} ast @param {{ width: number, height: number }} size
+     */
+    layout: async (ast, size) => {
+      if (closed) throw new Error("The artboard was closed");
+      return measureDesign(doc, layer, ast, boardTokens(), measuring.signal, size);
+    },
+    /** What the artboard's iframe laid out, while that is its current design. @param {string} id @returns {{ ast: import("../../../packages/core/ui-ast.js").UiAstDocument, rows: LayoutRow[] } | null} */
+    shownLayout(id) {
+      const shown = entries.get(id)?.shown;
+      return shown && shown.hash === artboardOf(session.eds.board.doc.get(id))?.astSha256 ? shown : null;
     },
     /** Is any iframe mounted? Without one no pointer position can change what the overlay draws. */
     hasLive: () => entries.size > 0,

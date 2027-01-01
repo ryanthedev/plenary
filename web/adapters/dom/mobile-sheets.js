@@ -288,8 +288,8 @@ export function renderMobileDesignSheet({
   onCopyCode = null,
 }) {
   const isArt = target.kind === "artboard-node" || target.kind === "artboard-el";
-  const isLocked = Boolean(disabled || target.locked);
   const node = target.node;
+  const isLocked = Boolean(disabled || target.locked || (isArt && !node));   // its design is still loading
   const el = target.el;
   const title = target.kind === "artboard-node"
     ? (node?.name || node?.type || "Design")
@@ -316,7 +316,7 @@ export function renderMobileDesignSheet({
     colorTokens.length
       ? h("div.mobile-token-chips", {},
         colorTokens.map(({ name, hex }) => {
-          const active = isArt ? currentFill === `var(${name})` : String(currentFill).toLowerCase() === hex.toLowerCase();
+          const active = isArt ? currentFill === `var(${name})` : !el?.customData?.style?.fill && String(currentFill).toLowerCase() === hex.toLowerCase();
           return h("button.mobile-token-chip" + (active ? ".on" : ""), {
             type: "button",
             disabled: isLocked,
@@ -332,17 +332,18 @@ export function renderMobileDesignSheet({
 
   // Text field (16px font, >= 44px height) when target supports text
   const hasText = target.kind === "artboard-node"
-    ? (node?.type === "text" || node?.type === "button" || node?.type === "badge")
+    ? (node?.type === "text" || node?.type === "button" || node?.type === "badge" || node?.type === "input")
     : (target.kind === "native" && el?.type === "text");
-  const currentText = target.kind === "artboard-node" ? (node?.text ?? "") : (el?.text ?? "");
+  const isInput = target.kind === "artboard-node" && node?.type === "input";
+  const currentText = isInput ? (node.props?.label ?? "") : target.kind === "artboard-node" ? (node?.text ?? "") : (el?.text ?? "");
   const textSection = hasText && onApplyText
     ? h("label.mobile-design-sec", { "data-mobile-design-sec": "text" },
-      h("span.mobile-design-lab", {}, "Text"),
+      h("span.mobile-design-lab", {}, isInput ? "Label" : "Text"),
       h("input.field.mobile-design-input", {
         type: "text",
         value: currentText,
         disabled: isLocked,
-        "aria-label": "Text content",
+        "aria-label": isInput ? "Input label" : "Text content",
         "data-mobile-design-text": "1",
         style: { fontSize: "16px", minHeight: "44px" },
         onchange: e => onApplyText(e.target.value),

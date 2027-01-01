@@ -63,7 +63,12 @@
 //   element(stream, id) → { x, y, width, height } | null   null when absent or deleted; anchors follow it  ADDED
 //   spotOf(stream, id, { x, y }) → { x, y } | null   the element's spot nearest a world point (§ Records, "spot"),
 //                                  clamped onto the element; null when absent or deleted            ADDED
-//   nodeRectOf(stream, elementId, nodeId) → { x, y, width, height } | null  OPTIONAL world bounds within a board element
+//   nodeRectOf(stream, elementId, nodeId) → { x, y, width, height } | null  OPTIONAL world bounds within a board element:
+//                                  the box round its four corners as drawn, whatever the camera; null when not known here.
+//                                  On a turned element also `turned: { origin, across, down }`: the layer's own top-left
+//                                  corner and its top and left edges as vectors, which a spot is measured along
+//   anchorLabel?(stream, id, nodeId?) → string | null   optional: what that is, by the names people gave it
+//                                  ('On "Dashboard Screen" → Primary CTA'); null when nothing has a name. Untrusted text
 //   spotAt(stream, id, spot) → { x, y } | null       where that spot is now, in world units; null as above  ADDED
 //   jumpTo?({ x, y, scale? })      optional: center the view on a world point                       ADDED
 //                                  scale (optional, p7-perf): also zoom to it (a cluster click fits its members);
@@ -72,7 +77,7 @@
 //   destroy?()                     optional: release the port (no more callbacks, a queued records frame included);
 //                                  mountCollab's destroy() calls it                                  ADDED (p7-wire2)
 
-/** Members a port must have. Optional ones (jumpTo, editNote, deleteNote) are left out. */
+/** Members a port must have. Optional ones (jumpTo, nodeRectOf, anchorLabel, editNote, deleteNote) are left out. */
 export const PORT_MEMBERS = [
   "role", "me", "status", "onStatus",
   "send", "onPresence", "onLeave", "previews", "onHere", "onEmotes",

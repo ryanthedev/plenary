@@ -1,5 +1,5 @@
 // @ts-check
-import { assertValidUiAst, canonicalJson, createComponentFromNode, detachInstance, getOrderedChildren, mergePatchObject } from "../../../packages/core/ui-ast.js";
+import { assertValidUiAst, canonicalJson, createComponentFromNode, detachInstance, getOrderedChildren, instantiateComponent, mergePatchObject } from "../../../packages/core/ui-ast.js";
 import { keyBetween } from "../../../packages/core/fractional-index.js";
 
 function target(doc, id, unlock = false) {
@@ -471,3 +471,64 @@ export function pasteTarget(d, selected, roots = []) {
   if (n.id === d.rootId || (containers.has(n.type) && !roots.includes(n.id))) return { parent: n.id, index: children(d, n.id).length };
   return { parent: n.parentId, index: children(d, n.parentId).indexOf(n) + 1 };
 }
+
+/**
+ * Put an instance of `componentId`, defined in the design `source`, into `parent`. What `d` lacks of the definition and
+ * of every component it uses comes along; an id that means something else in `d` gets a new one, so nothing is overwritten.
+ * @param {any} d @param {any} source @param {string} componentId
+ * @param {{ parent: string, index?: number, variant?: string }} at @param {string} p
+ */
+export function insertComponent(d, source, componentId, { parent, index, variant }, p) {
+  target(d, parent);
+  const components = { ...d.components }, ids = new Map();
+  /** Dependencies first: equal definitions then have equal references, all the way down. @param {string} id @returns {string} */
+  function bring(id) {
+    if (ids.has(id)) return ids.get(id);
+    if (!Object.hasOwn(source.components, id)) throw new Error("Unknown component: " + id);
+    const definition = source.components[id];
+    const nodes = Object.fromEntries(Object.entries(definition.nodes).map(([key, n]) =>
+      [key, n.type === "instance" ? { ...n, componentId: bring(n.componentId) } : n]));
+    for (let n = 1; ; n++) {
+      const name = n === 1 ? id : id + "-" + n, wanted = { ...definition, id: name, nodes };
+      if (!Object.hasOwn(components, name)) components[name] = wanted;
+      else if (canonicalJson(components[name]) !== canonicalJson(wanted)) continue;
+      ids.set(id, name);
+      return name;
+    }
+  }
+  const local = source === d ? componentId : bring(componentId);
+  const nodeId = allocator(d, p)();
+  const next = instantiateComponent({ ...d, components }, local, parent, { nodeId, ...(variant !== undefined && { variant }) });
+  return place({ ...d, components }, next.nodes[nodeId], parent, index ?? children(d, parent).length, p);
+}
+
+/** Props like `updateNodeProps`, but a key set to undefined is removed. @param {any} d @param {string} id @param {Record<string, any>} patch @param {string} p */
+export const patchNodeProps = (d, id, patch, p) =>
+  change(d, id, p, (n) => {
+    const props = { ...n.props, ...patch };
+    for (const key of Object.keys(patch)) if (patch[key] === undefined) delete props[key];
+    return { props };
+  });
+/** Remove style keys from a node. @param {any} d @param {string} id @param {string[]} keys @param {string} p */
+export const clearNodeStyle = (d, id, keys, p) => change(d, id, p, (n) => ({ style: without(n.style, ...keys) }));
+/**
+ * Remove parts of what an instance overrides on one node of its component, and whatever that leaves empty.
+ * @param {any} d @param {string} id @param {string} key @param {string[][]} paths  e.g. [["style","fill"], ["text"]]
+ * @param {string} p
+ */
+export function clearInstanceOverride(d, id, key, paths, p) {
+  const n = instance(d, id);
+  if (!n.overrides || !Object.hasOwn(n.overrides, key)) return d;
+  /** @param {any} value @param {string[]} path */
+  const drop = (value, [head, ...rest]) => {
+    if (!value || typeof value !== "object" || !Object.hasOwn(value, head)) return value;
+    const inner = rest.length ? drop(value[head], rest) : undefined;
+    return inner === undefined || (typeof inner === "object" && !Object.keys(inner).length) ? without(value, head) : { ...value, [head]: inner };
+  };
+  const left = paths.reduce(drop, n.overrides[key]);
+  if (left === n.overrides[key]) return d;
+  const overrides = Object.keys(left).length ? { ...n.overrides, [key]: left } : without(n.overrides, key);
+  return finish(d, [Object.keys(overrides).length ? { ...n, overrides } : without(n, "overrides")], p);
+}
+/** Show an instance as `variant`, with nothing overridden. @param {any} d @param {string} id @param {string} variant @param {string} p */
+export const resetInstance = (d, id, variant, p) => finish(d, [{ ...without(instance(d, id), "overrides"), variant }], p);

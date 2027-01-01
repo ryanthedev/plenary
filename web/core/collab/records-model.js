@@ -32,8 +32,12 @@ export function ago(at, t) {
 
 /**
  * @typedef {{ x: number, y: number }} Point
+ * @typedef {{ x: number, y: number, width: number, height: number, turned?: { origin: Point, across: Point, down: Point } }} NodeBounds
+ *   a layer's world bounds. `turned`, on a rotated host: where the layer's own top-left corner is, and its top and left
+ *   edges from there as vectors. The box round a turned layer doesn't say which of its points was meant; these do.
  * @typedef {{ element: (stream: string, id: string) => null | { x: number, y: number, width: number, height: number },
- *   nodeRectOf?: (stream: string, id: string, nodeId: string) => null | { x: number, y: number, width: number, height: number },
+ *   nodeRectOf?: (stream: string, id: string, nodeId: string) => null | NodeBounds,
+ *   anchorLabel?: (stream: string, id: string, nodeId?: string) => string | null,
  *   spotAt: (stream: string, id: string, spot: Point) => null | Point }} Locator the port's anchor lookups
  */
 
@@ -44,22 +48,39 @@ export function nodeBounds(on, locator) {
   return r && [r.x, r.y, r.width, r.height].every(Number.isFinite) && r.width >= 0 && r.height >= 0 ? r : null;
 }
 
+const part = (/** @type {number} */ delta, /** @type {number} */ size) => (size ? Math.max(0, Math.min(1, delta / size)) : 0);
+/** The place in a layer nearest world point `p`, as fractions of its box before rotation. @param {NodeBounds} r @param {Point} p @returns {Point} */
+export function nodeSpotOf(r, p) {
+  if (!r.turned) return { x: part(p.x - r.x, r.width), y: part(p.y - r.y, r.height) };
+  const { origin, across, down } = r.turned, dx = p.x - origin.x, dy = p.y - origin.y;
+  return { x: part(dx * across.x + dy * across.y, across.x ** 2 + across.y ** 2), y: part(dx * down.x + dy * down.y, down.x ** 2 + down.y ** 2) };
+}
+/** Where that place is now, in world units. @param {NodeBounds} r @param {Point} spot @returns {Point} */
+export function nodeSpotAt(r, spot) {
+  if (!r.turned) return { x: r.x + r.width * spot.x, y: r.y + r.height * spot.y };
+  const { origin, across, down } = r.turned;
+  return { x: origin.x + across.x * spot.x + down.x * spot.y, y: origin.y + across.y * spot.x + down.y * spot.y };
+}
+
 /** Where the pin of an element anchor is now: on its spot, else the element's top-right corner. null: no such element. */
 export function pinOn(on, locator) {
   const { element, spotAt } = locator;
   if (on.nodeId && !element(on.stream, on.element)) return null;
   const r = nodeBounds(on, locator);
-  if (r) return { x: r.x + r.width * (on.spot?.x ?? 1), y: r.y + r.height * (on.spot?.y ?? 0) };
+  if (r) return on.spot ? nodeSpotAt(r, on.spot) : { x: r.x + r.width, y: r.y };
   if (on.spot) return spotAt(on.stream, on.element, on.spot);
   const b = element(on.stream, on.element);
   return b && { x: b.x + b.width, y: b.y };
 }
 
+/** What an attached anchor is on, by name; null when it has none. @param {any} on @param {boolean} detached @param {Locator["anchorLabel"]} anchorLabel */
+const labelOf = (on, detached, anchorLabel) => (detached ? null : anchorLabel?.(on.stream, on.element, on.nodeId) ?? null);
+
 /**
  * @param {{ threads: Record<string, any>[], pending?: { op: Record<string, any> }[] }} records port.records()
  * @param {{ me: { user: string, name: string }, role: string } & Locator} o
  */
-export function recordsView(records, { me, role, element, spotAt, nodeRectOf }) {
+export function recordsView(records, { me, role, element, spotAt, nodeRectOf, anchorLabel }) {
   const pend = { record: new Set(), thread: new Set(), comment: new Set(), react: new Set() };
   for (const { op } of records?.pending ?? []) {
     if (!op) continue;
@@ -98,7 +119,7 @@ export function recordsView(records, { me, role, element, spotAt, nodeRectOf }) 
     });
     threads.push({
       id: t.id, by: t.by, name: nameFor(t.by, t.name, pending), at: t.at, x: at.x, y: at.y, detached, on,
-      ...(on ? { home: { x: a.x, y: a.y } } : {}),
+      ...(on ? { home: { x: a.x, y: a.y }, label: labelOf(on, detached, anchorLabel) } : {}),
       point: !!a.point, resolved: t.resolved ? { by: t.resolved.by, name: nameFor(t.resolved.by, t.resolved.name, pend.thread.has(t.id)), at: t.resolved.at } : null,
       pending, statePending: pend.thread.has(t.id), comments, count: comments.filter(c => !c.deleted).length,
       canReply: writer, canResolve: writer,
@@ -109,13 +130,14 @@ export function recordsView(records, { me, role, element, spotAt, nodeRectOf }) 
     open: threads.filter(t => !t.resolved),
     resolved: threads.filter(t => t.resolved),
     canWrite: writer,
+    renamed: 0,                                          // how many times reanchor changed what a thread says it is on
   };
 }
 
 /**
  * Re-resolve element anchors of a recordsView in place (the board changed, the records didn't): a pin follows its
  * element, or falls back to the anchor's own point when the element is gone. O(element-anchored threads).
- * Returns true if any thread moved or (de)tached. A thread whose element is gone and whose own point isn't finite
+ * Returns true if any thread moved, (de)tached or is on something with a new name. A thread whose element is gone and whose own point isn't finite
  * keeps its last place (recordsView would have dropped it).
  * @param {ReturnType<typeof recordsView>} rv  @param {Locator} locator
  */
@@ -125,7 +147,11 @@ export function reanchor(rv, locator) {
     if (!t.on) continue;
     const at = pinOn(t.on, locator), x = at ? at.x : t.home?.x, y = at ? at.y : t.home?.y;
     if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
-    if (x !== t.x || y !== t.y || t.detached !== !at) { t.x = x; t.y = y; t.detached = !at; moved = true; }
+    const label = labelOf(t.on, !at, locator.anchorLabel);
+    if (x !== t.x || y !== t.y || t.detached !== !at || t.label !== label) {
+      if (t.detached !== !at || t.label !== label) rv.renamed++;
+      t.x = x; t.y = y; t.detached = !at; t.label = label; moved = true;
+    }
   }
   return moved;
 }

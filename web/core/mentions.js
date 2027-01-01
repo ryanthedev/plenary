@@ -124,6 +124,26 @@ export function parseMentions(text) {
 }
 
 /**
+ * `text` cut at every mention parseMentions recognizes, repeats included. The parts joined are `text` again.
+ * @param {string} text
+ * @returns {{ text: string, mention: string | null }[]}  mention: the lowercase token, null for the text between
+ */
+export function mentionSegments(text) {
+  /** @type {{ text: string, mention: string | null }[]} */
+  const out = [];
+  let from = 0;
+  for (const match of text.matchAll(MENTION_RE)) {
+    if (match[2].length > MAX_TOKEN_LEN) continue;
+    const at = match.index + match[1].length, end = match.index + match[0].length;
+    if (at > from) out.push({ text: text.slice(from, at), mention: null });
+    out.push({ text: text.slice(at, end), mention: match[2].toLowerCase() });
+    from = end;
+  }
+  if (from < text.length) out.push({ text: text.slice(from), mention: null });
+  return out;
+}
+
+/**
  * @param {string} user
  * @param {string} name
  */

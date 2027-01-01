@@ -3,6 +3,7 @@
 // Registered on the unified a11y.js overlay stack (trapFocus, Escape, Tab wrap, focus restoration).
 // Two tabs: Preferences (Theme default, Grid default, Stroke style) and Keybindings
 // (searchable action list, click-to-capture shortcuts, inline conflict warning, Alt+1..9 frame/view binds, Reset to defaults).
+// With an `integrations` adapter there is a third tab, API Tokens; it is the only one a phone shows beside Preferences.
 
 import {
   ACTION_CATALOG,
@@ -16,6 +17,9 @@ import {
 import { h, replace } from "./dom.js";
 import { icon } from "./icons.js";
 import { trapFocus } from "./a11y.js";
+import { createUserTokens } from "./integrations-panel.js";
+
+/** @typedef {"preferences" | "keybindings" | "api-tokens"} SettingsTab */
 
 /**
  * Detect coarse-pointer narrow phone viewports (<= 768px) where hardware keyboard shortcuts are irrelevant.
@@ -43,6 +47,7 @@ export function isPhoneTouchViewport(win = globalThis) {
  *   onReset: () => import("../../core/settings.js").UserSettings,
  *   onRestoreFocus?: (opener: any) => void,
  *   onClose?: () => void,
+ *   integrations?: import("../../ports/integrations.js").UserIntegrations | null,
  * }} opts
  */
 export function createSettingsDialog({
@@ -55,11 +60,15 @@ export function createSettingsDialog({
   onReset,
   onRestoreFocus = null,
   onClose = null,
+  integrations = null,
 }) {
   let openState = false;
   let phoneTouch = false;
-  /** @type {"preferences" | "keybindings"} */
+  /** @type {SettingsTab} */
   let activeTab = "preferences";
+  /** The API Tokens panel, kept while its tab is open so a re-render never drops what was typed. @type {ReturnType<typeof createUserTokens> | null} */
+  let tokens = null;
+  let resetBtn = null;
   let query = "";
   /** @type {string | null} */
   let capturingAction = null;
@@ -74,6 +83,19 @@ export function createSettingsDialog({
   let captureCleanup = null;
 
   const isPhone = () => isPhoneTouchViewport(win ?? doc?.defaultView ?? globalThis);
+
+  /** @returns {[SettingsTab, string][]} the tabs this device and this page offer */
+  const visibleTabs = () => [
+    ["preferences", "Preferences"],
+    ...(phoneTouch ? [] : [/** @type {[SettingsTab, string]} */ (["keybindings", "Keybindings"])]),
+    ...(integrations ? [/** @type {[SettingsTab, string]} */ (["api-tokens", "API Tokens"])] : []),
+  ];
+
+  /** Leaving the tab ends its panel: an issued token on show is gone for good. */
+  function dropTokens() {
+    tokens?.destroy();
+    tokens = null;
+  }
 
   function stopCapture() {
     capturingAction = null;
@@ -90,6 +112,7 @@ export function createSettingsDialog({
     stopCapture();
     pendingConflict = null;
     openState = false;
+    dropTokens();
     const prevOpener = openerRef;
     openerRef = null;
     trap?.deactivate({ restoreFocus: false });
@@ -99,6 +122,7 @@ export function createSettingsDialog({
     dialog = null;
     bodyHost = null;
     tabsHost = null;
+    resetBtn = null;
     if (restoreFocus) {
       if (typeof onRestoreFocus === "function") onRestoreFocus(prevOpener);
       else if (prevOpener && prevOpener.isConnected !== false) prevOpener.focus?.();
@@ -157,9 +181,11 @@ export function createSettingsDialog({
     renderBody();
   }
 
+  /** @param {SettingsTab} nextTab */
   function switchTab(nextTab) {
-    if (phoneTouch && nextTab === "keybindings") return;
+    if (!visibleTabs().some(([id]) => id === nextTab)) return;
     if (activeTab === nextTab) return;
+    dropTokens();
     stopCapture();
     pendingConflict = null;
     activeTab = nextTab;
@@ -169,7 +195,8 @@ export function createSettingsDialog({
 
   function renderTabs() {
     if (!tabsHost) return;
-    if (phoneTouch) {
+    const tabs = visibleTabs();
+    if (tabs.length < 2) {
       tabsHost.hidden = true;
       replace(tabsHost);
       return;
@@ -189,7 +216,8 @@ export function createSettingsDialog({
         onkeydown: e => {
           if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
             e.preventDefault?.();
-            const next = activeTab === "preferences" ? "keybindings" : "preferences";
+            const at = tabs.findIndex(([tab]) => tab === activeTab);
+            const [next] = tabs[(at + (e.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length];
             switchTab(next);
             const nextBtn = tabsHost?.querySelector?.(`[data-settings-tab="${next}"]`);
             nextBtn?.focus?.();
@@ -197,7 +225,7 @@ export function createSettingsDialog({
         },
       }, label);
     };
-    replace(tabsHost, tabBtn("preferences", "Preferences"), tabBtn("keybindings", "Keybindings"));
+    replace(tabsHost, tabs.map(([id, label]) => tabBtn(id, label)));
   }
 
   function renderPreferencesPanel() {
@@ -223,8 +251,8 @@ export function createSettingsDialog({
 
     return h("div.settings-panel", {
       id: "settings-panel-preferences",
-      role: phoneTouch ? "region" : "tabpanel",
-      "aria-labelledby": phoneTouch ? "settings-dialog-title" : "settings-tab-preferences",
+      role: visibleTabs().length < 2 ? "region" : "tabpanel",
+      "aria-labelledby": visibleTabs().length < 2 ? "settings-dialog-title" : "settings-tab-preferences",
     },
     h("div.settings-row", {},
       h("div.settings-row-info", {},
@@ -473,9 +501,15 @@ export function createSettingsDialog({
 
   function renderBody() {
     if (!openState || !bodyHost) return;
-    if (phoneTouch && activeTab !== "preferences") activeTab = "preferences";
+    if (resetBtn) resetBtn.hidden = activeTab === "api-tokens";   // it resets preferences and shortcuts, never tokens
+    if (activeTab === "api-tokens") {
+      if (tokens) return;
+      tokens = createUserTokens(integrations);
+      replace(bodyHost, h("div.settings-panel", { id: "settings-panel-api-tokens", role: "tabpanel", "aria-labelledby": "settings-tab-api-tokens" }, tokens.el));
+      return;
+    }
     const saved = captureBodyFocus();
-    replace(bodyHost, (phoneTouch || activeTab === "preferences") ? renderPreferencesPanel() : renderKeybindingsPanel());
+    replace(bodyHost, activeTab === "preferences" ? renderPreferencesPanel() : renderKeybindingsPanel());
     if (saved) {
       const twin = findByAttr(bodyHost, saved.attr, saved.val);
       if (twin) twin.focus?.();
@@ -485,18 +519,30 @@ export function createSettingsDialog({
 
   /**
    * Open the Settings & Keybindings modal.
-   * @param {{ opener?: any, tab?: "preferences" | "keybindings" }} [opts]
+   * @param {{ opener?: any, tab?: SettingsTab }} [opts]
    */
   function open({ opener = null, tab = "preferences" } = {}) {
     if (openState) close({ restoreFocus: false });
     openState = true;
     phoneTouch = isPhone();
-    activeTab = (!phoneTouch && tab === "keybindings") ? "keybindings" : "preferences";
+    activeTab = visibleTabs().some(([id]) => id === tab) ? tab : "preferences";
     query = "";
     pendingConflict = null;
     stopCapture();
     openerRef = opener;
 
+    resetBtn = h("button.btn", {
+      type: "button",
+      "aria-label": "Reset settings to defaults",
+      "data-action": "reset-settings",
+      style: phoneTouch ? { minHeight: "44px", fontSize: "16px" } : undefined,
+      onclick: () => {
+        stopCapture();
+        pendingConflict = null;
+        onReset();
+        renderBody();
+      },
+    }, "Reset to defaults");
     tabsHost = h("div.settings-tabs", { role: "tablist", "aria-label": "Settings sections" });
     bodyHost = h("div.dbody.settings-body");
     const touchBtnStyle = phoneTouch ? { minHeight: "44px", fontSize: "16px" } : undefined;
@@ -524,18 +570,7 @@ export function createSettingsDialog({
     tabsHost,
     bodyHost,
     h("footer.settings-footer", {},
-      h("button.btn", {
-        type: "button",
-        "aria-label": "Reset settings to defaults",
-        "data-action": "reset-settings",
-        style: touchBtnStyle,
-        onclick: () => {
-          stopCapture();
-          pendingConflict = null;
-          onReset();
-          renderBody();
-        },
-      }, "Reset to defaults"),
+      resetBtn,
       h("button.btn.primary", {
         type: "button",
         "aria-label": "Done",
@@ -552,7 +587,7 @@ export function createSettingsDialog({
     renderTabs();
     renderBody();
 
-    const initialTab = (!phoneTouch && tabsHost.querySelector?.(`[data-settings-tab="${activeTab}"]`)) || dialog;
+    const initialTab = (!tabsHost.hidden && tabsHost.querySelector?.(`[data-settings-tab="${activeTab}"]`)) || dialog;
     trap = trapFocus(dialog, {
       onEscape: () => {
         if (capturingAction) {
@@ -575,7 +610,7 @@ export function createSettingsDialog({
     const nextPhone = isPhone();
     if (nextPhone !== phoneTouch) {
       phoneTouch = nextPhone;
-      if (phoneTouch && activeTab !== "preferences") {
+      if (!visibleTabs().some(([id]) => id === activeTab)) {
         stopCapture();
         pendingConflict = null;
         activeTab = "preferences";

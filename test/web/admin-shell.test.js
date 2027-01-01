@@ -52,7 +52,7 @@ afterEach(() => {
 });
 
 describe("adminShell chrome & navigation", () => {
-  test("renders 6 persistent nav sections, explicit Back to Workspace button, logo staying on ?admin=people, no Home search bar, and mobile drawer toggle", () => {
+  test("renders 7 persistent nav sections, explicit Back to Workspace button, logo staying on ?admin=people, no Home search bar, and mobile drawer toggle", () => {
     const { root, listeners } = setupDom();
     let loggedOut = 0;
     const chrome = adminShell({
@@ -70,7 +70,9 @@ describe("adminShell chrome & navigation", () => {
       "Roles & Permissions",
       "Offboarding",
       "Audit & Compliance",
+      "Integrations (API Tokens & Webhooks)",
     ]);
+    expect(normalizeAdminSection("integrations")).toBe("integrations");
     expect(normalizeAdminSection("bogus")).toBe("people");
     expect(normalizeAdminSection("audit")).toBe("audit");
 
@@ -89,9 +91,9 @@ describe("adminShell chrome & navigation", () => {
     logoutBtn.click();
     expect(loggedOut).toBe(1);
 
-    // 6 nav items in rail, active section has aria-current="page"
+    // 7 nav items in rail, active section has aria-current="page"
     const navItems = chrome.rail.findAll(e => e.hasClass("admin-nav-item"));
-    expect(navItems.length).toBe(6);
+    expect(navItems.length).toBe(7);
     expect(navItems.find(a => a.getAttribute("aria-current") === "page")?.getAttribute("data-admin-nav")).toBe("spaces");
 
     // Mobile drawer toggle opens and Escape closes

@@ -212,6 +212,14 @@ describe("in-place updates", () => {
     viewer.session.canWriteStream = () => false;
     await expect(viewer.overlay.measure(ast())).rejects.toThrow("write access");
     expect(viewer.page.frames).toHaveLength(0);
+    // A saved design's layout, for the comments on it, is for everyone who reads the board: hidden, at the artboard's size.
+    const layout = viewer.overlay.layout(ast(), { width: 50, height: 60 }), hidden = viewer.page.frames[0];
+    hidden.connect();
+    await until(() => hidden.sent.length === 1, "the saved design");
+    expect([hidden.style.visibility, hidden.style.width, hidden.style.height]).toEqual(["hidden", "50px", "60px"]);
+    hidden.reply(1, 77);
+    expect((await layout).find(r => r.nodeId === "a").rect.width).toBe(77);
+    expect([hidden.removed, viewer.overlay.hasLive()]).toEqual([true, false]);
   });
 
   test("an unchanged sync writes no style, arms no timer and serializes nothing", async () => {
@@ -312,6 +320,16 @@ describe("the AST store", () => {
     await store.load(hashes[4]);                                 // the one somebody selects still loads
     for (let i = 0; i < 6; i++) await list();
     expect([calls.length, store.size, store.has(hashes[4])]).toEqual([5, 3, true]);
+  });
+
+  test("a design read once is kept only while there is room; many callers share one fetch", async () => {
+    const blobs = new Map(), hashes = [], calls = [];
+    for (let i = 0; i < 3; i++) { const b = encodeAst(ast("r" + i)), h = await astHash(b); blobs.set(h, b); hashes.push(h); }
+    const store = createAstStore({ fetchAstBytes: async h => { calls.push(h); return blobs.get(h); } }, { limit: 2, inUse: () => new Set(hashes) });
+    await store.read(hashes[0]); await store.read(hashes[1]);
+    const [x, y] = await Promise.all([store.read(hashes[2]), store.read(hashes[2])]);
+    expect(x).toBe(y);
+    expect([calls.length, store.size, ...hashes.map(h => store.has(h))]).toEqual([3, 2, true, true, false]);
   });
 
   test("a failed hash is reported once and asked for once, until someone insists or the link returns", async () => {

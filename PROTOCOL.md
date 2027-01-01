@@ -876,8 +876,10 @@ record.
   element; if it's deleted, clients show the thread at `x, y` marked detached. The room doesn't check the element
   exists (it may not yet).
 - **`nodeId`** (optional, board element anchors only): a string of 1–64 characters naming a node within
-  the host. On thread and move, an invalid value or use on a point or notes anchor is `bad-op`. Use the
-  node's world bounds for the spot or top-right corner when available, otherwise use the host. A deleted
+  the host. On thread and move, an invalid value or use on a point or notes anchor is `bad-op`. When the
+  client knows where the node is laid out, `spot` is fractions of the node's own box **before the host's rotation**
+  (the pin turns with the host), and without a spot the pin sits at the top-right corner of the node's world bounds.
+  Otherwise use the host. A deleted
   host detaches at the saved x, y. Older servers preserve the whole anchor and older clients ignore this
   field as with `spot`. Both `v` and `rv` remain 1.
 - **`spot`** (optional, element anchors only): `{ x, y }`, the place inside the element the pin stays on through move,

@@ -18,9 +18,11 @@ import { MAX_SELECT_IDS } from "../../../core/collab/limits.js";
 /**
  * @param {{ active: string, eds: Record<string, { sel: Set<string>, view: { x: number, y: number, scale: number }, version?: number, doc?: { rev?: any } }>, version(): number }} S
  * @param {{ selection(stream: string, ids: string[]): boolean, layout(o?: { board?: boolean }): void, statusRev?: number }} collab
+ * @param {{ layoutRev?: () => unknown }} [o]  layoutRev: changes whenever an artboard was laid out again or its design
+ *   loaded: layers moved or got names without the board changing
  * @returns {() => void} call once per frame
  */
-export function collabFrame(S, collab) {
+export function collabFrame(S, collab, { layoutRev = () => 0 } = {}) {
   let sent = null, seen = null, refused = null, layoutKey = "", boardSeen = null, docSeen = [];
   return function tick() {
     const stream = S.active, ed = S.eds[stream], sel = ed.sel, view = S.eds.board.view;
@@ -36,10 +38,11 @@ export function collabFrame(S, collab) {
     }
     // Anchors may have moved when either stream's doc (or its rev) changed: threads anchor to board and notes
     // elements. Without docs (tests), when S.version() did.
-    const bd = S.eds.board.doc, nd = S.eds.notes?.doc, k = `${view.x}|${view.y}|${view.scale}|${S.version()}`;
+    const laid = layoutRev();
+    const bd = S.eds.board.doc, nd = S.eds.notes?.doc, k = `${view.x}|${view.y}|${view.scale}|${S.version()}|${laid}`;
     if (k !== layoutKey) {
       layoutKey = k;
-      const board = bd || nd ? `${bd?.rev}|${nd?.rev}` : S.version();
+      const board = bd || nd ? `${bd?.rev}|${nd?.rev}|${laid}` : `${S.version()}|${laid}`;
       const moved = board !== boardSeen || bd !== docSeen[0] || nd !== docSeen[1]; boardSeen = board; docSeen = [bd, nd];
       collab.layout({ board: moved });
     }

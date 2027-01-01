@@ -56,6 +56,7 @@ import { startMove } from "./move.js";
 import { probeMove } from "../../core/move.js";
 import { mountCollab } from "./collab/ui.js";
 import { collabFrame } from "./collab/frame.js";
+import { createArtboardLayouts, nodeBoundsOf, withNode } from "./collab/node-bounds.js";
 import { bottomOverlap } from "./collab/inset.js";
 import { createVideoOverlay } from "./video-overlay.js";
 import { drill, handleAt, handleCursor, handlePoint, handlesFor, parentNodeId, previewDrag, redlines, paintGuides, toggleFlex } from "./artboard-direct.js";
@@ -66,6 +67,8 @@ import {
 import { createAstStore } from "./artboard-store.js";
 import { componentNameOf, nodeCode, nodeCssText } from "./artboard-code.js";
 import { openDialog as openModal } from "./dialogs.js";
+import { createComponentActions } from "./component-actions.js";
+import { createDesignSheet } from "./design-sheet.js";
 import { createOutlineDock } from "./outline-dock.js";
 import { createDesignInspector, exportArtboardCode, isArtboardNodeLocked } from "./design-inspector.js";
 import { artboardOf } from "../../../packages/core/artboard.js";
@@ -137,11 +140,13 @@ const artboardContents = [["starter", "Starter Template"], ["blank", "Blank"]];
  * @param {{ startSession: (o: { mine: string[], onChange: () => void }) => ReturnType<typeof import("../../core/session.js").createSession>,
  *           net: import("../../ports/net.js").Net, board: string, me: { user: string, name: string, role: string | null },
  *           prefs: import("../../ports/storage.js").Storage, theme?: string | null, notice?: string | null,
- *           collab?: ((S: any, o: { jumpTo(p: { x: number, y: number, scale?: number }): void }) => any) | null,
+ *           collab?: ((S: any, o: { jumpTo(p: { x: number, y: number, scale?: number }): void } & Pick<Parameters<typeof import("../../core/collab/port.js").collabPort>[1], "nodeRectOf" | "artboardAst">) => any) | null,
  *           clock: import("../../ports/clock.js").Clock, expAt?: number | null,
  *           relogin?: { href: string, go(): void } | null, onLogout?: (() => void) | null, admin?: any, homeHref?: string | null,
  *           access?: any, newKey?: (() => string) | null, share?: any, move?: any,
  *           aiRuns?: import("../../ports/ai-runs.js").AiRunsPort | null,
+ *           botConfigured?: (() => Promise<boolean>) | null,
+ *           integrations?: import("../../ports/integrations.js").UserIntegrations | null,
  *           versions?: import("../../ports/versions.js").VersionsPort | null, trashShown?: () => boolean,
  *           boardTitle?: string | null, getBoardTitle?: (() => Promise<any>) | null,
  *           renameBoard?: ((title: string) => Promise<any>) | null }} o
@@ -157,7 +162,7 @@ const artboardContents = [["starter", "Starter Template"], ["blank", "Blank"]];
  *   homeHref: where the top bar's Home link goes (the Home screen); null = no link (dev rooms).
  * @returns {{ S: any, ui: any, net: any, collab: any, port: any, setTheme(t: string): void, openDialog(d: string): void, openShare(): any, setPanel(op: any): void, startComment(p: { x: number, y: number }): void }}
  */
-export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = null, notice = null, collab: collabPort = null, clock, expAt = null, relogin = null, onLogout = null, admin = null, homeHref = null, access = null, newKey = null, share = null, move = null, aiRuns = null, versions = null, trashShown = () => false, boardTitle = null, getBoardTitle = null, renameBoard = null }) {
+export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = null, notice = null, collab: collabPort = null, clock, expAt = null, relogin = null, onLogout = null, admin = null, homeHref = null, access = null, newKey = null, share = null, move = null, aiRuns = null, botConfigured = null, versions = null, integrations = null, trashShown = () => false, boardTitle = null, getBoardTitle = null, renameBoard = null }) {
   if (!clock || typeof clock.now !== "function" || typeof clock.mono !== "function") throw new Error("mountApp: the clock port is required");
   const get = k => { try { return prefs.get(k); } catch { return null; } };
   const put = (k, v) => { try { prefs.set(k, v); } catch {} };
@@ -176,7 +181,6 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     panel: parsePanel(get("plenary.panel")), drawer: null, sheet: null, dialog: null, colorPicker: null, colorPickerState: { h: null, mode: "hex" }, library: loadLibrary(prefs),
     ribbon: { pinnedOpen: false, manualCollapsed: false, showAll: false, lastSelSig: "" },
     designChromeHidden: false,
-    outlineTab: /** @type {"outline" | "tokens" | "design-md"} */ ("outline"),
     localView: { soloLayerId: null, activeViewId: null },
     // Inspect: a person who can't edit looks inside one artboard at a time. `id` is the one in focus, the only live one.
     inspect: { on: false, id: /** @type {string | null} */ (null) },
@@ -213,7 +217,9 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   // user's stored one. Before the first welcome it is the sign-in's user.
   const mineKeyOf = user => `plenary.mine.${board}.${user}`;
   const mineKey = mineKeyOf(me.user);
-  let chromeDirty = true, syncMove = () => {};
+  // designDirty: the design panels changed by themselves and only they redraw. designStale: a design loaded or was laid
+  // out again, so whatever shows one redraws if its key says so.
+  let chromeDirty = true, designDirty = false, designStale = false, syncMove = () => {};
   if (move && (typeof move.port?.options !== "function" || typeof move.clock?.mono !== "function")) throw new TypeError("mountApp: move must be { port: MovePort, clock, newKey? }");
   const isNarrowPhone = () => matchMedia("(max-width: 640px)").matches;
   const isPhone = () => isNarrowPhone() || matchMedia("(max-width: 1023px)").matches;
@@ -298,13 +304,14 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
       if (designsInUse.rev !== doc.rev) designsInUse = { rev: doc.rev, hashes: new Set(doc.live().flatMap(el => artboardOf(el)?.astSha256 ?? [])) };
       return designsInUse.hashes;
     },
-    onChange: () => { dirty = true; chromeDirty = true; },
+    onChange: () => { dirty = true; designStale = true; },
     onError: (hash, error) => {
       console.error("Cannot load artboard design", hash, error);
       toast("Could not load an artboard design. " + (error?.message ?? error), 5000);
     },
   });
-  const artboards = createArtboardOverlay($("#canvas"), S, () => { dirty = true; chromeDirty = true; }, document, { store: astStore });
+  let artboardLayout = 0;   // bumps when what an artboard shows was laid out again: its comment pins follow
+  const artboards = createArtboardOverlay($("#canvas"), S, () => { artboardLayout++; dirty = true; designStale = true; }, document, { store: astStore });
   const getArtboardAst = id => {
     const hash = getArtboardHash(id);
     if (!hash) return null;
@@ -316,6 +323,12 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     return ast;
   };
   const getArtboardHash = id => artboardOf(S.eds.board.doc.get(id))?.astSha256 ?? null;
+  /** An artboard's design, or why there is none to show yet; asks for it. @param {string} id @returns {import("./component-actions.js").AstState} */
+  const getAstState = id => {
+    const ast = getArtboardAst(id), hash = getArtboardHash(id);
+    if (ast && hash) return { status: "ready", ast, hash };
+    return { status: hash && astStore.failed.has(hash) ? "failed" : "loading", ast: null, hash };
+  };
   const selectCanvasElement = elId => {
     nodeSelection = null;
     const B = S.eds.board;
@@ -424,7 +437,10 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   const duplicateSelected=()=>{ const ids=selectedNodeIds(); return applyNodes((d,p)=>duplicateNodes(d,ids,p),{select:true}); };
   const deleteSelected=()=>{ const ids=selectedNodeIds(); return applyNodes((d,p)=>deleteNodes(d,ids,p)); };
   const shiftSelected=step=>{ const ids=selectedNodeIds(); return applyNodes((d,p)=>shiftNodes(d,ids,step,p)); };
+  const canMakeComponent=()=>canEditNode() && innerSelected() && !extraNodeIds().length && nodeSelection.ast.nodes[nodeSelection.row.nodeId]?.type!=="instance"
+    && S.eds.board.doc.editable(nodeSelection.el) && !isArtboardNodeLocked(nodeSelection.ast,nodeSelection.row.nodeId);
   function makeComponentSelected() {
+    if (!nodeSelection) { toast("Select a layer inside an artboard first"); return; }
     const {ast,row}=nodeSelection, node=ast.nodes[row.nodeId];
     if (extraNodeIds().length) { toast("Select one layer to make a component"); return; }
     if (node.type==="instance") { toast("This is already a component instance"); return; }
@@ -554,9 +570,12 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     else { B.cancelCamera(); B.view = { ...B.view, ...target }; B.changed(); S.syncView("board"); }
     chromeDirty = true;
   };
-  const port = collabPort ? collabPort(S, { jumpTo }) : null;
+  // Comments on layers, for everyone who reads them: a commenter has no live artboard to ask.
+  const layouts = createArtboardLayouts({ overlay: artboards, read: astStore.read, doc: () => S.eds.board.doc, changed: () => { artboardLayout++; dirty = true; } });
+  S.onStatus?.(status => { if (status === "live") layouts.retry(); });
+  const port = collabPort ? collabPort(S, { jumpTo, nodeRectOf: nodeBoundsOf(artboards, () => S.eds.board.doc, layouts), artboardAst: getArtboardAst }) : null;
   // The clock port (C-6) and the frame scheduler.
-  const collab = port ? mountCollab({ aiRuns, prefs, board, root: $("#canvas"), canvasOverlay: overlay, port, theme: ui.theme, clock, frame: fn => requestAnimationFrame(fn),
+  const collab = port ? mountCollab({ aiRuns, botConfigured, prefs, board, root: $("#canvas"), canvasOverlay: overlay, port, theme: ui.theme, clock, frame: fn => requestAnimationFrame(fn),
     view: { toScreen: p => S.eds.board.toScreen(p), toWorld: p => S.eds.board.toWorld(p), get scale() { return S.eds.board.view.scale; }, maxScale: ZOOM_MAX },
     // A cluster that can't zoom apart lists its threads in the comments drawer (the phone's sheet): show it.
     onList: which => { if (isPhone()) setSheet(which); else { ui.drawer = which; chromeDirty = true; } },
@@ -586,7 +605,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   if (collab) collab.showDrawer("comments");
   const worldAt = p => S.eds.board.toWorld(p);
   // Selection presence and pin layout, once per frame (./collab/frame.js).
-  const collabTick = collab ? collabFrame(/** @type {any} */ (S), collab) : () => {};
+  const collabTick = collab ? collabFrame(/** @type {any} */ (S), collab, { layoutRev: () => `${artboardLayout}|${astStore.revision}` }) : () => {};
   // A comment on the element under the point, else on that spot. A pen or highlighter stroke in the notes marks what it
   // is drawn on, so the comment goes on the element under the stroke; on the stroke itself only where there is none.
   /** @param {{ x: number, y: number }} p @param {string} [pointerType] */
@@ -596,7 +615,12 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     const note = hitTest(n.doc, w, n.tol(pointerType), { skip: el => el.type === "freedraw" });
     const hitB = note ? null : hitTest(b.doc, w, b.tol(pointerType)), hitN = note ?? (hitB ? null : hitTest(n.doc, w, n.tol(pointerType)));
     const el = hitN ?? hitB, on = el ? { stream: hitN ? "notes" : "board", element: isLabel(el) && el.containerId ? el.containerId : el.id } : null;
-    collab.startComment(w, on);
+    const hit = hitB ? artboards.hit(p) : null;
+    if (!on || on.stream !== "board" || hit?.el.id === on.element || !artboardOf(b.doc.get(on.element))) { collab.startComment(w, withNode(on, hit)); return; }
+    // No live artboard under the point (a commenter, zoomed out, or ink over it): its saved design says which layer it is.
+    const named = found => (found && "nodeId" in (withNode(on, { el: { id: on.element }, row: found }) ?? {}) ? found : null), found = layouts.nodeAt(on.element, w);
+    if (found instanceof Promise) collab.startComment(w, on, { layer: found.then(named) });
+    else collab.startComment(w, withNode(on, found && { el: { id: on.element }, row: found }));
   }
   /** Why this person can't comment now, "" when they can: the one rule for every way in (session.js commentProblem). */
   const whyNotComment = () => (collab ? S.commentProblem()?.message ?? "" : "This board has no comments.");
@@ -925,6 +949,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     chromeDirty = true;
   }
   const settingsDialog = createSettingsDialog({
+    integrations,
     host: document.body,
     doc: document,
     getSettings: () => userSettings,
@@ -3406,7 +3431,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
           "aria-label": "Selected shape actions",
           onclick: e => { if (e.target === e.currentTarget) openSelectionActionSheet({ opener: e.currentTarget }); },
         },
-          dcMobile ? h("button.tb", { title: "Design", "aria-label": "Design", "aria-haspopup": "dialog", "data-action": "design", onclick: e => { setSheet("design", { opener: e?.currentTarget }); } },
+          dcMobile ? h("button.tb", { title: "Design", "aria-label": "Design", "aria-haspopup": "dialog", "data-action": "design", onclick: e => { openDesignSheet("inspector", e?.currentTarget); } },
             h("span.ic", {}, icon("sliders", { size: 18 }))) : null,
           h("button.tb", { title: "Color & Style", "aria-label": "Color", "aria-haspopup": "dialog", "data-action": "color", onclick: e => { ui.colorPicker = "strokeColor"; setSheet("panel", { opener: e?.currentTarget }); } },
             h("span.sel-swatch-dot", { style: { background: safeColor(selColor) } })),
@@ -3696,7 +3721,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
       el.replaceChildren();
       return;
     }
-    if ((ui.sheet === "rename" || ui.sheet === "panel" || ui.sheet === "design") && busy(el)) return false;
+    if ((ui.sheet === "rename" || ui.sheet === "panel") && busy(el)) return false;
     if (ui.sheet !== "panel") cancelActiveSampler();
     if (bd) bd.hidden = false;
     el.setAttribute?.("role", "dialog");
@@ -3715,9 +3740,15 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
             h("button.btn.sheet-action", { disabled: !edits, "data-action": "media", "aria-label": "Insert photo or video", onclick: () => { openPicker(); setSheet(null, { restore: false }); } }, icon("image", { size: 18 }), "Photo / Video"))
         : null;
       const gridOn = Boolean(S.eds.board.grid);
-      body = h("div.scroll", {}, quickActions, h("div.tool-grid", {}, [...TOP_OF_MORE[S.role] ?? [], ...toolsFor(S.role).map(t => t.id)].filter((id, i, all) => all.indexOf(id) === i).map(T).map(t => h("button.tb" + (toolOn(t.id) ? ".on" : ""), { disabled: t.id !== "hand" && !may, "data-tool": t.id, "aria-label": phoneToolName(t), "aria-pressed": String(toolOn(t.id)), onclick: () => { pickTool(t.id); if (t.id === "image") openPicker(); setSheet(null, { restore: false }); } }, h("span.ic", {}, icon(t.id, { size: 20 })), t.name)),
+      const newArtboards = S.role === "presenter"
+        ? h("div.sheet-presets", { role: "group", "aria-label": "New UI Artboard" },
+            h("div.sheet-presets-lab", {}, "+ New UI Artboard"),
+            UI_ARTBOARD_PRESETS.map(p => h("button.btn.sheet-action", { type: "button", disabled: !edits, "data-artboard-preset": p.id, "aria-label": `New UI Artboard: ${p.label}`, onclick: () => { insertNewUiArtboard(p); setSheet(null, { restore: false }); } }, icon(p.icon, { size: 18 }), p.label)))
+        : null;
+      body = h("div.scroll", {}, quickActions, newArtboards, h("div.tool-grid", {}, [...TOP_OF_MORE[S.role] ?? [], ...toolsFor(S.role).map(t => t.id)].filter((id, i, all) => all.indexOf(id) === i).map(T).map(t => h("button.tb" + (toolOn(t.id) ? ".on" : ""), { disabled: t.id !== "hand" && !may, "data-tool": t.id, "aria-label": phoneToolName(t), "aria-pressed": String(toolOn(t.id)), onclick: () => { pickTool(t.id); if (t.id === "image") openPicker(); setSheet(null, { restore: false }); } }, h("span.ic", {}, icon(t.id, { size: 20 })), t.name)),
         S.role === "annotator" ? h("button.tb", { "aria-haspopup": "dialog", "aria-label": "Style and properties", onclick: () => setSheet("panel") }, h("span.ic", {}, icon("panel", { size: 20 })), "Style") : null,
         canRenameBoard() ? h("button.tb", { "aria-label": "Rename board", onclick: e => { startBoardRename(e?.currentTarget ?? null); } }, h("span.ic", {}, icon("edit", { size: 20 })), "Rename") : null,
+        canDesignSheet() ? h("button.tb", { type: "button", "aria-haspopup": "dialog", "aria-label": "Design", title: "Outline, components, tokens and DESIGN.md", "data-action": "design-sheet", onclick: () => openDesignSheet(designInspector.resolveTarget() ? "inspector" : "outline") }, h("span.ic", {}, icon("sliders", { size: 20 })), "Design") : null,
         S.role === "presenter" ? [
           h("button.tb", { disabled: !edits, "aria-haspopup": "dialog", onclick: () => openDialog("mermaid") }, h("span.ic", {}, icon("mermaid", { size: 20 })), "Mermaid"),
           h("button.tb", { disabled: !edits, "aria-label": "Insert swimlane", title: "Insert swimlane", onclick: () => { insertSwimlane(); setSheet(null, { restore: false }); } }, h("span.ic", {}, icon("frame", { size: 20 })), "Swimlane"),
@@ -3753,7 +3784,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
         onBoard: actionSheetCtx?.empty === true,
         selected,
         actions: {
-          openDesign: () => { setSheet("design"); chromeDirty = true; },
+          openDesign: () => openDesignSheet("inspector"),
           duplicate: () => { S.act(targetStream, x => x.cloneSelection(20, 20)); chromeDirty = true; },
           del: () => { S.act(targetStream, x => x.deleteIds([...x.sel])); chromeDirty = true; },
           copyLink: () => copyElementDeepLink(selected, hitEl),
@@ -3800,63 +3831,13 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
       body = renameSheet.root;
       initialFocus = renameSheet.input;
     } else if (ui.sheet === "design") {
-      const dcDesign = designChromeState();
-      const target = dcDesign.mobileSheet ? designInspector.resolveTarget() : null;
-      if (!target) {
+      if (!canDesignSheet()) {
         setSheet(null, { restore: false });
         return;
       }
-      const isArt = target.kind === "artboard-node" || target.kind === "artboard-el";
-      const tokens = S.eds.board.doc.appState?.herdr?.tokens ?? null;
-      const commitArt = transform => {
-        if (!S.canWriteStream("board")) return;
-        const el = S.eds.board.doc.get(target.el.id);
-        if (!el || el.isDeleted || el.locked) return;
-        const latestAst = getArtboardAst(target.el.id);
-        const latestHash = getArtboardHash(target.el.id);
-        const base = latestAst && latestHash ? latestAst : target.ast;
-        const hash = latestAst && latestHash ? latestHash : target.hash;
-        if (!base || !hash) return;
-        writeAst({ id: target.el.id, base, hash, nodeId: target.node?.id }, transform).then(
-          () => { chromeDirty = true; dirty = true; },
-          err => toast(err?.message ?? String(err), 4000),
-        );
-      };
-      const commitNat = mutate => {
-        if (target.locked || !S.canWriteStream("board")) return;
-        S.act("board", ed => ed.transact(tx => { const x = tx.get(target.el.id); if (x && !x.locked) mutate(x); }));
-        chromeDirty = true;
-        dirty = true;
-      };
-      body = renderMobileDesignSheet({
-        target,
-        tokens,
-        disabled: target.locked || !S.canWriteStream("board"),
-        onApplyFill: val => isArt
-          ? commitArt((b, p) => updateNodeStyle(b, target.node.id, { fill: val }, p))
-          : commitNat(x => { x.backgroundColor = val; }),
-        onApplyText: txt => isArt
-          ? commitArt((b, p) => updateNodeProps(b, target.node.id, { text: txt }, p))
-          : commitNat(x => { x.text = txt; x.originalText = txt; }),
-        onApplyRadius: rad => isArt
-          ? commitArt((b, p) => updateNodeStyle(b, target.node.id, { radius: { topLeft: rad, topRight: rad, bottomRight: rad, bottomLeft: rad } }, p))
-          : commitNat(x => { x.customData = { ...(x.customData ?? {}), style: { ...(x.customData?.style ?? {}), radii: [rad, rad, rad, rad] } }; }),
-        onApplyVariant: variant => isArt && target.node?.type === "instance"
-          ? commitArt((b, p) => setInstanceVariant(b, target.node.id, variant, p))
-          : undefined,
-        onCopyCode: isArt && target.ast ? async () => {
-          try {
-            const title = artboardOf(target.el)?.title || "Artboard";
-            const code = exportArtboardCode(target.ast, tokens, "react", { title });
-            const clip = globalThis.navigator?.clipboard;
-            if (!clip || typeof clip.writeText !== "function") throw new Error("Clipboard unavailable");
-            await clip.writeText(code);
-            toast("Copied React + Tailwind", 1800);
-          } catch (err) {
-            toast(`Export failed: ${err instanceof Error ? err.message : String(err)}`, 4000);
-          }
-        } : undefined,
-      });
+      if (el.contains(designSheet.el)) return designSheet.render();   // in place: its scrolling, drafts and pickers stay
+      designSheet.render();
+      body = designSheet.el;
     } else if (ui.sheet === "panel") body = h("div.scroll", {}, panelNodes(true));
     else body = [h("div.tabs", { style: { justifyContent: "center" } }, drawerTabs("sheet")), h("div.scroll", {}, drawerBody(ui.sheet))];
     replace(el, sheetHandle(el), body);
@@ -3887,9 +3868,10 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     if (ui.panel.mode === "tabs") return secs.find(s => s.active)?.id ?? secs[0]?.id ?? "properties";
     return secs.some(s => s.id === ui.panel.tab) ? ui.panel.tab : (secs[0]?.id ?? "properties");
   };
-  const designChromeState = () => {
+  /** @param {"artboard"} [kind]  answer as if this were selected */
+  const designChromeState = kind => {
     const sel = S.eds.board.selected().filter(e => !isLabel(e));
-    const selectionKind = designSelectionKind({ selectedElements: sel, hasArtboardNode: Boolean(nodeSelection) });
+    const selectionKind = kind ?? designSelectionKind({ selectedElements: sel, hasArtboardNode: Boolean(nodeSelection) });
     return designChromeVisibility({
       workspaceMode: ui.workspaceMode,
       effectiveRole: S.effective,
@@ -3902,6 +3884,9 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
       toggledHidden: ui.designChromeHidden,
     });
   };
+  /** May this page open the Design Sheet? With or without a selection: the board's outline and tokens need none. */
+  const canDesignSheet = () => designChromeState("artboard").mobileSheet;
+  const openDesignSheet = (tab, opener = null) => { designSheet.show(tab); setSheet("design", { opener }); };
   const isRibbonExpanded = () => {
     syncRibbonSelection();
     const { count } = selectionInfo();
@@ -3943,8 +3928,18 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     ui.ribbon.showAll = !ui.ribbon.showAll;
     chromeDirty = true;
   };
+  const designChanged = () => { designDirty = true; dirty = true; };
+  const componentActions = createComponentActions({ session: S, getAstState, writeAst, getNodeSelection: () => nodeSelection, toast, readAst: astStore.read, onChange: designChanged, canEdit: canEditNode });
   const outlineDock = createOutlineDock({
     session: S,
+    getAstState,
+    components: componentActions,
+    makeComponent: makeComponentSelected,
+    canMakeComponent,
+    newArtboard: preset => insertNewUiArtboard(UI_ARTBOARD_PRESETS.find(p => p.id === preset.id)),
+    artboardPresets: UI_ARTBOARD_PRESETS,
+    prefs,
+    canvas,
     getAst: getArtboardAst,
     getAstHash: getArtboardHash,
     getNodeSelection: () => nodeSelection,
@@ -3952,7 +3947,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     selectArtboardNode: selectCanvasArtboardNode,
     writeAst,
     onHide: () => { ui.designChromeHidden = true; chromeDirty = true; },
-    onChange: () => { chromeDirty = true; dirty = true; },
+    onChange: designChanged,
     toast,
   });
   const designInspector = createDesignInspector({
@@ -3960,14 +3955,87 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     getAst: getArtboardAst,
     getAstHash: getArtboardHash,
     getNodeSelection: () => nodeSelection,
-    setNodeSelection: next => { nodeSelection = next; chromeDirty = true; dirty = true; },
+    setNodeSelection: next => { nodeSelection = next; designChanged(); },
+    components: componentActions,
+    makeComponent: makeComponentSelected,
+    canMakeComponent,
+    copyCss: target => copyNodeCode(target, "css"),
+    nodeRectOf: (elId, nodeId) => artboards.nodeRectOf("board", elId, nodeId),
     writeAst,
     prefs,
     canvas,
     onHide: () => { ui.designChromeHidden = true; chromeDirty = true; },
-    onChange: () => { chromeDirty = true; dirty = true; },
+    onChange: designChanged,
     toast,
   });
+  /** The Design Sheet's large controls for what is selected. @param {any} target */
+  function mobileQuickControls(target) {
+    const isArt = target.kind === "artboard-node" || target.kind === "artboard-el";
+    const tokens = S.eds.board.doc.appState?.herdr?.tokens ?? null;
+    const commitArt = transform => {
+      if (!canEditNode() || !target.node) return;
+      const el = S.eds.board.doc.get(target.el.id);
+      if (!el || el.isDeleted || el.locked) return;
+      const latestAst = getArtboardAst(target.el.id);
+      const latestHash = getArtboardHash(target.el.id);
+      const base = latestAst && latestHash ? latestAst : target.ast;
+      const hash = latestAst && latestHash ? latestHash : target.hash;
+      if (!base || !hash) return;
+      writeAst({ id: target.el.id, base, hash, nodeId: target.node?.id }, transform).then(
+        designChanged,
+        err => toast(err?.message ?? String(err), 4000),
+      );
+    };
+    const commitNat = mutate => {
+      if (target.locked || !canEditNode()) return;
+      S.act("board", ed => ed.transact(tx => { const x = tx.get(target.el.id); if (x && !x.locked) mutate(x); }));
+      designChanged();
+    };
+    // The editor's own text edit: it measures the text again.
+    const commitText = txt => {
+      if (target.locked || !canEditNode()) return;
+      if (!txt.trim()) { toast("Text can't be empty", 3000); designChanged(); return; }
+      S.act("board", ed => { ed.text = { id: target.el.id, value: txt, isNew: false }; ed.commitText(); });
+      designChanged();
+    };
+    return renderMobileDesignSheet({
+      target,
+      tokens,
+      disabled: target.locked || !canEditNode(),
+      onApplyFill: val => isArt
+        ? commitArt((b, p) => updateNodeStyle(b, target.node.id, { fill: val }, p))
+        : commitNat(x => {
+            x.backgroundColor = val;
+            // A stored fill (a gradient) is painted over the background: a flat color takes its place.
+            if (x.customData?.style?.fill !== undefined) {
+              const { fill: _, ...style } = x.customData.style;
+              x.customData = { ...x.customData, style };
+            }
+          }),
+      onApplyText: txt => isArt
+        ? commitArt((b, p) => updateNodeProps(b, target.node.id, target.node.type === "input" ? { label: txt } : { text: txt }, p))
+        : commitText(txt),
+      onApplyRadius: rad => isArt
+        ? commitArt((b, p) => updateNodeStyle(b, target.node.id, { radius: { topLeft: rad, topRight: rad, bottomRight: rad, bottomLeft: rad } }, p))
+        : commitNat(x => { x.customData = { ...(x.customData ?? {}), style: { ...(x.customData?.style ?? {}), radii: [rad, rad, rad, rad] } }; }),
+      onApplyVariant: variant => isArt && target.node?.type === "instance"
+        ? commitArt((b, p) => setInstanceVariant(b, target.node.id, variant, p))
+        : undefined,
+      onCopyCode: isArt && target.ast ? async () => {
+        try {
+          const title = artboardOf(target.el)?.title || "Artboard";
+          const code = exportArtboardCode(target.ast, tokens, "react", { title });
+          const clip = globalThis.navigator?.clipboard;
+          if (!clip || typeof clip.writeText !== "function") throw new Error("Clipboard unavailable");
+          await clip.writeText(code);
+          toast("Copied React + Tailwind", 1800);
+        } catch (err) {
+          toast(`Export failed: ${err instanceof Error ? err.message : String(err)}`, 4000);
+        }
+      } : undefined,
+    });
+  }
+  const designSheet = createDesignSheet({ inspector: designInspector, dock: outlineDock, quickControls: mobileQuickControls, onChange: designChanged });
   const panelNodes = (inSheet = false) => renderPanel(null, {
     session: editSession, state: ui.panel, h, inSheet, workspaceMode: ui.workspaceMode, library: ui.library, setLibrary, setState: setPanel,
     prefs, canvas, clock, colorPicker: ui.colorPicker, colorPickerState: ui.colorPickerState,
@@ -4040,6 +4108,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
 
   // The chrome is a set of parts, each rebuilt only when what it shows changes (C-2, C-8). Two triggers:
   //   chromeDirty  a local action (click, key, tool, resize, a session event): every part rebuilds, at once.
+  //   designDirty  the dock, the inspector or the Design Sheet changed something of its own: they rebuild, at once.
   //   a part key   what that part shows, computed at most every CHROME_MS while anything moved (S.version(), the
   //                connection): incoming ops, a pan or a zoom leave every key alone, so nothing rebuilds.
   // Keys read per-revision memos (notesInfo, boardInfo), never a scan per frame. ui.rebuilds counts rebuilds per part.
@@ -4060,7 +4129,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   // Don't rebuild a panel or drawer the user is typing in.
   const busy = el => el.contains(document.activeElement) && /^(INPUT|TEXTAREA)$/.test(document.activeElement?.tagName);
   // What every part depends on from the page and the session (a change rebuilds them all, as chromeDirty does).
-  const envKey = () => [S.role, S.effective, S.readOnly, S.may(), S.canWriteStream("board"), S.tool, ui.review, whyNotComment(), S.active, S.toolLock(), ui.theme, ui.workspaceMode, ui.timelineExpanded, isPhone(), isNarrowPhone(), isCompactPhone(), JSON.stringify(ui.panel), ui.ribbon.pinnedOpen, ui.ribbon.manualCollapsed, ui.ribbon.showAll, ui.designChromeHidden, ui.outlineTab, Boolean(nodeSelection), nodeSelection?.el?.id ?? "", nodeSelection?.row?.nodeId ?? "", extraNodeIds().join(","), ui.inspect.on, ui.inspect.id, inspectSel?.row.nodeId ?? "", ui.drawer, ui.sheet, ui.dialog, ui.colorPicker, ui.library.length, S.canShare, canMove(), currentBoardTitle ?? "", ui.renamingBoard, serverCanRename, S.eds.board.grid, boardModeration().locked, ui.localView.soloLayerId ?? "", ui.localView.activeViewId ?? ""].join("|");
+  const envKey = () => [S.role, S.effective, S.readOnly, S.may(), S.canWriteStream("board"), S.tool, ui.review, whyNotComment(), S.active, S.toolLock(), ui.theme, ui.workspaceMode, ui.timelineExpanded, isPhone(), isNarrowPhone(), isCompactPhone(), JSON.stringify(ui.panel), ui.ribbon.pinnedOpen, ui.ribbon.manualCollapsed, ui.ribbon.showAll, ui.designChromeHidden, Boolean(nodeSelection), nodeSelection?.el?.id ?? "", nodeSelection?.row?.nodeId ?? "", extraNodeIds().join(","), ui.inspect.on, ui.inspect.id, inspectSel?.row.nodeId ?? "", ui.drawer, ui.sheet, ui.dialog, ui.colorPicker, ui.library.length, S.canShare, canMove(), currentBoardTitle ?? "", ui.renamingBoard, serverCanRename, S.eds.board.grid, boardModeration().locked, ui.localView.soloLayerId ?? "", ui.localView.activeViewId ?? ""].join("|");
   const notesRowsKey = () => {
     const { notes, labels } = notesInfo(S.eds.notes.doc);
     return JSON.stringify([notes.length, S.mine.size, notes.slice(0, 200).map(e => [e.id, e.text ?? labels.get(e.id)?.text ?? "", e.backgroundColor, e.strokeColor, S.isMine(e.id)])]);
@@ -4141,7 +4210,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
         if (ui.sheet === "panel") return panelKey();
         if (ui.sheet === "tools") return `${S.eds.board.grid}|${canRenameBoard()}`;
         if (ui.sheet === "rename") return `rename:${currentBoardTitle ?? ""}`;
-        if (ui.sheet === "design") return `design:${S.eds.board.doc.rev}:${JSON.stringify(S.eds.board.doc.appState?.herdr?.tokens ?? null)}:${[...S.eds.board.sel].join(",")}:${nodeSelection?.row?.nodeId ?? ""}`;
+        if (ui.sheet === "design") return `design:${designSheet.key()}`;
         if (ui.sheet === "actions") {
           const { stream: st, selected } = resolveActionSheetSelection();
           const ids = selected.map(e => `${e.id}:${e.locked ? 1 : 0}:${(e.groupIds ?? []).length}:${e.type}`);
@@ -4152,9 +4221,9 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
       build: sheetView,
     },
     dialogs: { key: () => (ui.dialog === "export" ? `${S.eds.board.doc.rev}|${JSON.stringify(ui.export)}` : ui.dialog === "embed" ? `embed|${ui.embed.error}` : `${ui.mermaid.elbow}`), build: dialogs },
-    designDock: { key: () => { const dc = designChromeState(); return dc.dock ? `1:${outlineDock.getTab()}:${S.eds.board.doc.rev}:${JSON.stringify(S.eds.board.doc.appState?.herdr?.tokens ?? null)}:${S.settingsRefused.length}:${[...S.eds.board.sel].join(",")}:${nodeSelection?.el?.id ?? ""}:${nodeSelection?.row?.nodeId ?? ""}:${astStore.revision}` : "0"; }, build: buildDesignDock },
-    designInspector: { key: () => { const dc = designChromeState(); return dc.inspector ? `1:${S.eds.board.doc.rev}:${JSON.stringify(S.eds.board.doc.appState?.herdr?.tokens ?? null)}:${[...S.eds.board.sel].join(",")}:${nodeSelection?.el?.id ?? ""}:${nodeSelection?.row?.nodeId ?? ""}:${astStore.revision}` : "0"; }, build: buildDesignInspector },
-    inspect: { key: () => (ui.inspect.on ? `${ui.inspect.id ?? ""}:${inspectSel?.row.nodeId ?? ""}:${S.eds.board.doc.rev}:${astStore.revision}` : ""), build: buildInspect },
+    designDock: { key: () => (designChromeState().dock ? `1:${outlineDock.key()}` : "0"), build: buildDesignDock },
+    designInspector: { key: () => (designChromeState().inspector ? `1:${designInspector.key()}` : "0"), build: buildDesignInspector },
+    inspect: { key: () => (ui.inspect.on ? `${ui.inspect.id ?? ""}:${inspectSel?.row.nodeId ?? ""}:${S.eds.board.doc.rev}:${astStore.revision}:${artboardLayout}` : ""), build: buildInspect },
   };
   const keys = {};
   function buildPanel() {
@@ -4205,15 +4274,13 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
       return true;
     }
     if (!outlineDockEl) {
-      outlineDockEl = h("aside.outline-dock", { id: "outlineDock", "data-design-dock": "1", "aria-label": "Outline and design tokens" });
-      outlineDockEl.id = "outlineDock";
+      outlineDockEl = h("aside.outline-dock", { id: "outlineDock", "data-design-dock": "1", "aria-label": "Outline, components and design tokens" });
+      outlineDockEl.addEventListener("focusout", () => { designStale = true; });   // a redraw its field held back
       $(".main")?.append(outlineDockEl);
     } else if (!outlineDockEl.parentNode) {
       $(".main")?.append(outlineDockEl);
     }
-    if (busy(outlineDockEl)) return false;
-    outlineDock.render(outlineDockEl);
-    return true;
+    return outlineDock.render(outlineDockEl);
   }
   function buildDesignInspector() {
     const dc = designChromeState();
@@ -4223,14 +4290,12 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     }
     if (!designInspectorEl) {
       designInspectorEl = h("aside.design-inspector", { id: "designInspector", "data-design-inspector": "1", "aria-label": "Design inspector" });
-      designInspectorEl.id = "designInspector";
+      designInspectorEl.addEventListener("focusout", () => { designStale = true; });
       $(".main")?.append(designInspectorEl);
     } else if (!designInspectorEl.parentNode) {
       $(".main")?.append(designInspectorEl);
     }
-    if (busy(designInspectorEl)) return false;
-    designInspector.render(designInspectorEl);
-    return true;
+    return designInspector.render(designInspectorEl);
   }
   const copyText = async (text, label) => {
     try {
@@ -4278,27 +4343,28 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     // Countdowns (the cap's retry, the sign-in's expiry) tick once a second; playback every frame (its key buckets it).
     const ticking = expAt != null || S.limitedNextTry != null ? Math.floor(clock.now() / 1000) : "";
     const gate = [S.version(), S.status, S.pending, S.online, S.congested, S.limited, S.limitedNextTry, ticking, S.eds.board.play ? now : ""].join("|");
-    if (!chromeDirty && gate === gateKey) return;
+    if (!chromeDirty && !designDirty && !designStale && gate === gateKey) return;
     const dcNow = designChromeState(), designChrome = dcNow.visible ? "open" : "closed";
     if (shownDesignChrome !== designChrome) {
       shownDesignChrome = designChrome;
       document.body?.setAttribute?.("data-design-chrome", designChrome);
     }
-    if (ui.sheet === "design" && !dcNow.mobileSheet) {
+    if (ui.sheet === "design" && !canDesignSheet()) {
       setSheet(null, { restore: false });
     }
     checkReview();
     if (chromeHeld) return;                                   // a press on the chrome: don't swap the button under it
     // Why: throttle mid-drag and incoming remote-op chrome rebuilds to CHROME_MS (250 ms), while
     // discrete local UI clicks (`chromeDirty && !S.gesture`) bypass throttling for instant feedback.
-    if ((S.gesture || !chromeDirty) && now - chromeAt < CHROME_MS) return;
+    if ((S.gesture || !(chromeDirty || designDirty || designStale)) && now - chromeAt < CHROME_MS) return;
     const env = envKey(), force = chromeDirty || env !== keys.env;
-    chromeDirty = false; gateKey = gate; chromeAt = now; keys.env = env;
+    const own = designDirty ? new Set(["designDock", "designInspector", ...(ui.sheet === "design" ? ["sheet"] : [])]) : null;
+    chromeDirty = designDirty = designStale = false; gateKey = gate; chromeAt = now; keys.env = env;
     const held = pendingFocus ?? captureFocus(chromeRoots());
     pendingFocus = null;
     for (const [name, part] of Object.entries(parts)) {
       const k = part.key();
-      if (!force && k === keys[name]) continue;
+      if (!force && !own?.has(name) && k === keys[name]) continue;
       if (part.build() === false) { keys[name] = undefined; continue; }   // busy: try again later
       keys[name] = k; rebuilds[name]++;
     }

@@ -20,6 +20,8 @@ export function createAstStore(session, { limit = 64, failedLimit = 128, inUse =
   const failed = new Map();
   /** @type {Map<string, Promise<Ast>>} */
   const pending = new Map();
+  /** @type {Map<string, Promise<Ast>>} reads that nothing keeps */
+  const reading = new Map();
   let revision = 0;
 
   function keep(map, key, value, max) {
@@ -65,6 +67,8 @@ export function createAstStore(session, { limit = 64, failedLimit = 128, inUse =
     onError(hash, error);
     onChange();
   }
+  /** @param {string} hash @returns {Promise<Ast>} */
+  const fetchAst = hash => Promise.resolve().then(() => session.fetchAstBytes(hash)).then(bytes => decodeAst(hash, bytes));
   /** @param {string} hash @param {{ retry?: boolean }} [opts] @returns {Promise<Ast>} */
   function load(hash, { retry = false } = {}) {
     const ast = get(hash);
@@ -72,14 +76,26 @@ export function createAstStore(session, { limit = 64, failedLimit = 128, inUse =
     const running = pending.get(hash);
     if (running) return running;
     if (failed.has(hash) && !retry) return Promise.reject(failed.get(hash));
-    const job = Promise.resolve()
-      .then(() => session.fetchAstBytes(hash))
-      .then(bytes => decodeAst(hash, bytes))
-      .then(
-        ast => { pending.delete(hash); set(hash, ast); return ast; },
-        error => { pending.delete(hash); fail(hash, error); throw error; },
-      );
+    const job = fetchAst(hash).then(
+      ast => { pending.delete(hash); set(hash, ast); return ast; },
+      error => { pending.delete(hash); fail(hash, error); throw error; },
+    );
     pending.set(hash, job);
+    return job;
+  }
+  /**
+   * A design to read once. It is kept only while there is room, so reading through a board with more designs than
+   * `limit` never pushes out one that is being shown or edited.
+   * @param {string} hash @param {{ retry?: boolean }} [opts] @returns {Promise<Ast>}
+   */
+  function read(hash, { retry = false } = {}) {
+    if (asts.has(hash) || pending.has(hash) || admits()) return load(hash, { retry });
+    const running = reading.get(hash);
+    if (running) return running;
+    if (failed.has(hash) && !retry) return Promise.reject(failed.get(hash));
+    const job = fetchAst(hash).then(ast => { failed.delete(hash); return ast; }, error => { fail(hash, error); throw error; })
+      .finally(() => reading.delete(hash));
+    reading.set(hash, job);
     return job;
   }
   const stop = session.onStatus?.(status => {
@@ -88,7 +104,7 @@ export function createAstStore(session, { limit = 64, failedLimit = 128, inUse =
     onChange();
   });
   return {
-    get, set, fail, load, admits,
+    get, set, fail, load, read, admits,
     /** @param {string} hash */
     has: hash => asts.has(hash),
     failed: /** @type {ReadonlyMap<string, Error>} */ (failed),

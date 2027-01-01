@@ -34,6 +34,8 @@ import { httpShare } from "./adapters/share/http.js";
 import { httpAiRuns } from "./adapters/ai-runs/http.js";
 import { httpVersions } from "./adapters/versions/http.js";
 import { httpAdmin } from "./adapters/admin/http.js";
+import { botSignal } from "./core/collab/ai-signal.js";
+import { httpIntegrations } from "./adapters/integrations/http.js";
 import { httpMove } from "./adapters/move/http.js";
 import { httpTrash } from "./adapters/trash/http.js";
 import { mountTrashPage, mountTrashNotice } from "./adapters/dom/trash.js";
@@ -45,7 +47,7 @@ import { mountOffboardPage } from "./adapters/dom/offboard.js";
 import { mountRolesPage } from "./adapters/dom/roles.js";
 import { createRolesModel } from "./core/role-admin.js";
 import { mountTeamsPage, mountTeamPage, mountAccessPage } from "./adapters/dom/access.js";
-import { adminShell, normalizeAdminSection, mountAdminPeople, mountAdminSpaces, mountAdminAudit } from "./adapters/dom/admin-shell.js";
+import { adminShell, normalizeAdminSection, mountAdminPeople, mountAdminSpaces, mountAdminAudit, mountAdminIntegrations } from "./adapters/dom/admin-shell.js";
 import { createTeamsModel, createTeamModel, createAccessModel } from "./core/access.js";
 import { createPageModel } from "./core/spaces.js";
 import { takeSignIn, signInNotice, asParam, menuSignIn, devLinks, signOut } from "./core/signin.js";
@@ -117,7 +119,15 @@ if (!signIn.token) {
   });
 } else {
   const spacesApi = httpSpaces({ fetch: fetchNow, token: signIn.token, timers: clock });
-  const orgApi = httpAdmin({ fetch: fetchNow, token: signIn.token });
+  // The Admin Console's people and its integrations use the same signed-in HTTP client settings.
+  const adminHttp = { fetch: fetchNow, token: signIn.token };
+  const orgApi = httpAdmin(adminHttp);
+  const integrationsApi = httpIntegrations(adminHttp);
+  // The Workspaces a person is in, and the one a board belongs to.
+  const loadWorkspaces = async () => {
+    const [mine, boards] = await Promise.all([orgApi.listTenants(), orgApi.listBoards()]);
+    return { tenants: mine.tenants, selected: boards.boards.find(b => b.id === board)?.tenant ?? null };
+  };
   const onLogout = () => {
     signOut(tabStore);
     location.assign("/auth/logout");
@@ -154,10 +164,11 @@ if (!signIn.token) {
           : "teams";
     const chrome = adminShell({ root, section, hrefs, themeCtrl, onLogout });
     hideGate();
-    let tenant = null;
+    let tenant = null, tenants = null;
     try {
       const res = await orgApi.listTenants();
       const list = Array.isArray(res?.tenants) ? res.tenants : [];
+      tenants = list;
       const found = list.find(t => t.isAdmin) ?? list[0] ?? null;
       if (found) tenant = { ...found, personal: found.domain === null };
       if (tenant?.name) chrome.setWorkspaceName(tenant.name);
@@ -175,6 +186,8 @@ if (!signIn.token) {
       mountAdminSpaces({ chrome, org: orgApi, tenant, hrefs });
     } else if (section === "audit") {
       mountAdminAudit({ chrome, org: orgApi, tenant, clock });
+    } else if (section === "integrations") {
+      mountAdminIntegrations({ chrome, integrations: integrationsApi, tenants, clock });
     } else if (section === "roles") {
       const model = createRolesModel({ api: httpRoles({ fetch: fetchNow, token: signIn.token, timers: clock }), newKey: () => randomKey() });
       mountRolesPage({ root, chrome, model, hrefs, signIn: signInLink, themeCtrl, unitId: tenant?.id ?? null });
@@ -268,7 +281,13 @@ if (!signIn.token) {
     move: { port: httpMove({ fetch: fetchNow, token: signIn.token, timers: clock }), clock, newKey: () => randomKey() },
     // Board history and the AI journal use the same signed-in HTTP client settings.
     aiRuns: httpAiRuns(historyHttp),
+    botConfigured: id?.user && board ? botSignal({ board, loadWorkspaces, listTokens: integrationsApi.listTokens }) : null,
     versions: httpVersions(historyHttp),
+    // Settings' API Tokens tab: the person's own tokens, in this board's Workspace when they are a member of it.
+    integrations: id?.user ? {
+      api: integrationsApi, user: id.user, board,
+      loadWorkspaces,
+    } : null,
     // The collaboration UI over this session (presence and records ride the board connection; web/adapters/collab/sync.js).
     collab: (S, o) => syncCollabPort(S, { name: me.name, ...o }),
     notice: signInNotice(/** @type {any} */ ({ ...signIn, dev: null }), me.name),

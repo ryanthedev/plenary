@@ -178,3 +178,24 @@ describe("E1: Mobile design sheet", () => {
     expect(find(page.byId.sheet, e => e.attrs?.["data-mobile-design-sheet"] === "1")).toBeDefined();
   });
 });
+
+describe("mobile quick controls", () => {
+  const draw = (target, over = {}) => { installPage(); return renderMobileDesignSheet({ target, tokens: { "--color-brand": "#3b48e8" }, onApplyFill() {}, onApplyText() {}, onApplyRadius() {}, ...over }); };
+
+  test("an artboard whose design is still loading offers nothing to change", () => {
+    const sheet = draw({ kind: "artboard-el", el: { id: "a" }, ast: null, hash: "x", node: null, locked: false });
+    const controls = sheet.all().filter(e => /^(BUTTON|INPUT|SELECT)$/.test(e.tagName));
+    expect(controls.length).toBeGreaterThan(0);
+    expect(controls.every(e => e.disabled)).toBe(true);
+  });
+
+  test("an input's label is what its text field edits", () => {
+    const texts = [];
+    const node = { id: "i", type: "input", props: { label: "Email" } };
+    const sheet = draw({ kind: "artboard-node", el: { id: "a" }, ast: { nodes: { i: node } }, hash: "x", node, locked: false }, { onApplyText: v => texts.push(v) });
+    const field = find(sheet, e => e.attrs?.["data-mobile-design-text"] === "1");
+    expect([field.value, field.attrs["aria-label"]]).toEqual(["Email", "Input label"]);
+    field.value = "Work email"; field.fire("change", { target: field });
+    expect(texts).toEqual(["Work email"]);
+  });
+});

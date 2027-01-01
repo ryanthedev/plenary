@@ -54,14 +54,14 @@
 
 import { parseChangelog } from "../../../core/collab/changelog.js";
 import { createMentionPicker, createNotificationCenter, renderThreadFilterPills } from "../mentions.js";
-import { mentionParticipants, buildNotifications, filterCommentThreads, markAllThreadsRead } from "../../../core/mentions.js";
+import { mentionParticipants, mentionSegments, buildNotifications, filterCommentThreads, markAllThreadsRead } from "../../../core/mentions.js";
 import { captureFocus, restoreFocus } from "../focus.js";
 import { h, replace } from "./dom.js";
 import { EMOTES, PRESENCE, canWrite } from "../../../core/collab/limits.js";
 import { FLAGS } from "../../../core/collab/flags.js";
 import { createOutbox, recordProblem, mayPresence, MODERATION_TEXT } from "../../../core/collab/gate.js";
 import { createPresence, colorOf, initials, FLOAT_MS } from "../../../core/collab/presence-model.js";
-import { nodeBounds, pinOn, recordsView, newRecordId, ago, reanchor, nameIndex, layoutPins, spreadPins, zoomToFit } from "../../../core/collab/records-model.js";
+import { nodeBounds, nodeSpotOf, pinOn, recordsView, newRecordId, ago, reanchor, nameIndex, layoutPins, spreadPins, zoomToFit } from "../../../core/collab/records-model.js";
 import { notesView, notesCount, safeColor } from "../../../core/collab/notes-model.js";
 import { drawPresence, scaleOf } from "./draw.js";
 import { domClock, domFrame } from "./frame.js";
@@ -89,7 +89,7 @@ function clockPort(clock) {
   return { now: clock.now, mono: clock.mono ?? clock.now, set: clock.set ?? clock.setTimer, clear: clock.clear ?? clock.clearTimer, random: clock.random ?? dom.random };
 }
 
-export function mountCollab({ root, prefs = null, board = "", aiRuns = null, canvasOverlay = null, port, view, theme = "light", clock = null, frame = null, flags = FLAGS, idGen = null, maxAvatars = 5, pinCap = PIN_CAP, onList = null, isMobile = () => isPhoneViewport(), sheetHost = null, beforeSheet = null, onSheet = null, swapSheets = run => run(), isTouch = () => Boolean(globalThis.matchMedia?.("(pointer: coarse)")?.matches), whyNotComment = null, stay = () => false, onAdd = null, onCompose = null, onField = null, onPinPress = null, hiddenMarkup = () => null }) {
+export function mountCollab({ root, prefs = null, board = "", aiRuns = null, botConfigured = null, canvasOverlay = null, port, view, theme = "light", clock = null, frame = null, flags = FLAGS, idGen = null, maxAvatars = 5, pinCap = PIN_CAP, onList = null, isMobile = () => isPhoneViewport(), sheetHost = null, beforeSheet = null, onSheet = null, swapSheets = run => run(), isTouch = () => Boolean(globalThis.matchMedia?.("(pointer: coarse)")?.matches), whyNotComment = null, stay = () => false, onAdd = null, onCompose = null, onField = null, onPinPress = null, hiddenMarkup = () => null }) {
   const missing = missingFromPort(port);
   if (missing.length) throw new Error(`collab port lacks ${missing.join(", ")}`);
   const C = clockPort(clock);
@@ -106,7 +106,7 @@ export function mountCollab({ root, prefs = null, board = "", aiRuns = null, can
   function records({ reanchor: board = false } = {}) {
     const r = port.records(), role = port.role, me = port.me;
     if (!rvc || rvc.r !== r || rvc.ev !== recEvents || rvc.role !== role || rvc.user !== me.user || rvc.name !== me.name) {
-      rvc = { r, ev: recEvents, role, user: me.user, name: me.name, rv: recordsView(r, { me, role, element: port.element, spotAt: port.spotAt, nodeRectOf: port.nodeRectOf }), names: null };
+      rvc = { r, ev: recEvents, role, user: me.user, name: me.name, rv: recordsView(r, { me, role, element: port.element, spotAt: port.spotAt, nodeRectOf: port.nodeRectOf, anchorLabel: port.anchorLabel }), names: null };
       rvRev++;
     } else if (board && reanchor(rvc.rv, port)) rvRev++;
     return rvc.rv;
@@ -290,6 +290,13 @@ export function mountCollab({ root, prefs = null, board = "", aiRuns = null, can
     draftPin.style.setProperty("background", colorOf(port.me.user));
     draftPin.style.setProperty("left", `${p.x}px`); draftPin.style.setProperty("top", `${p.y - 28}px`);
   }
+  /** A new comment's place: on the element's (or its layer's) spot nearest the point. A layer whose place isn't known here can't carry a spot, so that one goes on the element. */
+  function anchorAt(world, on) {
+    const r = nodeBounds(on, port), host = on && !r ? { stream: on.stream, element: on.element } : on;
+    const spot = r ? nodeSpotOf(r, world) : host && port.spotOf(host.stream, host.element, world);
+    const at = spot ? pinOn({ ...host, spot }, port) ?? world : world;
+    return { x: at.x, y: at.y, on: spot ? host : null, spot };
+  }
   /** Where the new comment's spot is now: it follows its element. */
   const composeSpot = c => (c.on && pinOn({ ...c.on, spot: c.spot }, port)) || c;
   let bottomInset = 0;
@@ -329,7 +336,9 @@ export function mountCollab({ root, prefs = null, board = "", aiRuns = null, can
     if (refocus && lost) to?.focus();
   }
   let popBack = null;                                      // what gets focus when the popover closes, when the page named it
-  const anchorText = t => (t.point ? "On a spot on the board" : t.detached ? "Detached: its element was deleted" : t.on.stream === "notes" ? "On a note" : "On an element of the board");
+  const anchorText = t => (t.point ? "On a spot on the board" : t.detached ? "Detached: its element was deleted" : t.label ?? (t.on.stream === "notes" ? "On a note" : "On an element of the board"));
+  /** A comment's text with its mentions as chips. They read as the text they are. */
+  const withMentions = text => mentionSegments(text).map(s => (s.mention ? h("span.mention-chip", { "data-mention": s.mention }, s.text) : s.text));
 
   const canRevert = () => port.role === "owner" || port.role === "editor";
   const reverting = new Set();
@@ -342,7 +351,11 @@ export function mountCollab({ root, prefs = null, board = "", aiRuns = null, can
     /** @type {Awaited<ReturnType<import("../../../ports/ai-runs.js").AiRunsPort["list"]>>} */
     const result = await aiRuns.list(board);
     loading = false;
-    if (destroyed || "error" in result) return;
+    if (destroyed) return;
+    if ("error" in result) {                               // refused or out of reach: nothing says an AI answers here
+      if (aiAvailable) { aiAvailable = false; picker?.refreshCandidates(); }
+      return;
+    }
     const next = new Map();
     for (const run of result.runs) {
       const previous = journal?.get(run.id);
@@ -353,6 +366,17 @@ export function mountCollab({ root, prefs = null, board = "", aiRuns = null, can
     journalRev++;
     picker?.refreshCandidates();
     renderPopover();
+  }
+  let botReady = false, askingBot = false;
+  /** Is a bot set up for this board, as far as this person may know? Asked whenever a comment is begun: it can be revoked. */
+  async function askBot() {
+    if (!botConfigured || askingBot || !canWrite(port.role, "records")) return;
+    askingBot = true;
+    const ready = await botConfigured().catch(() => false);
+    askingBot = false;
+    if (destroyed || ready === botReady) return;
+    botReady = ready;
+    picker?.refreshCandidates();
   }
   /** @param {import("../../../ports/ai-runs.js").AiRun} run */
   async function revert(run) {
@@ -393,7 +417,7 @@ export function mountCollab({ root, prefs = null, board = "", aiRuns = null, can
       h("div.mbody", {},
         h("div.who", {}, c.name, h("span", {}, ago(c.at, C.now())), c.edited ? h("span", {}, "edited") : null, c.pending ? h("span.sending", {}, "sending…") : null,
           c.canDelete ? h("button.del", { "data-fk": `msg:${c.id}:delete`, title: "Delete this comment", onclick: () => recordOp("deleteComment", { do: "delete", id: c.id }) }, "delete") : null),
-        c.deleted ? h("p.deleted", {}, "Comment deleted") : h("p", {}, display.text),
+        c.deleted ? h("p.deleted", {}, "Comment deleted") : h("p", {}, withMentions(display.text)),
         !c.deleted && display.changelog ? changelogRow(t, c, display.runId) : null, chips, reactRow));
   }
 
@@ -454,13 +478,13 @@ export function mountCollab({ root, prefs = null, board = "", aiRuns = null, can
     let asked = false;
     picker = createMentionPicker({ textarea: field, container, onSelect: (_, result) => save(result.text),
       getParticipants() {
-        if (!asked) { asked = true; void loadRuns(); }
+        if (!asked) { asked = true; void loadRuns(); void askBot(); }
         const { writers } = presence.view().here;
         // Use signed names, not the viewer-dependent "Someone" placeholder from recordsView.
         const authors = port.records().threads.flatMap(t => t.comments[0]?.deleted === undefined
           ? t.comments.map(c => ({ user: c.by, name: c.name })) : []);
         const people = mentionParticipants([...writers, ...authors]);
-        if (aiAvailable || writers.some(w => w.user.startsWith("bot:"))) people.push({ user: "bot:ai", name: "AI", handle: "ai" });
+        if (aiAvailable || botReady || writers.some(w => w.user.startsWith("bot:"))) people.push({ user: "bot:ai", name: "AI", handle: "ai" });
         return people;
       },
     });
@@ -567,6 +591,13 @@ export function mountCollab({ root, prefs = null, board = "", aiRuns = null, can
       oninput: e => { S.draft = e.currentTarget.value; } });
     field.value = S.draft;
     const go = () => {
+      if (c.layer) {
+        if (c.waiting) return;
+        c.waiting = true;
+        c.layer.then(() => { c.waiting = false; if (S.compose === c && !destroyed) go(); });
+        renderAll();
+        return;
+      }
       const id = newId(), anchor = c.on ? { stream: c.on.stream, element: c.on.element, ...(c.on.nodeId !== undefined ? { nodeId: c.on.nodeId } : {}), x: c.x, y: c.y, spot: c.spot } : { point: { x: c.x, y: c.y } };
       if (!recordOp("thread", { do: "thread", id, anchor, text: field.value.trim() })) return;
       S.compose = null; S.draft = ""; S.fresh = id;
@@ -618,9 +649,10 @@ export function mountCollab({ root, prefs = null, board = "", aiRuns = null, can
     if (!c.shown) { c.shown = true; present(router.openComposer, c); }
     // The role may change while it is open: Send says why it can't, and the text stays.
     const no = whyNot();
-    c.send.disabled = no !== "";
+    const says = no || (c.waiting ? "Finding the layer…" : "");
+    c.send.disabled = no !== "" || Boolean(c.waiting);
     c.send.setAttribute("title", no);
-    if (c.why.textContent !== no) replace(c.why, no);
+    if (c.why.textContent !== says) replace(c.why, says);
     if (!c.el) return;                                   // in the sheet, which places itself
     const fresh = c.el.parentNode !== popHost;
     mount(c.el); place(c.el, composeSpot(c), { clear: true });
@@ -760,15 +792,15 @@ export function mountCollab({ root, prefs = null, board = "", aiRuns = null, can
         restoreFocus(held);
       }
       const list = filterCommentThreads(base, { ...options(), filter });
-      if (!changed("drawer", JSON.stringify(["comments", which, S.open, list.map(t => [t.id, t.name, t.count, t.pending, t.detached, t.point, t.comments.find(c => !c.deleted)?.text])]))) return;
+      if (!changed("drawer", JSON.stringify(["comments", which, S.open, list.map(t => [t.id, t.name, t.count, t.pending, t.detached, t.point, t.label, t.comments.find(c => !c.deleted)?.text])]))) return;
       swapRows(list.length ? list.map(t => {
         const first = t.comments.find(c => !c.deleted);
         // Where it is now: a thread that only moved doesn't rebuild its row.
         const go = () => { openThread(t.id); const { x, y } = records().threads.find(n => n.id === t.id) ?? t; port.jumpTo?.({ x, y }); };
         return h(`div.note-row.thread-row${t.resolved ? ".done" : ""}${S.open === t.id ? ".on" : ""}`, { "data-thread": t.id, "data-fk": `thread:${t.id}`, role: "button", tabindex: "0",
           onclick: go, onkeydown: e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } } },
-          av(t.by, t.name), h("div.txt", {}, h("div", {}, parseChangelog(first ?? {}).text),
-            h("div.meta", {}, h("span", {}, t.name ?? "Someone"), h("span", {}, anchorText(t))),
+          av(t.by, t.name), h("div.txt", {}, h("div", {}, withMentions(parseChangelog(first ?? {}).text)),
+            h("div.meta", {}, h("span", {}, t.name ?? "Someone"), h("span.on-what", { title: anchorText(t) }, anchorText(t))),
             h("div.acts", {}, h("span", {}, `${t.count} ${t.count === 1 ? "message" : "messages"}`), t.resolved ? h("span", {}, "✓ resolved") : null, t.pending ? h("span.sending", {}, "sending…") : null)));
       }) : h("div.hint", {}, S.list === "open" ? (rv.canWrite ? "No open comments. Pick the comment tool, or right-click the board." : "No open comments.") : "Nothing resolved yet."));
     }
@@ -865,15 +897,20 @@ export function mountCollab({ root, prefs = null, board = "", aiRuns = null, can
     laser: w => outbox.laser(w.x, w.y),
     emote: sendEmote,
     /** Start a comment at a world point, or on an element (`on` = { stream, element, nodeId? }): opens the compose box.
-     *  On an element the pin takes the spot under the point, and keeps it as the element moves, resizes and turns. */
-    startComment(world, on = null) {
+     *  On an element the pin takes the spot under the point, and keeps it as the element moves, resizes and turns.
+     *  `layer`: which layer of that element is under the point, when that isn't known yet. The box opens at once, and a
+     *  comment sent before the answer waits for it. */
+    startComment(world, on = null, { layer = null } = {}) {
       if (!mayComment()) { say(whyNot()); return false; }
-      const r = nodeBounds(on, port);
-      const share = (delta, size) => size ? Math.max(0, Math.min(1, delta / size)) : 0;
-      const spot = r ? { x: share(world.x - r.x, r.width), y: share(world.y - r.y, r.height) }
-        : on && port.spotOf(on.stream, on.element, world);
-      const at = spot ? pinOn({ ...on, spot }, port) ?? world : world;
-      openCompose({ x: at.x, y: at.y, on: spot ? on : null, spot }); renderAll(); return true;
+      const c = anchorAt(world, on);
+      openCompose(c);
+      if (layer) {
+        c.layer = layer.then(
+          found => { if (found) Object.assign(c, anchorAt(found.world, { ...on, nodeId: found.nodeId })); },
+          () => { if (S.compose === c) say("Couldn't read this artboard's layers. The comment goes on the artboard."); },
+        ).then(() => { c.layer = null; if (S.compose === c && !destroyed) renderAll(); });
+      }
+      renderAll(); return true;
     },
     openThread, showDrawer,
     dismiss() {
@@ -888,7 +925,11 @@ export function mountCollab({ root, prefs = null, board = "", aiRuns = null, can
       popHost.style.setProperty("bottom", `${inset}px`);
       renderPopover();
     },
-    layout({ board = true } = {}) { const rv = records({ reanchor: board }); renderPins(rv); renderPopover(rv); paint(); },
+    layout({ board = true } = {}) {
+      const rv = records({ reanchor: board }); renderPins(rv); renderPopover(rv);
+      if (changed("renamed", rv.renamed)) renderDrawer(rv);   // a move alone leaves the list as it was
+      paint();
+    },
     draw,
     setTheme(t) { S.theme = t === "dark" ? "dark" : "light"; paint(); },
     /** Bumps on every onStatus: collabFrame retries a refused selection when it moves. */

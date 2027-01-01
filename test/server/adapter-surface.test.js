@@ -87,6 +87,7 @@ test("no adapter-only member leaks into core: only adapters, composition roots a
 });
 
 test("Registry public API operations are mandatory", () => {
-  for (const name of ["createWebhook","listWebhooks","deleteWebhook","createApiToken","verifyApiToken","revokeApiToken",
+  for (const name of ["createWebhook","listWebhooks","updateWebhook","deleteWebhook","recordWebhookDelivery","listWebhookDeliveries",
+    "createApiToken","listApiTokens","verifyApiToken","revokeApiToken",
     "createAiRun","listAiRuns","getAiRun","markAiRunReverted"]) expect(REGISTRY_METHODS).toContain(name);
 });

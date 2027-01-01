@@ -109,7 +109,10 @@ export async function assertShapes(tx, schema, tables) {
 export async function ensureColumn(tx, schema, table, column, typeDef) {
   const s = needSchema(schema);
   const rows = await tx.unsafe(
-    "SELECT 1 AS x FROM information_schema.columns WHERE table_schema = $1 AND table_name = $2 AND column_name = $3",
+    `SELECT 1 AS x FROM pg_attribute a
+     JOIN pg_class c ON c.oid = a.attrelid
+     JOIN pg_namespace n ON n.oid = c.relnamespace
+     WHERE n.nspname = $1 AND c.relname = $2 AND a.attname = $3 AND a.attnum > 0 AND NOT a.attisdropped`,
     [s, table, column],
   );
   if (!rows.length) await tx.unsafe(`ALTER TABLE "${s}".${table} ADD COLUMN IF NOT EXISTS ${column} ${typeDef}`);

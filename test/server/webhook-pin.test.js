@@ -105,7 +105,7 @@ test("pinned TLS keeps SNI, Host and hostname verification", async () => {
   }
 });
 
-test("proxy connects only to the verified address, never falls back on refusal", async () => {
+test("proxy preserves destination hostname for CONNECT without local DNS lookup or direct fallback", async () => {
   const { createServer } = await import("node:net");
   const attempts = [];
   const proxy = createServer((socket) => {
@@ -116,15 +116,26 @@ test("proxy connects only to the verified address, never falls back on refusal",
   });
   await new Promise((resolve) => proxy.listen(0, "127.0.0.1", resolve));
   try {
+    let lookups = 0;
     const adapter = httpWebhookDelivery({
-      lookup: async () => [publicAnswer],
+      lookup: async () => { lookups++; return [publicAnswer]; },
       maxRetries: 0,
       proxy: `http://test:private-password@127.0.0.1:${proxy.address().port}`,
     });
+    // Forbidden schemes, hosts and private literals are still rejected before dispatch.
+    for (const badUrl of ["http://hooks.example.org/a", "https://localhost/a", "https://127.0.0.1/a", "https://10.0.0.1/a", "https://[::1]/a"]) {
+      const denied = await adapter.deliver({ ...sub, url: badUrl }, event);
+      expect(denied.ok).toBe(false);
+      expect(["https-required", "forbidden-host"]).toContain(denied.error);
+    }
+    expect(attempts).toEqual([]);
+    expect(lookups).toBe(0);
+
     const result = await adapter.deliver(sub, event);
     expect(result.ok).toBe(false);
     expect(JSON.stringify(result)).not.toContain("private-password");
-    expect(attempts).toEqual(["CONNECT 93.184.216.34:443 HTTP/1.1"]);
+    expect(lookups).toBe(0);
+    expect(attempts).toEqual(["CONNECT hooks.example.org:443 HTTP/1.1"]);
   } finally {
     proxy.close();
   }

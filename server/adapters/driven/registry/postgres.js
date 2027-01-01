@@ -104,7 +104,8 @@ const REGISTRY_TABLE_DDL = {
   reg_link_uses: "board TEXT NOT NULL, member TEXT NOT NULL, link TEXT NOT NULL REFERENCES $S.reg_links(id), n BIGINT GENERATED ALWAYS AS IDENTITY, PRIMARY KEY (board, member, link)",
   reg_audit: "id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, tenant TEXT NOT NULL REFERENCES $S.reg_tenants(id), board TEXT, actor TEXT NOT NULL, action TEXT NOT NULL, target TEXT, detail TEXT, at BIGINT NOT NULL",
   reg_webhooks: `id TEXT PRIMARY KEY, tenant TEXT NOT NULL REFERENCES $S.reg_tenants(id), url TEXT NOT NULL, events_json TEXT NOT NULL, secret_enc TEXT NOT NULL, active INTEGER NOT NULL, created_by TEXT NOT NULL, created_at BIGINT NOT NULL`,
-  reg_api_tokens: `id TEXT PRIMARY KEY, tenant TEXT NOT NULL REFERENCES $S.reg_tenants(id), "user" TEXT NOT NULL, name TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, scopes_json TEXT NOT NULL, board_scope TEXT, expires_at BIGINT, revoked_at BIGINT, created_at BIGINT NOT NULL`,
+  reg_webhook_deliveries: `id TEXT PRIMARY KEY, tenant TEXT NOT NULL REFERENCES $S.reg_tenants(id), webhook_id TEXT NOT NULL REFERENCES $S.reg_webhooks(id) ON DELETE CASCADE, event TEXT NOT NULL, status INTEGER, ok INTEGER NOT NULL, error TEXT, duration_ms INTEGER NOT NULL, created_at BIGINT NOT NULL`,
+  reg_api_tokens: `id TEXT PRIMARY KEY, tenant TEXT NOT NULL REFERENCES $S.reg_tenants(id), "user" TEXT NOT NULL, name TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, scopes_json TEXT NOT NULL, board_scope TEXT, expires_at BIGINT, revoked_at BIGINT, created_at BIGINT NOT NULL, last_used_at BIGINT`,
   reg_board_ai_runs: `id TEXT PRIMARY KEY, tenant TEXT NOT NULL REFERENCES $S.reg_tenants(id), board TEXT NOT NULL REFERENCES $S.reg_boards(id) ON DELETE CASCADE, actor TEXT NOT NULL, trigger_thread_id TEXT, summary TEXT NOT NULL, inverse_ops_json TEXT NOT NULL, created_at BIGINT NOT NULL, reverted_at BIGINT`,
   reg_board_versions: "id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL REFERENCES $S.reg_tenants(id), board_id TEXT NOT NULL REFERENCES $S.reg_boards(id) ON DELETE CASCADE, label TEXT NOT NULL, created_by TEXT NOT NULL, created_by_name TEXT, created_at BIGINT NOT NULL, element_count INTEGER NOT NULL, snapshot_json TEXT NOT NULL",
   // Board organization (PROTOCOL.md § Registry, "Organization"). Every board has exactly one reg_board_spaces row.
@@ -134,6 +135,7 @@ export const REGISTRY_INDEXES = {
   reg_links_board: "reg_links (board)",
   reg_audit_tenant: "reg_audit (tenant, at DESC, id DESC)",
   reg_audit_board: "reg_audit (tenant, board, at DESC, id DESC)",
+  reg_webhook_deliveries_hook: "reg_webhook_deliveries (tenant, webhook_id, created_at DESC, id DESC)",
   reg_runs_board: "reg_board_ai_runs (tenant, board, created_at DESC, id DESC)",
   reg_board_versions_board: "reg_board_versions (tenant_id, board_id, created_at DESC, id DESC)",
   reg_spaces_tenant: "reg_spaces (tenant)",
@@ -223,7 +225,10 @@ export async function postgresRegistry({ url, sql, max, schema = "public", now =
           await ensureColumn(tx, s, "reg_links", "no_download", "BOOLEAN NOT NULL DEFAULT FALSE");
           await ensureColumn(tx, s, "reg_links", "allow_anonymous", "BOOLEAN NOT NULL DEFAULT FALSE");
         }
-        const addTables = await missing(tx, s, ["reg_tenant_members", "reg_audit", "reg_board_versions", "reg_webhooks", "reg_api_tokens", "reg_board_ai_runs"]);
+        if (!(await missing(tx, s, ["reg_api_tokens"])).length) {
+          await ensureColumn(tx, s, "reg_api_tokens", "last_used_at", "BIGINT");
+        }
+        const addTables = await missing(tx, s, ["reg_tenant_members", "reg_audit", "reg_board_versions", "reg_webhooks", "reg_webhook_deliveries", "reg_api_tokens", "reg_board_ai_runs"]);
         if (addTables.length) {
           const all = registryTables(s);
           await tx.unsafe(addTables.map(t => `CREATE TABLE "${s}".${t} (${all[t]})`).join(";\n"));

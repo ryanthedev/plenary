@@ -49,24 +49,66 @@ export function registryContract(name, makeRegistry, opts = {}) {
     test("public credentials and AI journal are tenant-bound and revocable", async () => {
       const {t,b} = await tenantWithBoard();
       const tenant=t.id, board=b.id, user="bot:tester";
-      const input={tenant,user,boardScope:board,scopes:["*"]};
-      const {id,token}=await r.createApiToken(input);
-      expect(await r.verifyApiToken(token)).toMatchObject(input);
+      const input={tenant,user,name:"CI Token",boardScope:board,scopes:["*"]};
+      const {id,token,createdAt}=await r.createApiToken(input);
+      expect(createdAt).toBe(T0);
+      const beforeUse = await r.listApiTokens(tenant);
+      expect(beforeUse).toEqual([{
+        id, name: "CI Token", user, tenant, boardScope: board, scopes: ["*"],
+        createdAt: T0, lastUsedAt: null, revokedAt: null,
+      }]);
+      expect(Object.keys(beforeUse[0]).sort()).toEqual([
+        "boardScope", "createdAt", "id", "lastUsedAt", "name", "revokedAt", "scopes", "tenant", "user",
+      ]);
+      clock.t += 50;
+      expect(await r.verifyApiToken(token)).toMatchObject({tenant,user,boardScope:board,scopes:["*"],tokenId:id});
+      expect((await r.listApiTokens(tenant, { user }))[0].lastUsedAt).toBe(T0 + 50);
+      expect(await r.listApiTokens(tenant, { user: "dev:other" })).toEqual([]);
+      expect(await r.listApiTokens("other-tenant")).toEqual([]);
       expect(await r.verifyApiToken("missing")).toBeNull();
-      await r.revokeApiToken(tenant,id);
+      clock.t += 50;
+      expect(await r.revokeApiToken(tenant,id)).toBe(true);
+      expect(await r.revokeApiToken(tenant,id)).toBe(false);
       expect(await r.verifyApiToken(token)).toBeNull();
-      const expired=await r.createApiToken({...input,expiresAt:T0});
+      const afterRevoke = await r.listApiTokens(tenant);
+      expect(afterRevoke[0].revokedAt).toBe(T0 + 100);
+      expect(afterRevoke[0].lastUsedAt).toBe(T0 + 50);
+      const expired=await r.createApiToken({...input,name:"Expired",expiresAt:clock.t});
       expect(await r.verifyApiToken(expired.token)).toBeNull();
+      expect((await r.listApiTokens(tenant)).find(x => x.id === expired.id)?.lastUsedAt).toBeNull();
+
       const hook=await r.createWebhook({tenant,createdBy:user,url:"https://example.org",events:["role.changed"],active:true,secretEnc:"sealed"});
       expect(await r.listWebhooks(tenant)).toEqual([hook]);
+      expect(await r.updateWebhook("other", hook.id, { active: false })).toBeNull();
+      const patched = await r.updateWebhook(tenant, hook.id, { active: false, events: ["board.changed"] });
+      expect(patched).toEqual({ ...hook, active: false, events: ["board.changed"] });
+      const resealed = await r.updateWebhook(tenant, hook.id, { url: "https://example.net/hook", secretEnc: "sealed2" });
+      expect(resealed).toEqual({ ...hook, active: false, events: ["board.changed"], url: "https://example.net/hook", secretEnc: "sealed2" });
+      // Bounded delivery history: 55 recorded -> newest 50 retained in newest-first order
+      for (let i = 0; i < 55; i++) {
+        clock.t++;
+        await r.recordWebhookDelivery({
+          tenant, webhookId: hook.id, event: `ev.${i}`, status: i % 2 === 0 ? 200 : 502,
+          ok: i % 2 === 0, error: i % 2 === 0 ? null : `err-${i}`, durationMs: 10 + i,
+        });
+      }
+      const dels = await r.listWebhookDeliveries(tenant, hook.id);
+      expect(dels.length).toBe(50);
+      expect(dels[0].event).toBe("ev.54");
+      expect(dels[49].event).toBe("ev.5");
+      expect(await r.listWebhookDeliveries("other", hook.id)).toEqual([]);
+      expect((await r.listWebhookDeliveries(tenant, hook.id, { limit: 5 })).length).toBe(5);
       expect(await r.deleteWebhook("other",hook.id)).toBe(false);
       expect(await r.deleteWebhook(tenant,hook.id)).toBe(true);
+      expect(await r.listWebhookDeliveries(tenant, hook.id)).toEqual([]);
+
       const run=await r.createAiRun({tenant,board,actor:user,summary:"edit",inverseOps:[]});
       expect(await r.listAiRuns({tenant,board})).toEqual([run]);
       expect(await r.getAiRun({...run,tenant:"other"})).toBeNull();
-      expect(await r.markAiRunReverted(run)).toBe(T0);
+      const revertedAt = await r.markAiRunReverted(run);
+      expect(revertedAt).toBe(clock.t);
       clock.t++;
-      expect(await r.markAiRunReverted(run)).toBe(T0);
+      expect(await r.markAiRunReverted(run)).toBe(revertedAt);
       await r.deleteBoard(board);
       expect(await r.getAiRun(run)).toBeNull();
     });

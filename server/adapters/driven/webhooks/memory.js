@@ -41,24 +41,40 @@ export function memoryWebhookDelivery({
    * Deliver an event in memory, signing it identically to the HTTP adapter.
    * @param {import("../../../ports/webhook-delivery.js").WebhookSubscription} sub
    * @param {import("../../../ports/webhook-delivery.js").WebhookEvent} event
+   * @param {import("../../../ports/webhook-delivery.js").WebhookDeliverOptions} [opts]
    * @returns {Promise<import("../../../ports/webhook-delivery.js").WebhookDeliveryResult>}
    */
-  async function deliver(sub, event) {
+  async function deliver(sub, event, opts) {
+    /** @type {import("../../../ports/webhook-delivery.js").WebhookAttemptRecord[]} */
+    const attemptLog = [];
+    /** @param {import("../../../ports/webhook-delivery.js").WebhookAttemptRecord} rec */
+    const recordAttempt = async rec => {
+      attemptLog.push(rec);
+      if (opts?.onAttempt) {
+        try { await opts.onAttempt(rec); } catch { /* logging must not break delivery */ }
+      }
+    };
+
+    const startedAt = now();
     if (validateUrls) {
       const check = validateWebhookUrl(sub?.url);
       if (!check.ok) {
+        const at = now();
+        await recordAttempt({ status: null, ok: false, error: check.code ?? "bad-url", durationMs: 0, createdAt: at });
         return {
           ok: false,
           status: 0,
           attempts: 0,
-          deliveredAt: now(),
+          deliveredAt: at,
+          durationMs: 0,
+          attemptLog,
           error: check.code,
           message: check.message,
         };
       }
     }
 
-    const tsSec = Math.floor(now() / 1000);
+    const tsSec = Math.floor(startedAt / 1000);
     const body = JSON.stringify({
       id: event.id,
       type: event.type,
@@ -88,13 +104,17 @@ export function memoryWebhookDelivery({
     }
 
     const deliveredAt = now();
+    const durationMs = Math.max(0, deliveredAt - startedAt);
     deliveries.push({ sub, event, body, signature, headers, status, ok, deliveredAt });
+    await recordAttempt({ status, ok, error: error ?? null, durationMs, createdAt: deliveredAt });
 
     return {
       ok,
       status,
       attempts: 1,
       deliveredAt,
+      durationMs,
+      attemptLog,
       signature,
       ...(error ? { error } : {}),
     };

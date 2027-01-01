@@ -78,6 +78,14 @@ spec:
             - name: BOARD_URL
               value: {{ .Values.config.boardUrl | quote }}
             {{- end }}
+            {{- if .Values.config.sandboxOrigin }}
+            - name: PLENARY_SANDBOX_ORIGIN
+              value: {{ .Values.config.sandboxOrigin | quote }}
+            {{- end }}
+            {{- if .Values.config.trustProxy }}
+            - name: PLENARY_TRUST_PROXY
+              value: "1"
+            {{- end }}
             {{- if .Values.config.requestDeadlineMs }}
             - name: PLENARY_REQUEST_DEADLINE_MS
               value: {{ .Values.config.requestDeadlineMs | quote }}

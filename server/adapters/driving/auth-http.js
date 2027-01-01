@@ -91,6 +91,7 @@
 //   This handler never throws (the engine would turn a throw into a 500).
 
 import { b64url, unb64url, utf8, fromUtf8, higher, isTenantAdminRecord } from "../../core/auth/util.js";
+import { capApiTokenRole } from "../../ports/auth.js";
 import { BOARD_VERSIONS } from "../../ports/registry.js";
 import { spaceService } from "../../core/auth/spaces.js";
 import { accessService } from "../../core/auth/access.js";
@@ -171,6 +172,7 @@ const refuse = (status, code, extra) => new Refusal(err(status, code, extra));
  *   versions?: ReturnType<typeof versionService>,
  *   config?: Record<string, any>,
  *   dev?: { enabled?: boolean, verify(t: string): Promise<import("../../ports/idp.js").Session|null> } | null,
+ *   apiTokens?: { verify(t: string): Promise<(import("../../ports/idp.js").Session & { apiToken?: { tokenId: string, tenant: string, boardScope: string|null, scopes: readonly string[] } })|null> } | null,
  *   log?: { warn(msg: string, fields?: object): void, info?(msg: string, fields?: object): void, error?(msg: string, fields?: object): void },
  *   testHooks?: { pruned?(p: { visited: number, expired: number, live: number }): void, routes?(table: { pattern: string, methods: string[], names: string[] }[]): void } | null,
  *   snapshot?: { get(board: string, seq: number): Promise<any> } | null,
@@ -181,7 +183,7 @@ const refuse = (status, code, extra) => new Refusal(err(status, code, extra));
  *   timers?: { set(fn: () => void, ms: number): any, clear(h: any): void },
  * }} deps
  */
-export function httpRoutes({ registry, sessions, oidc = null, providers = null, tenancy, home = null, now = Date.now, explainer = explainService({ registry, now }), spaces = spaceService({ registry, tenancy, home, now, explainer }), moves = moveService({ registry, tenancy, spaces, now }), trash = trashService({ registry, tenancy, spaces, now }), access = accessService({ registry, tenancy, now, explainer, announce: spaces.announceChange, backlog: spaces.backlog, settled: spaces.settled }), roles = rolesService({ registry, tenancy, announce: spaces.announceChange }), offboard = offboardService({ registry, tenancy, announce: spaces.announceChange }), versions = versionService({ registry, tenancy, now }), config = {}, dev = null, log = stdoutLog, testHooks = null, snapshot = null, snapshotTickets = null, linkRateLimiter = defaultLinkRateLimiter, guestTokens = null, playground = null, timers = { set: (f, ms) => setTimeout(f, ms), clear: h => clearTimeout(h) } }) {
+export function httpRoutes({ registry, sessions, oidc = null, providers = null, tenancy, home = null, now = Date.now, explainer = explainService({ registry, now }), spaces = spaceService({ registry, tenancy, home, now, explainer }), moves = moveService({ registry, tenancy, spaces, now }), trash = trashService({ registry, tenancy, spaces, now }), access = accessService({ registry, tenancy, now, explainer, announce: spaces.announceChange, backlog: spaces.backlog, settled: spaces.settled }), roles = rolesService({ registry, tenancy, announce: spaces.announceChange }), offboard = offboardService({ registry, tenancy, announce: spaces.announceChange }), versions = versionService({ registry, tenancy, now }), config = {}, dev = null, apiTokens = null, log = stdoutLog, testHooks = null, snapshot = null, snapshotTickets = null, linkRateLimiter = defaultLinkRateLimiter, guestTokens = null, playground = null, timers = { set: (f, ms) => setTimeout(f, ms), clear: h => clearTimeout(h) } }) {
   if (!registry || !sessions || !tenancy) throw new Error("http: registry, sessions and tenancy are required");
   /** `p`, or a rejection with message "timeout" after `ms` on the injected timers. */
   const bounded = (p, ms) => new Promise((res, rej) => { const t = timers.set(() => rej(new Error("timeout")), ms); p.then(v => { timers.clear(t); res(v); }, e => { timers.clear(t); rej(e); }); });
@@ -203,7 +205,7 @@ export function httpRoutes({ registry, sessions, oidc = null, providers = null, 
     for (const [k, v] of Object.entries(others))
       if (new URL(v).origin !== o) throw new Error(`http: config.${k} must be on postLoginUrl's origin (${o}): sign-in only completes on one origin`);
   }
-  const verifiers = [sessions, dev && dev.enabled === true ? dev : null].filter(Boolean);
+  const verifiers = [sessions, apiTokens, dev && dev.enabled === true ? dev : null].filter(Boolean);
   const maxBody = Number.isInteger(config.maxBody) && config.maxBody > 0 ? config.maxBody : 16_384;
   const versionMaxBody = Math.max(maxBody, BOARD_VERSIONS.maxSnapshotBytes + 4096);
 
@@ -612,6 +614,41 @@ export function httpRoutes({ registry, sessions, oidc = null, providers = null, 
       for (const v of verifiers) { id = await v.verify(m[1]); if (id) break; }
     } catch { throw refuse(503, "unavailable"); }
     if (!id) throw new Refusal(err(401, "auth", {}, { "www-authenticate": "Bearer" }));
+    const tok = /** @type {any} */ (id).apiToken;
+    if (tok) {
+      const p = new URL(req.url).pathname;
+      if (p !== "/boards" && !p.startsWith("/boards/")) {
+        throw refuse(403, "forbidden");
+      }
+      const scopes = Array.isArray(tok.scopes) ? tok.scopes : [];
+      const full = scopes.includes("*");
+      if (p === "/boards") {
+        if (req.method === "GET" && !full && !scopes.includes("boards:read")) throw refuse(403, "forbidden");
+        if (req.method === "POST") {
+          if (tok.boardScope != null || (!full && !scopes.includes("boards:write"))) throw refuse(403, "forbidden");
+        }
+      } else {
+        const segs = p.split("/");
+        let boardId;
+        try { boardId = decodeURIComponent(segs[2] ?? ""); } catch { throw refuse(400, "bad-request"); }
+        if (tok.boardScope != null && tok.boardScope !== boardId) throw refuse(403, "forbidden");
+        const brd = await registry.board(boardId);
+        if (brd && brd.tenant !== tok.tenant) throw refuse(403, "forbidden");
+        const sub = segs[3] ?? "";
+        if (!full) {
+          if (sub === "versions") {
+            if ((req.method === "GET" || req.method === "HEAD") && !scopes.includes("boards:read")) throw refuse(403, "forbidden");
+            if ((req.method === "POST" || req.method === "DELETE") && !scopes.includes("boards:write")) throw refuse(403, "forbidden");
+          } else if (sub === "explain" && req.method === "GET") {
+            if (!scopes.includes("boards:read")) throw refuse(403, "forbidden");
+          } else if (!sub && req.method === "PATCH") {
+            if (!scopes.includes("boards:write")) throw refuse(403, "forbidden");
+          } else {
+            throw refuse(403, "forbidden");
+          }
+        }
+      }
+    }
     return id;
   }
 
@@ -1038,8 +1075,11 @@ export function httpRoutes({ registry, sessions, oidc = null, providers = null, 
     ["/boards", {
       GET: async req => {
         const who = await caller(req);
+        const tok = /** @type {any} */ (who).apiToken ?? null;
         const tenantIds = new Set();
-        if (typeof tenancy.tenantsFor === "function") {
+        if (tok) {
+          tenantIds.add(tok.tenant);
+        } else if (typeof tenancy.tenantsFor === "function") {
           for (const t of await tenancy.tenantsFor(who)) tenantIds.add(t.id);
         } else {
           const t = await tenancy.tenantOf(who);
@@ -1047,14 +1087,17 @@ export function httpRoutes({ registry, sessions, oidc = null, providers = null, 
         }
         const byId = new Map();
         const merge = b => {
+          if (tok && (b.tenant !== tok.tenant || (tok.boardScope != null && b.id !== tok.boardScope))) return;
+          const role = tok ? capApiTokenRole(tok.scopes, b.role) : b.role;
+          if (!role) return;
           const cur = byId.get(b.id);
-          if (!cur) byId.set(b.id, b);
-          else cur.role = higher(cur.role, b.role);
+          if (!cur) byId.set(b.id, { ...b, role });
+          else cur.role = higher(cur.role, role);
         };
         let isAdmin = false;
         for (const tid of tenantIds) {
           const res = await listBoards({ caller: who, tenant: tid }, admin);
-          if (res.isAdmin) isAdmin = true;
+          if (res.isAdmin && (!tok || tok.scopes.includes("*"))) isAdmin = true;
           for (const b of res.boards) merge(b);
         }
         // Indexed lookup for any boards where the caller has a direct grant, live invite, or live link use
@@ -1068,7 +1111,12 @@ export function httpRoutes({ registry, sessions, oidc = null, providers = null, 
       },
       POST: async req => {
         const who = await caller(req);
+        const tok = /** @type {any} */ (who).apiToken ?? null;
         const b = defined(await body(req, ["title", "memberRole", "space", "tenant"]));
+        if (tok) {
+          if (b.tenant !== undefined && b.tenant !== null && b.tenant !== tok.tenant) throw new AdminError("forbidden", "not allowed");
+          b.tenant = tok.tenant;
+        }
         if (b.tenant !== undefined && b.tenant !== null) {
           if (typeof b.tenant !== "string" || !b.tenant) throw refuse(400, "bad-request");
           const targetTenant = await registry.tenant(b.tenant);
@@ -1101,9 +1149,11 @@ export function httpRoutes({ registry, sessions, oidc = null, providers = null, 
     ["/boards/:board", {
       PATCH: async (req, p) => {
         const who = await caller(req);
+        const tok = /** @type {any} */ (who).apiToken ?? null;
         const b = await body(req, ["title", "memberRole"]);
         if (!("title" in b) && !("memberRole" in b)) throw refuse(400, "bad-request");
         if ("memberRole" in b) {
+          if (tok && !tok.scopes.includes("*")) throw refuse(403, "forbidden");
           const board = await updateBoard({ caller: who, board: p.board, title: b.title, memberRole: b.memberRole }, admin);
           return json(200, { board });
         }

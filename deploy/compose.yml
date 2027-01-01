@@ -23,7 +23,27 @@ services:
       PLENARY_DATA_DIR: /data
       # Optional dedicated HTTPS origin serving /artboard-sandbox.html
       PLENARY_SANDBOX_ORIGIN: ${PLENARY_SANDBOX_ORIGIN:-}
+      # Optional outbound HTTP(S) CONNECT proxy for webhook delivery (bare pass-through: unset when omitted).
+      WEBHOOK_EGRESS_PROXY:
+      # Trust X-Forwarded-For / X-Real-IP from a reverse proxy for per-IP rate limiting (1 or true).
+      PLENARY_TRUST_PROXY:
       LOG_LEVEL: ${LOG_LEVEL:-info}
+      # Public origin and Generic OIDC sign-in (bare pass-through: unset when omitted; may run alongside Google SSO).
+      PUBLIC_URL:
+      OIDC_ISSUER_URL:
+      OIDC_CLIENT_ID:
+      OIDC_CLIENT_SECRET:
+      OIDC_REDIRECT_URI:
+      OIDC_SCOPES:
+      OIDC_DISPLAY_NAME:
+      OIDC_TENANT_SLUG:
+      OIDC_TENANT_DOMAIN:
+      OIDC_EMAIL_DOMAINS:
+      OIDC_ALLOWED_GROUPS:
+      OIDC_GROUPS_CLAIM:
+      OIDC_ADMIN_USERS:
+      OIDC_ALLOW_UNVERIFIED_EMAIL:
+      OIDC_ALLOW_HTTP_LOCALHOST:
       # Dev tokens, for local use only: JSON mapping token to user. Empty = off, and every hello is refused
       # (Google sign-in is separate: set GOOGLE_CLIENT_ID/SECRET below). See deploy/README.md.
       PLENARY_DEV_TOKENS: ${PLENARY_DEV_TOKENS:-}

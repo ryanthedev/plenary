@@ -40,10 +40,20 @@ export const WEBHOOK_DELIVERY_METHODS = Object.freeze(["deliver"]);
 /**
  * @typedef {{
  *   id: string,
- *   type: import("../core/webhooks.js").WebhookEventType,
+ *   type: import("../core/webhooks.js").WebhookEventType | "webhook.test",
  *   timestamp: number,
  *   data: Record<string, any>,
  * }} WebhookEvent
+ */
+
+/**
+ * @typedef {{
+ *   status: number | null,
+ *   ok: boolean,
+ *   error: string | null,
+ *   durationMs: number,
+ *   createdAt: number,
+ * }} WebhookAttemptRecord
  */
 
 /**
@@ -52,6 +62,8 @@ export const WEBHOOK_DELIVERY_METHODS = Object.freeze(["deliver"]);
  *   status: number,
  *   attempts: number,
  *   deliveredAt: number,
+ *   durationMs?: number,
+ *   attemptLog?: WebhookAttemptRecord[],
  *   signature?: string,
  *   error?: string,
  *   message?: string,
@@ -60,6 +72,12 @@ export const WEBHOOK_DELIVERY_METHODS = Object.freeze(["deliver"]);
 
 /**
  * @typedef {{
- *   deliver(sub: WebhookSubscription, event: WebhookEvent): Promise<WebhookDeliveryResult>,
+ *   onAttempt?: (attempt: WebhookAttemptRecord) => void | Promise<void>,
+ * }} WebhookDeliverOptions
+ */
+
+/**
+ * @typedef {{
+ *   deliver(sub: WebhookSubscription, event: WebhookEvent, opts?: WebhookDeliverOptions): Promise<WebhookDeliveryResult>,
  * }} WebhookDeliveryPort
  */

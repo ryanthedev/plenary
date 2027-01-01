@@ -81,7 +81,7 @@
 // editor; if two tokens name one user, the highest role). A restart never demotes the board's last owner.
 
 import { hostname as osHostname } from "node:os";
-import { mkdirSync, readFileSync, writeFileSync, renameSync, existsSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync, renameSync, existsSync, chmodSync } from "node:fs";
 import { join } from "node:path";
 import { createLogger } from "./core/log.js";
 import { publicApiRoutes } from "./adapters/driving/public-api-http.js";
@@ -452,8 +452,30 @@ export async function start(env = {}, { fetch: fetchFn = globalThis.fetch, write
   if (cacheRaw !== undefined && !/^(0|[1-9]\d{0,15})$/.test(cacheRaw)) throw new Error("PLENARY_BLOB_CACHE_BYTES must be a non-negative integer");
   // Signed blob URLs & guest tokens: domain-separated subkeys of the shared cookie key, so every node verifies every
   // other node's tokens and the key itself never signs two kinds of thing.
+  // Webhook secret encryption: uses COOKIE_KEY when configured (required in cluster mode); on single-node installs
+  // without COOKIE_KEY, persists a protected local key file under PLENARY_DATA_DIR (0600) so webhooks survive restart.
+  let webhookKeyMaterial = env.COOKIE_KEY;
+  if (!webhookKeyMaterial) {
+    const keyFile = join(dataDir, "webhook.key");
+    if (existsSync(keyFile)) {
+      const stored = readFileSync(keyFile, "utf8").trim();
+      if (!keyOk(stored)) throw new Error(`persisted webhook key in ${keyFile} must be at least ${KEY_MIN} bytes`);
+      webhookKeyMaterial = stored;
+    } else {
+      webhookKeyMaterial = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url");
+      const tmp = `${keyFile}.${process.pid}.${Date.now()}.tmp`;
+      writeFileSync(tmp, webhookKeyMaterial, { mode: 0o600 });
+      try { chmodSync(tmp, 0o600); } catch { /* best-effort on non-POSIX */ }
+      renameSync(tmp, keyFile);
+      try { chmodSync(keyFile, 0o600); } catch { /* best-effort on non-POSIX */ }
+    }
+    envSecrets.push(webhookKeyMaterial);
+  }
   const rootHmacKey = await crypto.subtle.importKey("raw", new TextEncoder().encode(cookieKey), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  const secrets = await webhookSecrets(rootHmacKey);
+  const webhookHmacKey = webhookKeyMaterial === cookieKey
+    ? rootHmacKey
+    : await crypto.subtle.importKey("raw", new TextEncoder().encode(webhookKeyMaterial), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const secrets = await webhookSecrets(webhookHmacKey);
   const blobKey = new Uint8Array(await crypto.subtle.sign("HMAC", rootHmacKey, new TextEncoder().encode("plenary/blob-url/v1")));
   const guestKey = new Uint8Array(await crypto.subtle.sign("HMAC", rootHmacKey, new TextEncoder().encode("plenary/guest-token/v1")));
   const guestTokens = await createGuestTokens({ key: guestKey });
@@ -477,7 +499,53 @@ export async function start(env = {}, { fetch: fetchFn = globalThis.fetch, write
     verify: token => guestTokens.verify(token),
     role: (id, board) => resolveGuestRole(id, board, { registry: rawRegistry, playgroundBoard: playground?.board ?? null }),
   };
-  const auth = authPort({ sessions, dev, guest: guestAuth, tenancy: roleCached });
+  const devIdentity = async user => {
+    if (!dev.enabled || !user.startsWith("dev:")) return null;
+    const token = Object.keys(tokens).find(k => "dev:" + tokens[k].name === user);
+    return token ? dev.verify(token) : null;
+  };
+  const apiTokenAuth = {
+    async verify(token) {
+      if (typeof token !== "string" || !token.startsWith("pl_")) return null;
+      const principal = await rawRegistry.verifyApiToken(token);
+      if (!principal) return null;
+      const unit = await rawRegistry.tenant(principal.tenant);
+      if (!unit) return null;
+      const row = await rawRegistry.memberState(principal.tenant, principal.user);
+      if (row?.removed) return null;
+      const devId = await devIdentity(principal.user);
+      const base = devId ?? {
+        user: principal.user,
+        name: row?.name ?? null,
+        email: row?.email ?? null,
+        domain: row ? (unit.domain ?? null) : null,
+      };
+      return {
+        ...base,
+        ...(principal.expiresAt != null ? { exp: principal.expiresAt / 1000 } : {}),
+        apiToken: {
+          tokenId: principal.tokenId,
+          tenant: principal.tenant,
+          scopes: [...principal.scopes],
+          boardScope: principal.boardScope,
+          expiresAt: principal.expiresAt ?? null,
+        },
+      };
+    },
+    async check(id, board) {
+      const tok = id?.apiToken;
+      if (!tok) return false;
+      if (tok.expiresAt != null && tok.expiresAt <= Date.now()) return false;
+      if (tok.boardScope != null && tok.boardScope !== board) return false;
+      const b = await rawRegistry.board(board);
+      if (!b || b.tenant !== tok.tenant || b.trashedAt != null) return false;
+      const row = await rawRegistry.memberState(tok.tenant, id.user);
+      if (row?.removed) return false;
+      const liveTokens = await rawRegistry.listApiTokens(tok.tenant, { user: id.user });
+      return liveTokens.some(t => t.id === tok.tokenId && t.revokedAt == null);
+    },
+  };
+  const auth = authPort({ sessions, dev, guest: guestAuth, apiTokens: apiTokenAuth, tenancy: roleCached });
   // Sign-in: Google, Microsoft Entra ID, and/or generic OIDC may be configured simultaneously.
   const hasGenericOidc = Boolean(env.OIDC_ISSUER_URL && env.OIDC_CLIENT_ID && env.OIDC_CLIENT_SECRET);
   const hasAnyGenericOidc = Boolean(env.OIDC_ISSUER_URL || env.OIDC_CLIENT_ID || env.OIDC_CLIENT_SECRET);
@@ -732,15 +800,11 @@ export async function start(env = {}, { fetch: fetchFn = globalThis.fetch, write
   };
   let server;
   const snapshot = { get: (board, seq) => server?.gateway?.snapshot(board, seq) ?? null };
-  const signedIn = httpRoutes({ registry, sessions, oidc, providers, tenancy, home, spaces, access, offboard, now: Date.now, config, log: log.child({ component: "auth" }), snapshot, snapshotTickets, guestTokens, playground, ...(dev.enabled ? { dev } : {}) });
+  const signedIn = httpRoutes({ registry, sessions, oidc, providers, tenancy, home, spaces, access, offboard, now: Date.now, config, log: log.child({ component: "auth" }), snapshot, snapshotTickets, guestTokens, playground, apiTokens: apiTokenAuth, ...(dev.enabled ? { dev } : {}) });
   const services = publicServices({
-    registry, tenancy, spaces, bus, signal: controller.signal, secrets: env.COOKIE_KEY ? secrets : null,
+    registry, tenancy, spaces, bus, signal: controller.signal, secrets, delivery, store: rawStore, blobs,
     open: (tenant, board) => server.rooms.open(tenant, board),
-    async devIdentity(user) {
-      if (!dev.enabled || !user.startsWith("dev:")) return null;
-      const token = Object.keys(tokens).find(k => "dev:" + tokens[k].name === user);
-      return token ? dev.verify(token) : null;
-    },
+    devIdentity,
   });
   const api = publicApiRoutes({
     ...services,

@@ -37,11 +37,17 @@ export { oidcTenantBinding } from "../../ports/idp.js";
 export const USE_CHUNK = 1000;
 
 /**
- * The key `rolesFor` answers by: what a role reads (user; email, for invites; domain, for membership). The gateway's
- * re-check pass groups connections by exactly this key and looks its answers up with it.
- * @param {{ user: string, email?: string|null, domain?: string|null, emailVerified?: boolean }} id
+ * The key `rolesFor` answers by: what a role reads (user; email, for invites; domain, for membership; apiToken scope
+ * when authenticated via a `pl_...` API token). The gateway's re-check pass groups connections by exactly this key
+ * and looks its answers up with it.
+ * @param {{ user: string, email?: string|null, domain?: string|null, emailVerified?: boolean, apiToken?: { tokenId: string, tenant: string, boardScope: string|null, scopes: readonly string[] } | null }} id
  */
-export const identityKey = id => `${id.user}\n${id.email ?? ""}\n${id.domain ?? ""}${id.emailVerified === false ? "\n0" : ""}`;
+export const identityKey = id => {
+  const base = `${id.user}\n${id.email ?? ""}\n${id.domain ?? ""}${id.emailVerified === false ? "\n0" : ""}`;
+  if (!id.apiToken) return base;
+  const t = id.apiToken;
+  return `${base}\napi:${t.tokenId}:${t.tenant}:${t.boardScope ?? ""}:${[...t.scopes].sort().join(",")}`;
+};
 
 const live = (x, t) => x && !x.revoked && (x.expiresAt == null || t < x.expiresAt);
 const nothing = () => ({ ladder: null, permissions: new Set(), sources: [], until: Infinity });

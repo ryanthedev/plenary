@@ -2,8 +2,9 @@
 // The in-memory Registry adapter (tests, single-process dev), including the board organization. The port (typedefs, `mint`, `RegistryError`, the
 // last-owner and failure rules) is server/auth/registry-port.js; this adapter passes test/auth/registry-contract.js.
 
+import { timingSafeEqual } from "node:crypto";
 import { normEmail, capTo, higher, ROLES, INVITE_ROLES, LINK_ROLES } from "../../../core/auth/util.js";
-import { tokenHash, batchScopes, mint, RegistryError, KINDS, domainList, orgDefaults, MEMBER_ROLE_ID, DEFAULT_MEMBER_PERMS, pageLimit, HOME, IDEM, idemErr, idemOf, smallLimit, searchQuery, asciiFold, TEAMS, TRASH, BOARD_VERSIONS, DIRECTORY, resolveAdminRemoval, likeOf, profileText, ROLE_LIMITS, capOf, isCustomRoleId, ASK, askLimited, askScope, askRole, askLive, askWait, askLimits } from "../../../ports/registry.js";
+import { tokenHash, WEBHOOK_DELIVERIES_MAX, batchScopes, mint, RegistryError, KINDS, domainList, orgDefaults, MEMBER_ROLE_ID, DEFAULT_MEMBER_PERMS, pageLimit, HOME, IDEM, idemErr, idemOf, smallLimit, searchQuery, asciiFold, TEAMS, TRASH, BOARD_VERSIONS, DIRECTORY, resolveAdminRemoval, likeOf, profileText, ROLE_LIMITS, capOf, isCustomRoleId, ASK, askLimited, askScope, askRole, askLive, askWait, askLimits } from "../../../ports/registry.js";
 
 /**
  * @typedef {import("../../../ports/registry.js").Registry} Registry
@@ -119,10 +120,17 @@ export function memoryRegistry({ now = Date.now } = {}) {
 
   /** @type {Map<string,import("../../../ports/registry.js").Webhook>} */
   const hooks = new Map();
+  /** @type {Map<string,import("../../../ports/registry.js").WebhookDelivery[]>} webhookId -> newest-first deliveries */
+  const hookDeliveries = new Map();
   /** @type {Map<string,import("../../../ports/registry.js").AiRun>} */
   const runs = new Map();
-  /** @type {Map<string,{principal:import("../../../ports/registry.js").ApiPrincipal,expiresAt:number|null}>} */
+  /** @type {Map<string,{hash:string,name:string,principal:import("../../../ports/registry.js").ApiPrincipal,expiresAt:number|null,createdAt:number,lastUsedAt:number|null,revokedAt:number|null}>} */
   const tokens = new Map();
+  /** @param {string} a @param {string} b */
+  const equalHash = (a, b) => {
+    const ab = Buffer.from(a), bb = Buffer.from(b);
+    return ab.length === bb.length && timingSafeEqual(ab, bb);
+  };
   /** @param {import("../../../ports/registry.js").RunKey} key */
   function findRun({tenant,board,id}) {
     const run = runs.get(id);
@@ -136,24 +144,93 @@ export function memoryRegistry({ now = Date.now } = {}) {
       return row;
     },
     async listWebhooks(tenant) {
+      if (typeof tenant !== "string") return [];
       return structuredClone([...hooks.values()].filter(h => h.tenant === tenant).sort((a,b) => a.id.localeCompare(b.id)));
     },
-    async deleteWebhook(tenant,id) {
-      return hooks.get(id)?.tenant === tenant && hooks.delete(id);
+    async updateWebhook(tenant, id, patch = {}) {
+      if (typeof tenant !== "string" || typeof id !== "string") return null;
+      const h = hooks.get(id);
+      if (!h || h.tenant !== tenant) return null;
+      if (patch.url !== undefined) h.url = patch.url;
+      if (patch.events !== undefined) h.events = [...patch.events];
+      if (patch.active !== undefined) h.active = Boolean(patch.active);
+      if (patch.secretEnc !== undefined) h.secretEnc = patch.secretEnc;
+      return structuredClone(h);
     },
-    async createApiToken({tenant,user,scopes,boardScope=null,expiresAt=null}) {
+    async deleteWebhook(tenant,id) {
+      if (hooks.get(id)?.tenant !== tenant) return false;
+      hooks.delete(id);
+      hookDeliveries.delete(id);
+      return true;
+    },
+    async recordWebhookDelivery({ tenant, webhookId, event, status = null, ok, error = null, durationMs = 0, createdAt }) {
+      const h = hooks.get(webhookId);
+      if (!h || h.tenant !== tenant) throw Error("registry: no such webhook");
+      const rec = {
+        id: mint.webhookDelivery(),
+        tenant,
+        webhookId,
+        event: String(event),
+        status: status == null ? null : Math.floor(Number(status)),
+        ok: Boolean(ok),
+        error: error == null ? null : String(error),
+        durationMs: Math.max(0, Math.floor(Number(durationMs) || 0)),
+        createdAt: Number.isFinite(createdAt) ? Math.floor(createdAt) : now(),
+      };
+      const list = hookDeliveries.get(webhookId) ?? [];
+      list.push(rec);
+      list.sort((a, b) => b.createdAt - a.createdAt || (b.id < a.id ? -1 : b.id > a.id ? 1 : 0));
+      if (list.length > WEBHOOK_DELIVERIES_MAX) list.length = WEBHOOK_DELIVERIES_MAX;
+      hookDeliveries.set(webhookId, list);
+      return structuredClone(rec);
+    },
+    async listWebhookDeliveries(tenant, webhookId, { limit = WEBHOOK_DELIVERIES_MAX } = {}) {
+      if (typeof tenant !== "string" || typeof webhookId !== "string") return [];
+      const cap = Math.min(WEBHOOK_DELIVERIES_MAX, Math.max(1, Math.floor(Number(limit) || WEBHOOK_DELIVERIES_MAX)));
+      const list = (hookDeliveries.get(webhookId) ?? []).filter(d => d.tenant === tenant);
+      return structuredClone(list.slice(0, cap));
+    },
+    async createApiToken({tenant,user,name="",scopes,boardScope=null,expiresAt=null}) {
       if (!tenants.has(tenant)) throw Error("registry: no such tenant");
-      const token = mint.bearer(), id = mint.apiToken();
-      tokens.set(await tokenHash(token),{principal:{tenant,user,scopes:[...scopes],boardScope,tokenId:id},expiresAt});
-      return {id,token};
+      const token = mint.bearer(), id = mint.apiToken(), createdAt = now(), hash = await tokenHash(token);
+      tokens.set(hash,{hash,name:String(name),principal:{tenant,user,scopes:[...scopes],boardScope,tokenId:id},expiresAt,createdAt,lastUsedAt:null,revokedAt:null});
+      return {id,token,createdAt};
+    },
+    async listApiTokens(tenant, { user = null } = {}) {
+      if (typeof tenant !== "string") return [];
+      if (user != null && typeof user !== "string") return [];
+      return [...tokens.values()]
+        .filter(row => row.principal.tenant === tenant && (user == null || row.principal.user === user))
+        .sort((a, b) => b.createdAt - a.createdAt || (b.principal.tokenId < a.principal.tokenId ? -1 : b.principal.tokenId > a.principal.tokenId ? 1 : 0))
+        .map(row => ({
+          id: row.principal.tokenId,
+          name: row.name,
+          user: row.principal.user,
+          tenant: row.principal.tenant,
+          boardScope: row.principal.boardScope,
+          scopes: [...row.principal.scopes],
+          createdAt: row.createdAt,
+          lastUsedAt: row.lastUsedAt,
+          revokedAt: row.revokedAt,
+        }));
     },
     async verifyApiToken(token) {
-      const row = tokens.get(await tokenHash(token));
-      return row && (row.expiresAt == null || row.expiresAt > now()) ? structuredClone(row.principal) : null;
+      if (typeof token !== "string" || !token) return null;
+      const hash = await tokenHash(token);
+      const row = tokens.get(hash);
+      const t = now();
+      if (!row || row.revokedAt != null || (row.expiresAt != null && row.expiresAt <= t) || !equalHash(row.hash, hash)) return null;
+      row.lastUsedAt = t;
+      return { ...structuredClone(row.principal), expiresAt: row.expiresAt ?? null };
     },
     async revokeApiToken(tenant,id) {
-      for (const [hash,{principal}] of tokens)
-        if (principal.tenant === tenant && principal.tokenId === id) return tokens.delete(hash);
+      for (const row of tokens.values()) {
+        if (row.principal.tenant === tenant && row.principal.tokenId === id) {
+          if (row.revokedAt != null) return false;
+          row.revokedAt = now();
+          return true;
+        }
+      }
       return false;
     },
     async createAiRun(input) {

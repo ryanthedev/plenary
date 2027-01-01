@@ -51,7 +51,9 @@ export function sqliteRegistry(opts) {
 /** The Registry's tables and indexes. Run on the file (all IF NOT EXISTS) and on a scratch database, whose table shapes the file's must match. */
 const createPublicTables = d => {
   d.run(`CREATE TABLE IF NOT EXISTS reg_webhooks (id TEXT PRIMARY KEY, tenant TEXT NOT NULL REFERENCES reg_tenants(id), url TEXT NOT NULL, events_json TEXT NOT NULL, secret_enc TEXT NOT NULL, active INTEGER NOT NULL, created_by TEXT NOT NULL, created_at INTEGER NOT NULL)`);
-  d.run(`CREATE TABLE IF NOT EXISTS reg_api_tokens (id TEXT PRIMARY KEY, tenant TEXT NOT NULL REFERENCES reg_tenants(id), "user" TEXT NOT NULL, name TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, scopes_json TEXT NOT NULL, board_scope TEXT, expires_at INTEGER, revoked_at INTEGER, created_at INTEGER NOT NULL)`);
+  d.run(`CREATE TABLE IF NOT EXISTS reg_webhook_deliveries (id TEXT PRIMARY KEY, tenant TEXT NOT NULL REFERENCES reg_tenants(id), webhook_id TEXT NOT NULL REFERENCES reg_webhooks(id) ON DELETE CASCADE, event TEXT NOT NULL, status INTEGER, ok INTEGER NOT NULL, error TEXT, duration_ms INTEGER NOT NULL, created_at INTEGER NOT NULL)`);
+  d.run("CREATE INDEX IF NOT EXISTS reg_webhook_deliveries_hook ON reg_webhook_deliveries (tenant, webhook_id, created_at DESC, id DESC)");
+  d.run(`CREATE TABLE IF NOT EXISTS reg_api_tokens (id TEXT PRIMARY KEY, tenant TEXT NOT NULL REFERENCES reg_tenants(id), "user" TEXT NOT NULL, name TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, scopes_json TEXT NOT NULL, board_scope TEXT, expires_at INTEGER, revoked_at INTEGER, created_at INTEGER NOT NULL, last_used_at INTEGER)`);
   d.run(`CREATE TABLE IF NOT EXISTS reg_board_ai_runs (id TEXT PRIMARY KEY, tenant TEXT NOT NULL REFERENCES reg_tenants(id), board TEXT NOT NULL REFERENCES reg_boards(id) ON DELETE CASCADE, actor TEXT NOT NULL, trigger_thread_id TEXT, summary TEXT NOT NULL, inverse_ops_json TEXT NOT NULL, created_at INTEGER NOT NULL, reverted_at INTEGER)`);
 };
 
@@ -192,6 +194,13 @@ function build(db, { path, now = Date.now, fullfsync = true, busyTimeoutMs = 500
         db.run("CREATE INDEX IF NOT EXISTS reg_audit_board ON reg_audit (tenant, board, at DESC, id DESC)");
       }
       createPublicTables(db);
+      if (has("reg_api_tokens")) {
+        const tokenCols = db.query("PRAGMA table_info(reg_api_tokens)").all();
+        if (!tokenCols.some(c => c.name === "last_used_at")) {
+          try { db.run("ALTER TABLE reg_api_tokens ADD COLUMN last_used_at INTEGER"); }
+          catch (err) { if (!String(err?.message ?? "").includes("duplicate column")) throw err; }
+        }
+      }
       if (!has("reg_board_versions")) {
         db.run(`CREATE TABLE IF NOT EXISTS reg_board_versions (
           id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL REFERENCES reg_tenants(id), board_id TEXT NOT NULL REFERENCES reg_boards(id) ON DELETE CASCADE,

@@ -130,7 +130,4 @@ Validate chart mode and invariants.
 {{- fail "HA mode with config.s3.endpoint requires S3 credentials: set secrets.existingSecret or secrets.s3AccessKeyId and secrets.s3SecretAccessKey." -}}
 {{- end -}}
 {{- end -}}
-{{- if and .Values.config.oidc.issuerUrl (or .Values.secrets.googleClientId .Values.secrets.googleClientSecret) -}}
-{{- fail "Cannot configure both Generic OIDC (config.oidc.issuerUrl) and Google Workspace SSO (secrets.googleClientId/Secret); pick one." -}}
-{{- end -}}
 {{- end }}

@@ -62,11 +62,12 @@ export function httpWebhookDelivery({
   sleep,
   now = () => Date.now(),
 } = {}) {
-  if (proxy != null) {
+  const normalizedProxy = proxy === "" ? null : (proxy ?? null);
+  if (normalizedProxy != null) {
     try {
-      const parsed = new URL(proxy);
-      if (!/^https?:\/\/[^/]/i.test(proxy) || !["http:", "https:"].includes(parsed.protocol) ||
-          parsed.pathname !== "/" || /[?#\s\\]/.test(proxy) || /%(?![0-9a-f]{2})/i.test(proxy)) throw Error();
+      const parsed = new URL(normalizedProxy);
+      if (!/^https?:\/\/[^/]/i.test(normalizedProxy) || !["http:", "https:"].includes(parsed.protocol) ||
+          parsed.pathname !== "/" || /[?#\s\\]/.test(normalizedProxy) || /%(?![0-9a-f]{2})/i.test(normalizedProxy)) throw Error();
     } catch {
       throw Error("Invalid WEBHOOK_EGRESS_PROXY");
     }
@@ -75,27 +76,46 @@ export function httpWebhookDelivery({
    * Deliver a single signed webhook event to `sub.url`.
    * @param {import("../../../ports/webhook-delivery.js").WebhookSubscription} sub
    * @param {import("../../../ports/webhook-delivery.js").WebhookEvent} event
+   * @param {import("../../../ports/webhook-delivery.js").WebhookDeliverOptions} [opts]
    * @returns {Promise<import("../../../ports/webhook-delivery.js").WebhookDeliveryResult>}
    */
-  async function deliver(sub, event) {
+  async function deliver(sub, event, opts) {
+    /** @type {import("../../../ports/webhook-delivery.js").WebhookAttemptRecord[]} */
+    const attemptLog = [];
+    /** @param {import("../../../ports/webhook-delivery.js").WebhookAttemptRecord} rec */
+    const recordAttempt = async rec => {
+      attemptLog.push(rec);
+      if (opts?.onAttempt) {
+        try { await opts.onAttempt(rec); } catch { /* delivery logging must never break delivery */ }
+      }
+    };
+
     const urlCheck = validateWebhookUrl(sub?.url);
     if (!urlCheck.ok) {
+      const at = now();
+      await recordAttempt({ status: null, ok: false, error: urlCheck.code ?? "bad-url", durationMs: 0, createdAt: at });
       return {
         ok: false,
         status: 0,
         attempts: 0,
-        deliveredAt: now(),
+        deliveredAt: at,
+        durationMs: 0,
+        attemptLog,
         error: urlCheck.code,
         message: urlCheck.message,
       };
     }
 
     if (typeof sub?.secret !== "string" || !sub.secret) {
+      const at = now();
+      await recordAttempt({ status: null, ok: false, error: "missing-secret", durationMs: 0, createdAt: at });
       return {
         ok: false,
         status: 0,
         attempts: 0,
-        deliveredAt: now(),
+        deliveredAt: at,
+        durationMs: 0,
+        attemptLog,
         error: "missing-secret",
         message: "webhook subscription has no signing secret",
       };
@@ -113,9 +133,11 @@ export function httpWebhookDelivery({
     let lastError = "delivery-failed";
     let lastMessage = "webhook delivery failed";
     let lastSignature = "";
+    let lastDurationMs = 0;
 
     for (let attempt = 1; attempt <= totalAttempts; attempt++) {
-      const tsSec = Math.floor(now() / 1000);
+      const attemptStart = now();
+      const tsSec = Math.floor(attemptStart / 1000);
       lastSignature = await signWebhookPayload(sub.secret, tsSec, body);
 
       const ctl = new AbortController();
@@ -127,21 +149,26 @@ export function httpWebhookDelivery({
         abort.throwIfAborted();
         const target = new URL(urlCheck.url);
         const hostname = target.hostname.replace(/^\[|\]$/g, "");
-        const answers = await Promise.race([
-          lookup(hostname, { all: true }),
-          /** @type {Promise<never>} */ (new Promise((_, reject) => abort.addEventListener("abort", () => reject(Error()), { once: true }))),
-        ]);
-        if (!answers.length || answers.some(({address}) => !isIP(address) || isForbiddenWebhookHost(address))) {
-          return { ok: false, status: 0, attempts: attempt, deliveredAt: now(), error: "forbidden-host",
-            message: "webhook host is not allowed" };
-        }
         const host = target.host;
-        const address = answers[0].address;
-        target.hostname = isIP(address) === 6 ? `[${address}]` : address;
+        if (!normalizedProxy) {
+          const answers = await Promise.race([
+            lookup(hostname, { all: true }),
+            /** @type {Promise<never>} */ (new Promise((_, reject) => abort.addEventListener("abort", () => reject(Error()), { once: true }))),
+          ]);
+          if (!answers.length || answers.some(({address}) => !isIP(address) || isForbiddenWebhookHost(address))) {
+            const at = now();
+            lastDurationMs = Math.max(0, at - attemptStart);
+            await recordAttempt({ status: null, ok: false, error: "forbidden-host", durationMs: lastDurationMs, createdAt: at });
+            return { ok: false, status: 0, attempts: attempt, deliveredAt: at, durationMs: lastDurationMs, attemptLog, error: "forbidden-host",
+              message: "webhook host is not allowed" };
+          }
+          const address = answers[0].address;
+          target.hostname = isIP(address) === 6 ? `[${address}]` : address;
+        }
         abort.throwIfAborted();
         const res = await fetchImpl(target.href, {
           keepalive: false,
-          proxy: proxy ?? "",
+          proxy: normalizedProxy ?? "",
           tls: { serverName: hostname, rejectUnauthorized: true },
           method: "POST",
           headers: {
@@ -158,19 +185,25 @@ export function httpWebhookDelivery({
         });
         if (res.body) res.body.cancel().catch(() => {});
 
+        const at = now();
+        lastDurationMs = Math.max(0, at - attemptStart);
         lastStatus = res.status;
         if (res.status >= 200 && res.status < 300) {
+          await recordAttempt({ status: res.status, ok: true, error: null, durationMs: lastDurationMs, createdAt: at });
           return {
             ok: true,
             status: res.status,
             attempts: attempt,
-            deliveredAt: now(),
+            deliveredAt: at,
+            durationMs: lastDurationMs,
+            attemptLog,
             signature: lastSignature,
           };
         }
 
         lastError = res.status >= 500 ? "upstream-5xx" : "upstream-4xx";
         lastMessage = `webhook endpoint responded with HTTP ${res.status}`;
+        await recordAttempt({ status: res.status, ok: false, error: lastError, durationMs: lastDurationMs, createdAt: at });
 
         // Do not retry 4xx (or 3xx) responses; only retry 5xx.
         if (res.status < 500 || res.status >= 600) {
@@ -178,21 +211,26 @@ export function httpWebhookDelivery({
             ok: false,
             status: res.status,
             attempts: attempt,
-            deliveredAt: now(),
+            deliveredAt: at,
+            durationMs: lastDurationMs,
+            attemptLog,
             signature: lastSignature,
             error: lastError,
             message: lastMessage,
           };
         }
       } catch (err) {
+        const at = now();
+        lastDurationMs = Math.max(0, at - attemptStart);
         lastStatus = 0;
         if (ctl.signal.aborted) {
           lastError = "timeout";
           lastMessage = "webhook delivery timed out";
         } else {
           lastError = "network-error";
-          lastMessage = !proxy && err instanceof Error ? err.message : "network error";
+          lastMessage = !normalizedProxy && err instanceof Error ? err.message : "network error";
         }
+        await recordAttempt({ status: null, ok: false, error: lastError, durationMs: lastDurationMs, createdAt: at });
       } finally {
         clearTimeout(timer);
       }
@@ -209,6 +247,8 @@ export function httpWebhookDelivery({
       status: lastStatus,
       attempts: totalAttempts,
       deliveredAt: now(),
+      durationMs: lastDurationMs,
+      attemptLog,
       signature: lastSignature,
       error: lastError,
       message: lastMessage,

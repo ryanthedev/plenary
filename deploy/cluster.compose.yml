@@ -67,6 +67,12 @@ x-app-env: &app-env
   # Each node keeps its own /data inside its container (no shared volume: three SQLite writers on one file would
   # corrupt it). Nothing here survives `down`; the cluster's durable state will be Postgres and the blob store.
   PLENARY_DATA_DIR: /data
+  # Optional dedicated HTTPS origin serving /artboard-sandbox.html
+  PLENARY_SANDBOX_ORIGIN:
+  # Optional outbound HTTP(S) CONNECT proxy for webhook delivery (bare pass-through: unset when omitted)
+  WEBHOOK_EGRESS_PROXY:
+  # Trust X-Forwarded-For / X-Real-IP from the Caddy load balancer (set 0 to disable)
+  PLENARY_TRUST_PROXY: ${PLENARY_TRUST_PROXY:-1}
   LOG_LEVEL: ${LOG_LEVEL:-info}
   # Local use only. Each gateway node (every node has the gateway role) creates its own dev board on its first
   # start and keeps that id in its own /data. The registry is the shared Postgres, so every node knows every board, but

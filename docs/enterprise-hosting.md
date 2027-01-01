@@ -130,10 +130,11 @@ helm upgrade --install plenary deploy/helm/plenary \
 - Startup, readiness, and liveness probes against `GET /health` on port `8080`.
 - `PodDisruptionBudget` (`minAvailable: 2`) enabled automatically in HA mode.
 
-#### PostgreSQL Least-Privilege Roles
+#### PostgreSQL Least-Privilege Roles & Owner Migration
 For hardened clusters, separate schema ownership (`plenary_owner`) from runtime traffic (`plenary_app`):
-- `plenary_owner` owns database `plenary` and creates missing `reg_*` / `pl_*` tables during schema bootstrap/upgrades.
-- `plenary_app` receives only `USAGE` on schema `public` and `SELECT, INSERT, UPDATE, DELETE` on tables (`ALTER DEFAULT PRIVILEGES ...`). See `deploy/README.md` § *Postgres roles (least privilege)* for the exact SQL.
+- `plenary_owner` owns database `plenary` and runs additive schema migrations (creating missing `reg_*` / `pl_*` tables such as `reg_webhook_deliveries` and adding additive columns such as `reg_api_tokens.last_used_at` before `assertShapes()` runs) during initial bootstrap and prior to upgrades.
+- `plenary_app` receives only `USAGE` on schema `public` and `SELECT, INSERT, UPDATE, DELETE` on tables (`ALTER DEFAULT PRIVILEGES ...`). Because start-up checks `pg_catalog` before issuing DDL, `plenary_app` never runs `CREATE` or `ALTER` against an owner-migrated schema and starts cleanly with least-privilege grants.
+- See `deploy/README.md` § *Postgres roles (least privilege)* for the exact SQL.
 
 ---
 
@@ -144,6 +145,7 @@ Plenary supports **simultaneous multi-provider SSO**: you can enable **Google Wo
 ### Generic OIDC (Okta, Keycloak, Authentik, Pocket ID, Auth0, Entra ID)
 - Uses OIDC Discovery (`/.well-known/openid-configuration`), Authorization Code Flow with **PKCE (`S256`)**, and JWKS (`RS256`/`ES256`) verification.
 - Minimum required variables: `OIDC_ISSUER_URL`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, `PUBLIC_URL`, `OIDC_REDIRECT_URI` (`<PUBLIC_URL>/auth/callback`), and `COOKIE_KEY`.
+- Supported across all Compose variants (`deploy/compose.yml`, `deploy/docker-compose.enterprise.yml`, `deploy/cluster.compose.yml`) and the Helm chart (`deploy/helm/plenary/`), including simultaneously alongside Google Workspace SSO.
 - Recommended production controls:
   - `OIDC_ALLOWED_GROUPS` + `OIDC_GROUPS_CLAIM` to restrict sign-in to specific IdP groups.
   - `OIDC_ADMIN_USERS` (comma-separated `sub` values) to bootstrap Unit admins on startup.
@@ -244,7 +246,33 @@ Plenary is designed to operate with **zero internet egress** at runtime:
 
 ---
 
-## 6. Complete Environment Variable Reference
+## 6. Public API Tokens & Webhooks
+
+### Self-Service API Tokens (`pl_...`)
+- **Lifecycle endpoints** (accessible to authenticated Bearer sessions or live tenant-admin API tokens with `tokens:read` / `tokens:write`; board-scoped tokens are rejected):
+  - `GET /api/v1/tokens` — lists the caller's tokens (tenant admins list all tenant tokens and may filter with `?user=<id>`). Never exposes plaintext tokens or hashes; returns `id`, `name`, `user`, `tenant`, `boardScope`, `scopes`, `createdAt`, `lastUsedAt`, and `revokedAt`.
+  - `POST /api/v1/tokens` — mints a `pl_...` token with `{ name, scopes, boardScope?, botId?, expiresAt? }`. Ordinary users mint only for their own `user`; live tenant admins may mint `bot:<botId>` service principals (without granting implicit membership or board permissions). The plaintext `pl_...` token is returned once on creation and stored as a SHA-256 hash only.
+  - `DELETE /api/v1/tokens/:id` — revokes the caller's own token (or any tenant token for tenant admins).
+- **Unified authentication & scope intersection:** A single `pl_...` Bearer token authenticates across `/api/v1/*`, `/ws` (`hello`), `/boards/*`, and authorized `/blobs/*` transfers (via signed blob URLs). Allowed scopes are `*`, `boards:read`, `boards:write`, `ai-runs:read`, `ai-runs:write`, `webhooks:read`, `webhooks:write`, `tokens:read`, and `tokens:write`. Scopes and `boardScope` always intersect with live tenant/board permissions (`boards:read` caps at `viewer`; `boards:write` caps at `editor`).
+- **Rate limiting:** `/api/v1/*` is protected by both IP-level `apiLimiter` (honoring `PLENARY_TRUST_PROXY`, rejecting unauthenticated floods with `429` before Registry token lookup) and per-user / per-token rate limits.
+
+### Webhooks CRUD, Test Ping, Delivery History & Egress Proxy
+- **Management endpoints** (accessible to live tenant-admin Bearer sessions or non-board-scoped tenant-admin API tokens with `webhooks:read` / `webhooks:write`):
+  - `GET /api/v1/webhooks` — lists tenant webhooks (secrets redacted).
+  - `POST /api/v1/webhooks` — creates a webhook subscription (`url`, `events`: `board.changed`, `comment.added`, `role.changed`, optional `active`, optional `secret`) and returns the signing secret once.
+  - `PATCH /api/v1/webhooks/:id` — updates `active`, `events`, `url`, and/or `rotateSecret: true` (preserves omitted fields, validates SSRF rules, reseals URL-bound secrets when `url` changes, and reveals a rotated secret once).
+  - `DELETE /api/v1/webhooks/:id` — removes the webhook and its delivery history.
+  - `POST /api/v1/webhooks/:id/test` — sends a signed `webhook.test` ping through the delivery pipeline and returns `{ delivery: { ok, status, durationMs, attempts, error } }`.
+  - `GET /api/v1/webhooks/:id/deliveries` — returns up to the 50 most recent delivery attempts (`id`, `webhookId`, `event`, `status`, `ok`, `error`, `durationMs`, `createdAt`) without exposing secrets, signatures, or proxy credentials.
+- **Encryption key persistence:** Webhook signing secrets are encrypted at rest with AES-GCM bound to `(tenant, url)`. When `COOKIE_KEY` is configured (required in cluster/HA mode), encryption derives from `COOKIE_KEY`. On single-node installations without `COOKIE_KEY`, Plenary persists a local `0600` key file at `<PLENARY_DATA_DIR>/webhook.key` so webhook creation and signed delivery survive restarts.
+- **Outbound CONNECT egress proxy (`WEBHOOK_EGRESS_PROXY`):**
+  - When `WEBHOOK_EGRESS_PROXY` is set (e.g. `http://proxy.corp.internal:3128` or with credentials stored in a Kubernetes Secret via Helm `secrets.webhookEgressProxy`), Plenary still rejects non-HTTPS schemes, embedded URL credentials, forbidden hostnames (`localhost`, `.local`, `.internal`, cloud metadata), and private IP literals before dispatch.
+  - Validated requests preserve the original destination hostname for `CONNECT <hostname>:443` and TLS SNI without performing local destination DNS resolution, IP rewriting, or direct fallback.
+  - In direct mode (`WEBHOOK_EGRESS_PROXY` unset), Plenary retains DNS resolution, private-range / rebinding checks, pinned IP dialing with TLS SNI verification, and `redirect: "error"`.
+
+---
+
+## 7. Complete Environment Variable Reference
 
 Every variable read by `server/main.js`:
 
@@ -259,11 +287,14 @@ Every variable read by `server/main.js`:
 | `PUBLIC_URL` | origin of `OIDC_REDIRECT_URI` | Prod | External browser-visible origin (e.g. `https://plenary.example.com`). |
 | `POST_LOGIN_URL` | `<PUBLIC_URL>/` | No | Redirect target after sign-in completes. |
 | `BOARD_URL` | `<PUBLIC_URL>/?board={board}` | No | Template for generated board links. |
+| `PLENARY_SANDBOX_ORIGIN` | unset | No | Optional dedicated bare HTTPS origin (or `http://localhost:<port>` in dev) serving `/artboard-sandbox.html` for cross-origin UIArtboard isolation. |
+| `PLENARY_TRUST_PROXY` | `0` (`1` in Enterprise/Cluster Compose) | Behind proxy | Set `1` or `true` when behind a trusted reverse proxy so per-IP rate limiting (including `/api/v1/*`, `/auth/*`, `/ws`) uses forwarded client IPs. |
+| `WEBHOOK_EGRESS_PROXY` | unset | No | Optional `http(s)://` outbound CONNECT proxy URL for webhook deliveries (store credentials in Helm `secrets.webhookEgressProxy` / `existingSecret`). Preserves destination hostnames for CONNECT/TLS after pre-dispatch SSRF filtering. |
 
 ### Security & Signing Keys
 | Variable | Default | Required | Description |
 | --- | --- | --- | --- |
-| `COOKIE_KEY` | random per start (single-node only) | **Yes (HA)** / Prod | ≥ 32 bytes (`openssl rand -hex 32`). Signs login cookies, sessions (unless `SESSION_KEY` is set), and blob URLs. Must be identical on every HA replica. |
+| `COOKIE_KEY` | random per start (single-node only) | **Yes (HA)** / Prod | ≥ 32 bytes (`openssl rand -hex 32`). Signs login cookies, sessions (unless `SESSION_KEY` is set), blob URLs, and webhook secret encryption. Must be identical on every HA replica. On single-node installs without `COOKIE_KEY`, webhook encryption persists `<PLENARY_DATA_DIR>/webhook.key` (`0600`). |
 | `SESSION_KEY` | `COOKIE_KEY` | No | Optional ≥ 32-byte key dedicated to session signing. |
 | `PLENARY_DEV_TOKENS` | unset | **Never in prod** | Local-dev-only JSON token map. Leave unset in production. |
 

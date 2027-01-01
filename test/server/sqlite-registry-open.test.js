@@ -114,3 +114,39 @@ test("4 processes released together open the same new registry.db, three rounds:
     } finally { check.close(); }
   }
 }, 60_000);
+
+test("additive migration upgrades existing SQLite DB with reg_api_tokens.last_used_at and reg_webhook_deliveries while preserving rows", async () => {
+  const dbPath = join(dir, "legacy-migrate.db");
+  const { sqliteRegistry } = await import(MOD);
+  // Seed a current DB, then downgrade reg_api_tokens (drop last_used_at) and drop reg_webhook_deliveries to simulate pre-migration state.
+  let r = sqliteRegistry({ path: dbPath, fullfsync: false });
+  const t = await r.createTenant({ name: "Legacy", domain: "legacy.test" });
+  const minted = await r.createApiToken({ tenant: t.id, user: "dev:ada", name: "Existing", scopes: ["boards:read"] });
+  const hook = await r.createWebhook({ tenant: t.id, url: "https://example.test/h", events: ["board.changed"], active: true, secretEnc: "enc", createdBy: "dev:ada" });
+  await r.close();
+
+  const raw = new Database(dbPath);
+  try {
+    raw.run("DROP TABLE reg_webhook_deliveries");
+    raw.run("ALTER TABLE reg_api_tokens DROP COLUMN last_used_at");
+  } finally { raw.close(); }
+
+  // Reopen: additive migration must succeed before assertShapes and preserve existing rows.
+  r = sqliteRegistry({ path: dbPath, fullfsync: false });
+  try {
+    const listed = await r.listApiTokens(t.id);
+    expect(listed.length).toBe(1);
+    expect(listed[0].id).toBe(minted.id);
+    expect(listed[0].name).toBe("Existing");
+    expect(listed[0].lastUsedAt).toBeNull();
+    const verified = await r.verifyApiToken(minted.token);
+    expect(verified?.tokenId).toBe(minted.id);
+    expect((await r.listApiTokens(t.id))[0].lastUsedAt).toBeNumber();
+
+    const hooks = await r.listWebhooks(t.id);
+    expect(hooks.length).toBe(1);
+    expect(hooks[0].id).toBe(hook.id);
+    const del = await r.recordWebhookDelivery({ tenant: t.id, webhookId: hook.id, event: "webhook.test", status: 200, ok: true, error: null, durationMs: 12 });
+    expect((await r.listWebhookDeliveries(t.id, hook.id)).map(d => d.id)).toEqual([del.id]);
+  } finally { await r.close(); }
+});

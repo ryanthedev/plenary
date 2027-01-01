@@ -11,7 +11,7 @@
 #        POSTGRES_PASSWORD=<letters-and-digits-only>        # e.g. openssl rand -hex 24
 #        COOKIE_KEY=<at-least-32-bytes>                     # e.g. openssl rand -hex 32
 #
-#        # Authentication — choose ONE (mutually exclusive):
+#        # Authentication — enable Generic OIDC, Google Workspace SSO, or both simultaneously:
 #        # Option A: Generic OIDC (Okta, Keycloak, Authentik, Pocket ID, Auth0, Entra ID)
 #        OIDC_ISSUER_URL=https://auth.example.com
 #        OIDC_CLIENT_ID=<client-id>
@@ -19,7 +19,7 @@
 #        # Optional OIDC tuning: OIDC_DISPLAY_NAME, OIDC_TENANT_DOMAIN, OIDC_EMAIL_DOMAINS,
 #        #                       OIDC_ALLOWED_GROUPS, OIDC_GROUPS_CLAIM, OIDC_ADMIN_USERS
 #
-#        # Option B: Google Workspace SSO (leave OIDC_ISSUER_URL unset)
+#        # Option B: Google Workspace SSO (may run alongside Generic OIDC)
 #        # GOOGLE_CLIENT_ID=<google-client-id>
 #        # GOOGLE_CLIENT_SECRET=<google-client-secret>
 #
@@ -63,6 +63,10 @@ services:
       HOST: "0.0.0.0"
       NODE_ENV: production
       PLENARY_DATA_DIR: /data
+      # Optional dedicated HTTPS origin serving /artboard-sandbox.html
+      PLENARY_SANDBOX_ORIGIN:
+      # Optional outbound HTTP(S) CONNECT proxy for webhook delivery (bare pass-through: unset when omitted)
+      WEBHOOK_EGRESS_PROXY:
       LOG_LEVEL: ${LOG_LEVEL:-info}
       PUBLIC_URL: ${PUBLIC_URL:-https://${PLENARY_DOMAIN:?set PLENARY_DOMAIN in deploy/.env}}
       OIDC_REDIRECT_URI: ${OIDC_REDIRECT_URI:-https://${PLENARY_DOMAIN:?set PLENARY_DOMAIN in deploy/.env}/auth/callback}
@@ -107,7 +111,7 @@ services:
       OIDC_ADMIN_USERS:
       OIDC_ALLOW_UNVERIFIED_EMAIL:
 
-      # Google Workspace SSO (mutually exclusive with OIDC_ISSUER_URL)
+      # Google Workspace SSO (may run alongside Generic OIDC)
       GOOGLE_CLIENT_ID:
       GOOGLE_CLIENT_SECRET:
 

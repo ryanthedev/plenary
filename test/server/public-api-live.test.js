@@ -36,8 +36,9 @@ async function setup(app) {
 }
 const subscription = { url: "https://hooks.example.org/path", events: ["comment.added", "board.changed"] };
 
-test("live public API enforces tenant, board and admin boundaries and needs a durable key", async () => {
-  const app = await start({ ...environment(), COOKIE_KEY: undefined });
+test("live public API enforces tenant, board and admin boundaries and persists local webhook key without COOKIE_KEY", async () => {
+  const env = { ...environment(), COOKIE_KEY: undefined };
+  let app = await start(env);
   try {
     const { token, mint, viewer, board, tenant } = await setup(app);
     const scoped = await mint("dev:ann", { boardScope: board });
@@ -46,9 +47,11 @@ test("live public API enforces tenant, board and admin boundaries and needs a du
     expect((await request(app, scoped, "boards", { title: "extra" })).status).toBe(403);
     expect((await request(app, scoped, "webhooks")).status).toBe(403);
     expect((await request(app, viewer, "webhooks")).status).toBe(403);
-    const refused = await request(app, token, "webhooks", subscription);
-    expect(refused.status).toBe(503);
-    expect((await refused.json()).error.code).toBe("webhook-key-unset");
+    // Single-node without COOKIE_KEY persists a local 0600 webhook encryption key under PLENARY_DATA_DIR.
+    const hookRes = await request(app, token, "webhooks", subscription);
+    expect(hookRes.status).toBe(201);
+    const hook = (await hookRes.json()).webhook;
+    expect(hook.secret).toMatch(/^whsec_/);
     const created = await request(app, token, "boards", { title: "extra" });
     expect(created.status).toBe(201);
     const extra = (await created.json()).board;
@@ -63,6 +66,21 @@ test("live public API enforces tenant, board and admin boundaries and needs a du
     ).toBe(400);
     expect((await request(app, token, path, { summary: "x".repeat(65536) })).status).toBe(413);
     expect((await request(app, await mint("dev:ann", { scopes: ["boards:read"] }), path)).status).toBe(403);
+    // Restart without COOKIE_KEY: persisted webhook key must still decrypt the webhook for signed delivery.
+    await app.stop();
+    const delivered = [];
+    app = await start(env, {
+      adapters: { webhookLookup: async () => [{ address: "93.184.216.34" }] },
+      fetch: async (_url, init) => {
+        delivered.push(init);
+        return new Response("ok", { status: 200 });
+      },
+    });
+    const testPing = await request(app, token, `webhooks/${hook.id}/test`, {});
+    expect(testPing.status).toBe(200);
+    expect((await testPing.json()).delivery.ok).toBe(true);
+    expect(delivered.length).toBe(1);
+    expect(await verifyWebhookSignature(hook.secret, delivered[0].body, delivered[0].headers["x-plenary-signature"])).toBe(true);
   } finally {
     await app.stop();
   }
@@ -213,13 +231,19 @@ test("proxy configuration is validated before startup and redacted in child logs
   }
 });
 
-test("a live grant is required even with all scopes and API tokens never authenticate a socket", async () => {
+test("a live grant is required even with all scopes and API tokens authenticate /ws with live permissions", async () => {
   const app = await start(environment());
   try {
     const { board, mint, token } = await setup(app);
     const bot = await mint("bot:reader", { boardScope: board });
     const path = "boards/" + board;
     expect((await request(app, bot, path)).status).toBe(404);
+    // Un-granted bot token is refused on /ws too
+    const sDenied = await sock(app.server.wsUrl);
+    sDenied.send({ t: "hello", v: 1, token: bot, client: "bot-denied", board, since: 0 });
+    await sDenied.whenClosed(2500);
+    expect(sDenied.msgs.some(m => m.t === "welcome")).toBe(false);
+
     await app.registry.setGrant(board, "bot:reader", "editor");
     expect((await request(app, bot, path)).status).toBe(200);
     await app.registry.setGrant(board, "bot:reader", "viewer");
@@ -227,10 +251,13 @@ test("a live grant is required even with all scopes and API tokens never authent
     expect((await request(app, bot, path + "/ai-runs", input)).status).toBe(403);
     await app.registry.setGrant(board, "bot:reader", null);
     expect((await request(app, bot, path + "/ai-runs")).status).toBe(404);
+
+    // Granted pl_... token authenticates /ws hello and receives welcome with its intersected role.
     const s = await sock(app.server.wsUrl);
-    s.send({ t: "hello", v: 1, token, client: "invalid", board, since: 0 });
-    await s.whenClosed(2500);
-    expect(s.msgs.some(m => m.t === "welcome")).toBe(false);
+    s.send({ t: "hello", v: 1, token, client: "api-ws", board, since: 0 });
+    const w = await s.next(m => m.t === "welcome", "api token welcome", 2500);
+    expect(w.role).toBe("owner");
+    await s.close();
   } finally { await app.stop(); }
 });
 
@@ -283,8 +310,8 @@ test("session journal reads and sequenced revert use the current board role", as
     const user = "google:123";
     const session = await issuer.issue({ user, name: "Mo", domain: null, email: null });
     const path = "boards/" + board + "/ai-runs";
-    expect((await request(app, session, "webhooks")).status).toBe(401);
-    expect((await request(app, session, path, {})).status).toBe(401);
+    expect((await request(app, session, "webhooks")).status).toBe(403);
+    expect((await request(app, session, path, {})).status).toBe(404);
     expect((await fetch(app.server.url + "/api/v1/" + path, { headers: { cookie: "session=" + session } })).status).toBe(401);
     const el = makeElement("rectangle", { id: "undo", x: 32, y: 2, width: 40, height: 50 });
     const { run } = await (await request(app, token, path, {

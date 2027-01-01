@@ -32,7 +32,8 @@ const MAX_BOARD_TITLE_LENGTH = 200;
  *   boardScope?: string|null,
  *   tenant: string,
  *   user: string,
- *   scopes: readonly string[],
+ *   scopes?: readonly string[],
+ *   session?: import("../../ports/idp.js").Identity,
  * }} ApiTokenPrincipal
  */
 
@@ -174,17 +175,21 @@ async function readJsonBody(req, maxBytes) {
  *   webhooks: {
  *     list(principal: ApiTokenPrincipal): Promise<readonly ApiWebhookRecord[]> | readonly ApiWebhookRecord[],
  *     create(principal: ApiTokenPrincipal, input: { url: string, events: import("../../core/webhooks.js").WebhookEventType[], secret: string, active: boolean }): Promise<ApiWebhookRecord> | ApiWebhookRecord,
+ *     update?(principal: ApiTokenPrincipal, webhookId: string, patch: unknown): Promise<ApiWebhookRecord | null> | ApiWebhookRecord | null,
+ *     test?(principal: ApiTokenPrincipal, webhookId: string): Promise<{ ok: boolean, status: number|null, durationMs: number, attempts: number, error: string|null } | null>,
+ *     deliveries?(principal: ApiTokenPrincipal, webhookId: string, opts?: { limit?: number }): Promise<readonly Record<string, unknown>[] | null>,
  *     remove(principal: ApiTokenPrincipal, webhookId: string): Promise<boolean> | boolean,
  *   },
  *   admin?:(principal:ApiTokenPrincipal)=>Promise<boolean>,
  *   runs?:ReturnType<typeof import("../../core/public-api.js").publicServices>["runs"],
+ *   tokens?:ReturnType<typeof import("../../core/public-api.js").publicServices>["tokens"],
  *   rateLimit?: { capacity?: number, refillPerSec?: number },
  *   clock?: () => number,
  *   maxBodyBytes?: number,
  * }} opts
  */
 export function publicApiRoutes({
-  verifyApiToken, verifySession, admin, runs,
+  verifyApiToken, verifySession, admin, runs, tokens,
   boards,
   webhooks,
   rateLimit = {},
@@ -216,9 +221,13 @@ export function publicApiRoutes({
     }
 
     const journal = /^\/api\/v1\/boards\/([^/]+)\/ai-runs(?:\/([^/]+)\/revert)?$/.exec(path);
+    const isTokenRoute = path === "/api/v1/tokens" || /^\/api\/v1\/tokens\/[^/]+$/.test(path);
+    const isWebhookRoute = path === "/api/v1/webhooks" || path.startsWith("/api/v1/webhooks/");
     const principal = await verifyApiToken(token);
-    const sessionRoute = journal && (journal[2] ? req.method === "POST" : req.method === "GET");
-    const session = !principal && runs && sessionRoute ? await verifySession?.(token) : null;
+    const sessionRoute = (Boolean(journal) && Boolean(runs) && (journal[2] ? req.method === "POST" : (req.method === "GET" || req.method === "POST")))
+      || (isTokenRoute && Boolean(tokens))
+      || (isWebhookRoute && Boolean(tokens));
+    const session = !principal && sessionRoute ? await verifySession?.(token) : null;
     if (!principal && !session) {
       return errorResponse(401, "unauthorized", "invalid or expired API token", {
         "www-authenticate": 'Bearer realm="plenary-api"',
@@ -245,9 +254,9 @@ export function publicApiRoutes({
     }
 
     const scoped = principal?.boardScope != null;
-    if (path === "/api/v1/webhooks" || path.startsWith("/api/v1/webhooks/")) {
-      if (scoped || (admin && !await admin(principal)))
-        return errorResponse(403,"forbidden","tenant admin required",rateHeaders);
+    if (isWebhookRoute && !session) {
+      if (scoped || (admin && !(await admin(principal))))
+        return errorResponse(403, "forbidden", "tenant admin required", rateHeaders);
     }
     if (scoped && path === "/api/v1/boards" && req.method === "POST")
       return errorResponse(403,"forbidden","board token cannot create boards",rateHeaders);
@@ -278,7 +287,65 @@ export function publicApiRoutes({
       if (id) return json(200,{revertedAt:await runs.revert(caller,board,id)},rateHeaders);
       const body = await readJsonBody(req,maxBodyBytes);
       if (!body.ok) return errorResponse(body.status,body.code,body.message,rateHeaders);
-      return json(201,{run:await runs.create(principal,board,body.value)},rateHeaders);
+      return json(201,{run:await runs.create(caller,board,body.value)},rateHeaders);
+    }
+
+    // ---- /api/v1/tokens and /api/v1/tokens/:id ----
+    if (tokens && isTokenRoute) {
+      const tokenMatch = /^\/api\/v1\/tokens\/([^/]+)$/.exec(path);
+      if (!tokenMatch && req.method !== "GET" && req.method !== "POST") {
+        return errorResponse(405, "method-not-allowed", "method not allowed", { ...rateHeaders, allow: "GET, POST" });
+      }
+      if (tokenMatch && req.method !== "DELETE") {
+        return errorResponse(405, "method-not-allowed", "method not allowed", { ...rateHeaders, allow: "DELETE" });
+      }
+      if (!session) {
+        if (scoped || (admin && !(await admin(principal)))) {
+          return errorResponse(403, "forbidden", "tenant admin required", rateHeaders);
+        }
+        const reqScope = req.method === "GET" ? "tokens:read" : "tokens:write";
+        if (!hasScope(principal, reqScope)) {
+          return errorResponse(403, "insufficient-scope", "missing required scope: " + reqScope, rateHeaders);
+        }
+      }
+      if (!tokenMatch && req.method === "GET") {
+        const requestedTenant = url.searchParams.get("tenant") || null;
+        const caller = session ? await tokens.forSession(session, requestedTenant) : principal;
+        if (!session && requestedTenant && requestedTenant !== principal.tenant) {
+          return errorResponse(403, "forbidden", "cross-tenant access denied", rateHeaders);
+        }
+        const filterUser = url.searchParams.get("user") || null;
+        const items = await tokens.list(caller, { user: filterUser });
+        return json(200, { tokens: items }, rateHeaders);
+      }
+      if (!tokenMatch && req.method === "POST") {
+        const parsed = await readJsonBody(req, maxBodyBytes);
+        if (!parsed.ok) return errorResponse(parsed.status, parsed.code, parsed.message, rateHeaders);
+        const body = parsed.value;
+        const requestedTenant = body && typeof body === "object" && typeof body.tenant === "string" ? body.tenant : null;
+        const caller = session ? await tokens.forSession(session, requestedTenant) : principal;
+        if (!session && requestedTenant && requestedTenant !== principal.tenant) {
+          return errorResponse(403, "forbidden", "cross-tenant access denied", rateHeaders);
+        }
+        const created = await tokens.create(caller, body);
+        return json(201, created, rateHeaders);
+      }
+      if (tokenMatch && req.method === "DELETE") {
+        const tokenId = decodeURIComponent(tokenMatch[1]);
+        if (!isId(tokenId)) {
+          return errorResponse(400, "bad-id", "invalid token id", rateHeaders);
+        }
+        const requestedTenant = url.searchParams.get("tenant") || null;
+        const caller = session ? await tokens.forSession(session, requestedTenant) : principal;
+        if (!session && requestedTenant && requestedTenant !== principal.tenant) {
+          return errorResponse(403, "forbidden", "cross-tenant access denied", rateHeaders);
+        }
+        const removed = await tokens.revoke(caller, tokenId);
+        if (!removed) {
+          return errorResponse(404, "not-found", "token not found", rateHeaders);
+        }
+        return json(200, { deleted: true, id: tokenId }, rateHeaders);
+      }
     }
 
     // ---- /api/v1/boards ----
@@ -331,27 +398,41 @@ export function publicApiRoutes({
       return json(200, { board }, rateHeaders);
     }
 
+    /** Resolve tenant-admin caller for /api/v1/webhooks* (session or API token). */
+    const webhookCaller = async (requestedTenant = null) => {
+      if (session) {
+        const caller = await tokens.forSession(session, requestedTenant);
+        if (admin && !(await admin(caller))) throw new PublicError(403, "forbidden");
+        return caller;
+      }
+      if (requestedTenant && requestedTenant !== principal.tenant) throw new PublicError(403, "forbidden");
+      return principal;
+    };
+
     // ---- /api/v1/webhooks ----
     if (path === "/api/v1/webhooks") {
       if (req.method === "GET") {
-        if (!hasScope(principal, "webhooks:read")) {
+        if (!session && !hasScope(principal, "webhooks:read")) {
           return errorResponse(403, "insufficient-scope", "missing required scope: webhooks:read", rateHeaders);
         }
-        const items = await webhooks.list(principal);
+        const caller = await webhookCaller(url.searchParams.get("tenant") || null);
+        const items = await webhooks.list(caller);
         return json(200, { webhooks: items.map(publicWebhookView) }, rateHeaders);
       }
       if (req.method === "POST") {
-        if (!hasScope(principal, "webhooks:write")) {
+        if (!session && !hasScope(principal, "webhooks:write")) {
           return errorResponse(403, "insufficient-scope", "missing required scope: webhooks:write", rateHeaders);
         }
         const parsed = await readJsonBody(req, maxBodyBytes);
         if (!parsed.ok) return errorResponse(parsed.status, parsed.code, parsed.message, rateHeaders);
+        const requestedTenant = parsed.value && typeof parsed.value === "object" && typeof parsed.value.tenant === "string" ? parsed.value.tenant : null;
+        const caller = await webhookCaller(requestedTenant);
         const check = validateWebhookSubscription(parsed.value);
         if (!check.ok) {
           return errorResponse(400, check.code, check.message, rateHeaders);
         }
         const secret = check.value.secret ?? generateWebhookSecret();
-        const created = await webhooks.create(principal, {
+        const created = await webhooks.create(caller, {
           url: check.value.url,
           events: check.value.events,
           secret,
@@ -371,20 +452,97 @@ export function publicApiRoutes({
       return errorResponse(405, "method-not-allowed", "method not allowed", { ...rateHeaders, allow: "GET, POST" });
     }
 
+    // ---- /api/v1/webhooks/:id/test ----
+    const webhookTestMatch = /^\/api\/v1\/webhooks\/([^/]+)\/test$/.exec(path);
+    if (webhookTestMatch && typeof webhooks.test === "function") {
+      if (req.method !== "POST") {
+        return errorResponse(405, "method-not-allowed", "method not allowed", { ...rateHeaders, allow: "POST" });
+      }
+      if (!session && !hasScope(principal, "webhooks:write")) {
+        return errorResponse(403, "insufficient-scope", "missing required scope: webhooks:write", rateHeaders);
+      }
+      const webhookId = decodeURIComponent(webhookTestMatch[1]);
+      if (!isId(webhookId)) {
+        return errorResponse(400, "bad-id", "invalid webhook id", rateHeaders);
+      }
+      const caller = await webhookCaller(url.searchParams.get("tenant") || null);
+      const outcome = await webhooks.test(caller, webhookId);
+      if (!outcome) {
+        return errorResponse(404, "not-found", "webhook not found", rateHeaders);
+      }
+      return json(200, { delivery: outcome }, rateHeaders);
+    }
+
+    // ---- /api/v1/webhooks/:id/deliveries ----
+    const webhookDeliveriesMatch = /^\/api\/v1\/webhooks\/([^/]+)\/deliveries$/.exec(path);
+    if (webhookDeliveriesMatch && typeof webhooks.deliveries === "function") {
+      if (req.method !== "GET") {
+        return errorResponse(405, "method-not-allowed", "method not allowed", { ...rateHeaders, allow: "GET" });
+      }
+      if (!session && !hasScope(principal, "webhooks:read")) {
+        return errorResponse(403, "insufficient-scope", "missing required scope: webhooks:read", rateHeaders);
+      }
+      const webhookId = decodeURIComponent(webhookDeliveriesMatch[1]);
+      if (!isId(webhookId)) {
+        return errorResponse(400, "bad-id", "invalid webhook id", rateHeaders);
+      }
+      const rawLimit = url.searchParams.get("limit");
+      const limit = rawLimit == null ? 50 : Number(rawLimit);
+      if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50) {
+        return errorResponse(400, "bad-page", "limit must be an integer between 1 and 50", rateHeaders);
+      }
+      const caller = await webhookCaller(url.searchParams.get("tenant") || null);
+      const items = await webhooks.deliveries(caller, webhookId, { limit });
+      if (!items) {
+        return errorResponse(404, "not-found", "webhook not found", rateHeaders);
+      }
+      return json(200, { deliveries: items }, rateHeaders);
+    }
+
     // ---- /api/v1/webhooks/:id ----
     const webhookMatch = /^\/api\/v1\/webhooks\/([^/]+)$/.exec(path);
     if (webhookMatch) {
-      if (req.method !== "DELETE") {
-        return errorResponse(405, "method-not-allowed", "method not allowed", { ...rateHeaders, allow: "DELETE" });
+      if (req.method === "PATCH" && typeof webhooks.update === "function") {
+        if (!session && !hasScope(principal, "webhooks:write")) {
+          return errorResponse(403, "insufficient-scope", "missing required scope: webhooks:write", rateHeaders);
+        }
+        const webhookId = decodeURIComponent(webhookMatch[1]);
+        if (!isId(webhookId)) {
+          return errorResponse(400, "bad-id", "invalid webhook id", rateHeaders);
+        }
+        const parsed = await readJsonBody(req, maxBodyBytes);
+        if (!parsed.ok) return errorResponse(parsed.status, parsed.code, parsed.message, rateHeaders);
+        const requestedTenant = parsed.value && typeof parsed.value === "object" && typeof parsed.value.tenant === "string"
+          ? parsed.value.tenant
+          : (url.searchParams.get("tenant") || null);
+        const caller = await webhookCaller(requestedTenant);
+        const updated = await webhooks.update(caller, webhookId, parsed.value);
+        if (!updated) {
+          return errorResponse(404, "not-found", "webhook not found", rateHeaders);
+        }
+        return json(
+          200,
+          {
+            webhook: {
+              ...publicWebhookView(updated),
+              ...(updated.secret !== undefined ? { secret: updated.secret } : {}),
+            },
+          },
+          rateHeaders,
+        );
       }
-      if (!hasScope(principal, "webhooks:write")) {
+      if (req.method !== "DELETE") {
+        return errorResponse(405, "method-not-allowed", "method not allowed", { ...rateHeaders, allow: "PATCH, DELETE" });
+      }
+      if (!session && !hasScope(principal, "webhooks:write")) {
         return errorResponse(403, "insufficient-scope", "missing required scope: webhooks:write", rateHeaders);
       }
       const webhookId = decodeURIComponent(webhookMatch[1]);
       if (!isId(webhookId)) {
         return errorResponse(400, "bad-id", "invalid webhook id", rateHeaders);
       }
-      const removed = await webhooks.remove(principal, webhookId);
+      const caller = await webhookCaller(url.searchParams.get("tenant") || null);
+      const removed = await webhooks.remove(caller, webhookId);
       if (!removed) {
         return errorResponse(404, "not-found", "webhook not found", rateHeaders);
       }

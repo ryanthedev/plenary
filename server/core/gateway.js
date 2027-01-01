@@ -666,9 +666,15 @@ export function gateway({ auth, registry, store, bus, rooms, log = quietLogger, 
       const c = ws.data;
       if (c.state !== "live") continue;
       if (kind === "retry" && !(c.checkFails && c.retryDue <= t0)) continue;
-      // Grouped by what `auth.role` reads (user, email for invites, domain for membership), not by user id alone:
+      // Grouped by what `auth.role` reads (user, email for invites, domain for membership, apiToken scope), not by user id alone:
       // tenancy.js's identityKey, the key auth.rolesFor answers by (p5-load).
-      const key = identityKey({ user: c.user, email: c.identity?.email, domain: c.identity?.domain });
+      const key = identityKey({
+        user: c.user,
+        email: c.identity?.email,
+        domain: c.identity?.domain,
+        emailVerified: c.identity?.emailVerified,
+        ...(c.identity?.apiToken ? { apiToken: c.identity.apiToken } : {}),
+      });
       let g = byKey.get(key);
       if (!g) { g = { key, user: c.user, identity: c.identity, conns: [], writer: false }; byKey.set(key, g); all.push(g); }
       g.conns.push(ws);

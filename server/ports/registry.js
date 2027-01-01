@@ -81,7 +81,7 @@ export const REGISTRY_METHODS = Object.freeze([
   "grants", "createInvite", "invite", "invites", "invitesFor", "revokeInvite",
   "createLink", "link", "linkPasscodeHash", "links", "revokeLink", "addLinkUse", "linkUses",
   "appendAudit", "listAudit",
-  "createWebhook", "listWebhooks", "deleteWebhook", "createApiToken", "verifyApiToken", "revokeApiToken",
+  "createWebhook", "listWebhooks", "updateWebhook", "deleteWebhook", "recordWebhookDelivery", "listWebhookDeliveries", "createApiToken", "listApiTokens", "verifyApiToken", "revokeApiToken",
   "createAiRun", "getAiRun", "listAiRuns", "markAiRunReverted",
   "createBoardVersion", "listBoardVersions", "getBoardVersion", "deleteBoardVersion",
   "idemGet", "markOpened", "recents", "setStarred", "starred", "starredAmong",
@@ -112,6 +112,7 @@ export const mint = {
   link: () => randomId(26),
   request: () => "ar-" + randomId(12),
   webhook: () => "wh-" + randomId(16),
+  webhookDelivery: () => "whd-" + randomId(16),
   apiToken: () => "at-" + randomId(16),
   bearer: () => "pl_" + randomId(48),
   aiRun: () => "ai-" + randomId(20),
@@ -238,8 +239,12 @@ export const mint = {
  *   listAudit(o: { tenant: string, board?: string|null, limit?: number, before?: string|null }): Promise<AuditPage>,
  *   createWebhook(input: Omit<Webhook,"id"|"createdAt">): Promise<Webhook>,
  *   listWebhooks(tenant:string): Promise<Webhook[]>,
+ *   updateWebhook(tenant:string,id:string,patch:{url?:string,events?:readonly ("board.changed"|"comment.added"|"role.changed")[],active?:boolean,secretEnc?:string}): Promise<Webhook|null>,
  *   deleteWebhook(tenant:string,id:string): Promise<boolean>,
- *   createApiToken(input: Omit<ApiPrincipal,"tokenId"|"boardScope"> & {name?:string,boardScope?:string|null,expiresAt?:number|null}): Promise<{id:string,token:string}>,
+ *   recordWebhookDelivery(input: Omit<WebhookDelivery,"id"|"createdAt"> & {createdAt?:number}): Promise<WebhookDelivery>,
+ *   listWebhookDeliveries(tenant:string,webhookId:string,opts?:{limit?:number}): Promise<WebhookDelivery[]>,
+ *   createApiToken(input: Omit<ApiPrincipal,"tokenId"|"boardScope"> & {name?:string,boardScope?:string|null,expiresAt?:number|null}): Promise<{id:string,token:string,createdAt:number}>,
+ *   listApiTokens(tenant:string,opts?:{user?:string|null}): Promise<ApiTokenMeta[]>,
  *   verifyApiToken(token:string): Promise<ApiPrincipal|null>,
  *   revokeApiToken(tenant:string,id:string): Promise<boolean>,
  *   createAiRun(input: Omit<AiRun,"id"|"createdAt"|"revertedAt"|"triggerThreadId"> & {triggerThreadId?:string|null}): Promise<AiRun>,
@@ -550,11 +555,16 @@ export function domainList(domain, domains = []) {
 
 /**
  * @typedef {{id:string,tenant:string,url:string,events:readonly ("board.changed"|"comment.added"|"role.changed")[],secretEnc:string,active:boolean,createdBy:string,createdAt:number}} Webhook
- * @typedef {{tokenId:string,tenant:string,user:string,scopes:readonly string[],boardScope:string|null}} ApiPrincipal
+ * @typedef {{id:string,tenant:string,webhookId:string,event:string,status:number|null,ok:boolean,error:string|null,durationMs:number,createdAt:number}} WebhookDelivery
+ * @typedef {{tokenId:string,tenant:string,user:string,scopes:readonly string[],boardScope:string|null,expiresAt?:number|null}} ApiPrincipal
+ * @typedef {{id:string,name:string,user:string,tenant:string,boardScope:string|null,scopes:string[],createdAt:number,lastUsedAt:number|null,revokedAt:number|null}} ApiTokenMeta
  * @typedef {{tenant:string,board:string,id:string}} RunKey
  * @typedef {{stream:string,op:Record<string,unknown>}} InverseOp
  * @typedef {RunKey & {actor:string,triggerThreadId:string|null,summary:string,inverseOps:InverseOp[],createdAt:number,revertedAt:number|null}} AiRun
  */
+
+/** Max retained delivery attempts per webhook (bounded newest-first history). */
+export const WEBHOOK_DELIVERIES_MAX = 50;
 
 /** @param {string} token */
 export async function tokenHash(token) {

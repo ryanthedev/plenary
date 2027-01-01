@@ -98,6 +98,10 @@ export const RESERVED_COMBOS = Object.freeze({
   "Mod+V": { label: "Paste", hard: true },
   "Mod+A": { label: "Select all", hard: true },
   "Mod+D": { label: "Duplicate", hard: false },
+  "Shift+A": { label: "Toggle auto layout", hard:false },
+  "Mod+Alt+G": { label: "Wrap in frame", hard:false },
+  "Shift+Enter": { label: "Select parent", hard:false },
+  "Mod+\\": { label: "Toggle side panel", hard:false },
   "Mod+G": { label: "Group selection", hard: false },
   "Mod+Shift+G": { label: "Ungroup selection", hard: false },
   "Mod+Shift+L": { label: "Lock / unlock selection", hard: false },
@@ -381,6 +385,8 @@ export function resolveKeybind(settings, input) {
   for (const [action, combo] of Object.entries(eff)) {
     if (combo === norm) return { kind: "action", action, combo: norm };
   }
+
+  if (norm==="Mod+\\") return {kind:"action",action:"action.panel",combo:norm};
 
   // If this combo is the default of an action the user rebound elsewhere, suppress the old default.
   for (const [action, defCombo] of Object.entries(DEFAULT_KEYBINDS)) {

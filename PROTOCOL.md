@@ -88,7 +88,10 @@ Excalidraw's `version` and `versionNonce`; `appState` is a shallow patch of `app
   as version 0: there is **no first-write exemption** (an exempt first write could claim a version near 2^53 and
   lock the element for everyone).
 - **Normalize on send.** `Replica.local()` sets each outgoing element's `version` to (the highest version the
-  replica knows for that id, confirmed or pending; 0 if none) + 1 and draws a fresh `versionNonce`. An editor's
+  replica knows for that id, confirmed or pending; 0 if none) + 1 and draws a fresh `versionNonce`, except that a
+  derived change (an artboard's refreshed poster) is made with the highest nonce, 2^31 - 1, and keeps it, so it loses
+  a version tie to anybody's edit. Nor is it stamped again before it is first sent once the room, or an earlier op of
+  this client, has reached its version: it keeps its old version and loses. An editor's
   per-pointer-move version bumps never reach the wire. Guaranteed: an honest client never trips the jump cap,
   however long a drag ran between sends. A client that skips this may be refused (`bad-op`); nothing else breaks.
 - **Seeding from a local file** (drawh) is a client-side import, not a message. It is the one sender that does

@@ -7,7 +7,7 @@
 // remote/agent ops come in through editor.receive(op).
 
 import {
-  DEFAULT_STROKE, makeElement, clone, touch, isShape, isLinear, isLabel, layerOf, zOf, defaultLayer, newId, textSize, clampPressure, utf8Bytes,
+  DEFAULT_STROKE, makeElement, clone, touch, isShape, isLinear, isLabel, layerOf, zOf, defaultLayer, newId, textSize, clampPressure, utf8Bytes, YIELD_NONCE,
 } from "./model.js";
 import { artboardOf } from "./artboard.js";
 import { layoutChanges } from "./auto-layout.js";
@@ -56,6 +56,7 @@ export const WIDTHS = [1, 2, 4];
 export const STYLES = ["solid", "dashed", "dotted"];
 
 const HANDLE = 5;          // how close a press must be to a handle, screen px
+const MAX_HISTORY = 200;   // undo steps kept
 const SNAP = 6;            // object snap distance, screen px
 const DRAG_SLOP = 3;       // px before a press becomes a drag
 const ROT_GAP = 24;        // the rotate handle sits this far above the selection, screen px
@@ -102,6 +103,12 @@ export class Editor {
     this.activeLayer = this.doc.layers[this.doc.layers.length - 1].id;
     this.scopeStack = [];
     this.undoStack = []; this.redoStack = [];
+    this.historySeq = 0;         // age of the newest undo step; orders a step that comes back after a failed replay
+    /** @type {"undo" | "redo" | null} */
+    this.replaying = null;       // which way an element step is being replayed, while its op goes out
+    this.historyEpoch = 0;       // bumps whenever a new edit invalidates the redo stack
+    /** @type {WeakMap<Map<string, any>, number>} */
+    this.stepSeq = new WeakMap();
     this.g = null;               // the gesture in progress
     /** @type {{ g: any, pick: RegionPick } | null} */
     this.region = null;          // what the selection gesture in progress picks (see pickIn)
@@ -177,7 +184,12 @@ export class Editor {
     }
     if (files) this.doc.apply({ files });
     this.emitElementsOp(elements, files);
-    if (history) { this.undoStack.push(before); this.redoStack = []; if (this.undoStack.length > 200) this.undoStack.shift(); }
+    if (history) {
+      this.stepSeq.set(before, ++this.historySeq);
+      this.undoStack.push(before);
+      this.redoStack = []; this.historyEpoch++;
+      if (this.undoStack.length > MAX_HISTORY) this.undoStack.shift();
+    }
     this.changed();
     return true;
   }
@@ -238,12 +250,17 @@ export class Editor {
     const before = from.pop(); if (!before) return;
     const step = before.values().next().value;
     if (step?.replayAst) {
+      const undoing = from === this.undoStack;
       to.push(before);
       this.changed();
-      return step.replayAst(from === this.undoStack).catch(error => {
-        const index = to.indexOf(before);
-        if (index >= 0) { to.splice(index, 1); from.push(before); }
-        this.flash = error.message;
+      step.replays ??= { applied: undoing, running: 0, epoch: 0 };
+      step.replays.running++;
+      step.replays.epoch = this.historyEpoch;
+      return step.replayAst(undoing).then(
+        () => { step.replays.applied = !undoing; },
+        error => { this.flash = error.message; },
+      ).then(() => {
+        if (--step.replays.running === 0) this.settleReplay(before, step);
         this.changed();
       });
     }
@@ -253,18 +270,73 @@ export class Editor {
       if (!old && !cur) continue;
       back.set(id, cur ? clone(cur) : null);
       const next = old ? clone(old) : { ...clone(cur), isDeleted: true };
-      if (artboardOf(cur) && artboardOf(next)) next.customData.artboard = clone(cur.customData.artboard);
+      // The design and its poster have their own history (or none): a geometry step never rewinds them.
+      if (artboardOf(cur) && artboardOf(next)) {
+        next.customData.artboard = clone(cur.customData.artboard);
+        next.fileId = cur.fileId;
+      }
       next.version = Math.max(cur?.version ?? 0, old?.version ?? 0); touch(next);
       elements.push(next);
     }
     if (!elements.length) return;
+    this.stepSeq.set(back, this.stepSeq.get(before));
     to.push(back);
     this.doc.apply({ elements }, { force: true });
     elements.push(...this.settleAutoLayout(new Set(before.keys()), back));
     const settled = this.settleArrows(new Set(elements.map(el => el.id)));
     if (settled.length) elements.push(...settled);
-    this.emitElementsOp(elements);
+    this.replaying = from === this.undoStack ? "undo" : "redo";
+    try { this.emitElementsOp(elements); } finally { this.replaying = null; }
     this.pruneSnapPreview(); this.pruneSel(); this.changed();
+  }
+
+  /**
+   * Take back a size change whose follow-up failed (an artboard's design could not be saved at the new size): the element
+   * returns to `was`, and its history is as if the step had been undone, or its undo redone. Nothing happens when the
+   * element no longer has the size `made`, or may not be changed.
+   * @param {string} id @param {any} was @param {any} made  copies of the element before and after the change
+   * @param {boolean} undone  the change was an undo
+   * @returns {boolean}
+   */
+  revertSize(id, was, made, undone) {
+    const el = this.doc.get(id);
+    if (!el || this.readOnly || this.g || !this.doc.editable(el) || el.width !== made.width || el.height !== made.height) return false;
+    const next = { ...clone(el), width: was.width, height: was.height };
+    if (el.x === made.x && el.y === made.y) { next.x = was.x; next.y = was.y; }   // else someone has moved it since
+    const inverse = new Map([[id, clone(el)]]);
+    if (!this.commit(new Map([[id, clone(el)]]), new Map([[id, next]]), false)) return false;
+    const [from, to] = undone ? [this.redoStack, this.undoStack] : [this.undoStack, this.redoStack];
+    let at = from.length - 1;
+    for (; at >= 0; at--) { const old = from[at].get(id); if (old && old.width === was.width && old.height === was.height) break; }
+    if (at < 0) return true;
+    const step = from[at], latest = at === from.length - 1;
+    step.delete(id);
+    if (!step.size) from.splice(at, 1);
+    this.stepSeq.set(inverse, this.stepSeq.get(step));
+    // A newer edit has cleared redo for good; an undo that failed goes back among the steps still to undo.
+    if (undone || latest) this.insertStep(to, inverse, undone ? 1 : -1);
+    return true;
+  }
+
+  // An AST step moves between the stacks as soon as it is asked for, but its replay can fail later, with newer edits,
+  // other replays or a resync in between. Once nothing runs for it, put it where its last successful replay left the
+  // design: below newer edits if it still applies, back on redo only if no new edit has invalidated redo since.
+  settleReplay(entry, step) {
+    const { applied, epoch } = step.replays;
+    const [home, away] = applied ? [this.undoStack, this.redoStack] : [this.redoStack, this.undoStack];
+    const find = stack => stack.findIndex(m => m.values().next().value === step);   // a resync may have copied the Map
+    const stray = find(away);
+    if (stray >= 0) away.splice(stray, 1);
+    if (find(home) >= 0 || (!applied && epoch !== this.historyEpoch)) return;
+    this.insertStep(home, entry, applied ? 1 : -1);
+  }
+  // Put a step where its age belongs: undo keeps the newest on top (`order` 1), redo the oldest (-1).
+  insertStep(stack, entry, order) {
+    const seq = this.stepSeq.get(entry);
+    let at = stack.length;
+    while (at > 0 && (seq - (this.stepSeq.get(stack[at - 1]) ?? seq)) * order < 0) at--;
+    stack.splice(at, 0, entry);
+    if (stack.length > MAX_HISTORY) stack.shift();
   }
 
   setAppState(patch, history = false) {
@@ -1665,9 +1737,19 @@ export class Editor {
 
   // ── commands (keys, toolbars, panels, agents) ──────────────────────────
 
+  /** Is it a UI artboard that is locked, or on a locked layer? No command changes, copies or removes one, however it is reached. */
+  lockedArtboard(el) { return artboardOf(el) !== null && !this.doc.editable(el); }
+  /** The selection a command may act on. Says so when a locked artboard leaves nothing. */
+  commandable() {
+    const all = this.selected(), els = all.filter(el => !this.lockedArtboard(el));
+    if (all.length && !els.length) { this.flash = "This artboard is locked"; this.changed(); }
+    return els;
+  }
+
   deleteIds(ids) {
     this.transact(tx => {
       for (const id of ids) {
+        if (this.lockedArtboard(this.doc.get(id))) { this.flash = "This artboard is locked"; continue; }
         const el = tx.get(id); if (!el) continue;
         el.isDeleted = true;
         if (this.markup) continue; // Leave ordinary labels and bindings untouched.
@@ -1686,7 +1768,7 @@ export class Editor {
   duplicateInPlace() { const ids = this.cloneSelection(0, 0, false); this.sel = new Set(this.sel); return ids; }
 
   cloneSelection(dx, dy, selectCopies = true) {
-    const els = this.selected(); if (!els.length) return [];
+    const els = this.commandable(); if (!els.length) return [];
     const map = new Map(), groupMap = new Map(), out = [];
     const all = this.withLabelsAndChildren(els);
     for (const el of all) map.set(el.id, newId());
@@ -1786,7 +1868,9 @@ export class Editor {
     const pointer = artboardOf(el);
     if (!pointer || el.isDeleted) return;
     for (const copy of [g.orig.get(el.id), g.before.get(el.id), this.doc.get(el.id)]) {
-      if (artboardOf(copy)) copy.customData.artboard = clone(pointer);
+      if (!artboardOf(copy)) continue;
+      copy.customData.artboard = clone(pointer);
+      copy.fileId = el.fileId;
     }
   }
 
@@ -1805,6 +1889,23 @@ export class Editor {
       this.syncGestureArtboard(next);
       this.livePut({ ...el, customData: next.customData });
     }
+    return true;
+  }
+
+  /**
+   * Show a freshly rendered poster of AST `astSha256`. It is derived data: no history entry, and refused when the design
+   * has moved on or a gesture is open. Its nonce loses every version tie, so a concurrent edit of the same element wins.
+   * @param {string} id @param {string} astSha256 @param {string} fileId @returns {boolean}
+   */
+  setArtboardPoster(id, astSha256, fileId) {
+    const el = this.doc.get(id);
+    if (this.readOnly || this.g || artboardOf(el)?.astSha256 !== astSha256 || !this.doc.editable(el)) return false;
+    if (el.fileId === fileId) return true;
+    const next = touch({ ...clone(el), fileId });
+    next.versionNonce = YIELD_NONCE;
+    this.doc.apply({ elements: [next] }, { force: true });
+    this.emitElementsOp([next]);
+    this.changed();
     return true;
   }
 
@@ -2144,17 +2245,17 @@ export class Editor {
   insertLibraryItem(item, at) { return this.insertElements(item?.elements, item?.files, at); }
 
   group() {
-    const els = this.selected(); if (els.length < 2) return;
+    const els = this.commandable(); if (els.length < 2) return;
     const g = newId();
     this.transact(tx => { for (const e of els) tx.get(e.id).groupIds = [...(e.groupIds ?? []), g]; });
   }
   ungroup() {
-    this.transact(tx => { for (const e of this.selected()) if (e.groupIds?.length) tx.get(e.id).groupIds = e.groupIds.slice(0, -1); });
+    this.transact(tx => { for (const e of this.commandable()) if (e.groupIds?.length) tx.get(e.id).groupIds = e.groupIds.slice(0, -1); });
   }
 
   // Z-order within each element's layer.
   reorder(how) {
-    const els = this.selected(); if (!els.length) return;
+    const els = this.commandable(); if (!els.length) return;
     this.transact(tx => {
       for (const e of els) {
         const layer = layerOf(e), peers = this.doc.live().filter(x => layerOf(x) === layer && !isLabel(x));
@@ -2508,7 +2609,7 @@ export class Editor {
     this.layerOps(ls); this.fixLayer();
   }
   moveToLayer(id) {
-    const els = this.selected(); if (!els.length) return;
+    const els = this.commandable(); if (!els.length) return;
     let z = this.doc.maxZ(id);
     this.transact(tx => { for (const e of els) { tx.get(e.id).customData = { ...e.customData, layer: id, z: ++z }; const l = isShape(e) && this.doc.labelOf(e); if (l) tx.get(l.id).customData = { ...l.customData, layer: id, z }; } });
   }

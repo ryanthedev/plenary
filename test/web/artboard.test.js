@@ -337,14 +337,20 @@ test("an opaque frame accepts fresh layout only, remaps tokens, respects coverin
   board.paintAt=()=>({el:els[1]});
   expect(overlay.hit({x:10,y:10})).toBeNull();
   board.doc.appState={herdr:{tokens:{designMd:"a","--test":"#123456"}}};
-  expect(paint().foreground).toBeNull();
+  // New tokens render in place: the frame keeps its pixels and its layout until the sandbox answers for them.
+  const mounted=frame;
+  expect(paint().foreground).toEqual([]);
+  expect(frame.style.visibility).toBe("visible");
   expect((await next()).css).toContain("--test: #123456");
+  const old=row.rect;
+  row.rect={...old,width:80};
   post(1);
   await Bun.sleep(10);
-  expect(overlay.nodeRectOf("board","0","root")).toBeNull();
+  expect(overlay.nodeRectOf("board","0","root")).toEqual(old);
   await new Promise(resolve=>{changed=resolve;post(2);});
   paint();
   expect(overlay.nodeRectOf("board","0","root")).toEqual(row.rect);
+  expect(frame).toBe(mounted);
   for (const selected of [false,true]) for (const focused of [null,"0"]) {
     board.sel = new Set(selected ? ["0"] : []);
     overlay.sync(items.slice(0,1),false,focused);

@@ -6,6 +6,7 @@
 import { h } from "./dom.js";
 import { icon } from "./icons.js";
 import { trapFocus } from "./a11y.js";
+import { artboardOf } from "../../../packages/core/artboard.js";
 import { isLabel, layerOf } from "../../../packages/core/model.js";
 
 /**
@@ -44,7 +45,7 @@ export function clampMenuPosition({ x, y, width, height, viewportWidth, viewport
 /**
  * Build the context-aware menu items for a right-click on the canvas.
  * @param {{
- *   mode: "element" | "canvas",
+ *   mode: "element" | "canvas" | "node",
  *   may: boolean,
  *   canWrite?: boolean,
  *   canPaste?: boolean,
@@ -54,6 +55,7 @@ export function clampMenuPosition({ x, y, width, height, viewportWidth, viewport
  *   selected: any[],
  *   layers: { id: string, name?: string, locked?: boolean }[],
  *   activeLayer: string | null,
+ *   node?: { isInstance: boolean, locked: boolean, count: number } | null,
  *   actions: {
  *     cut: () => void,
  *     copy: () => void,
@@ -74,8 +76,12 @@ export function clampMenuPosition({ x, y, width, height, viewportWidth, viewport
  *     addStickyNote: () => void,
  *     zoomToFit: () => void,
  *     resetZoom: () => void,
+ *     artboard?: { copyReact: () => void, copyHtml: () => void, refreshPoster: () => void, rename: () => void },
+ *     node?: { copyCss: () => void, copyReact: () => void, copyHtml: () => void, wrap: () => void, makeComponent: () => void, detach: () => void,
+ *       duplicate: () => void, forward: () => void, backward: () => void, del: () => void },
  *   },
  * }} ctx
+ *   mode "node": nodes inside an artboard (`ctx.node` describes them, `actions.node` acts on them).
  * @returns {ContextMenuItem[]}
  */
 export function buildCanvasMenuItems(ctx) {
@@ -84,6 +90,31 @@ export function buildCanvasMenuItems(ctx) {
   const items = [];
   const sep = () => { if (items.length && items[items.length - 1].type !== "sep") items.push({ type: "sep" }); };
 
+  if (mode === "node" && ctx.node && actions.node) {
+    const { isInstance, locked, count } = ctx.node, a = actions.node;
+    items.push(
+      { id: "copy-css", label: "Copy CSS", icon: "code", action: a.copyCss },
+      { id: "copy-react", label: "Copy React + Tailwind", icon: "code", action: a.copyReact },
+      { id: "copy-html", label: "Copy HTML + CSS", icon: "code", action: a.copyHtml },
+    );
+    if (!canWrite) return items;
+    sep();
+    items.push({ id: "wrap-auto-layout", label: "Wrap in Auto-Layout", icon: "frame", shortcut: "⇧A", disabled: locked, action: a.wrap });
+    if (count === 1) {
+      if (isInstance) items.push({ id: "detach-instance", label: "Detach Instance", icon: "ungroup", disabled: locked, action: a.detach });
+      else items.push({ id: "make-component", label: "Make Component", icon: "group", shortcut: "⌘⌥K", disabled: locked, action: a.makeComponent });
+    }
+    sep();
+    items.push(
+      { id: "duplicate", label: "Duplicate", icon: "duplicate", shortcut: "⌘D", disabled: locked, action: a.duplicate },
+      { id: "bring-forward", label: "Bring Forward", icon: "bringForward", disabled: locked, action: a.forward },
+      { id: "send-backward", label: "Send Backward", icon: "sendBackward", disabled: locked, action: a.backward },
+    );
+    sep();
+    items.push({ id: "delete", label: "Delete", icon: "trash", shortcut: "⌫", danger: true, disabled: locked, action: a.del });
+    return items;
+  }
+
   if (mode === "element") {
     const els = (selected ?? []).filter(e => e && !isLabel(e));
     const canGroup = canWrite && els.length >= 2;
@@ -91,15 +122,29 @@ export function buildCanvasMenuItems(ctx) {
     const unlockedCount = els.filter(e => !e.locked).length;
     const canTidy = canWrite && unlockedCount >= 2 && typeof actions.tidy === "function";
     const allLocked = els.length > 0 && els.every(e => Boolean(e.locked));
+    const artboard = els.length === 1 && artboardOf(els[0]) ? els[0] : null;
+    const layerLocked = el => Boolean(layers?.find(l => l.id === layerOf(el))?.locked);
+    const canChangeArtboard = artboard && canWrite && !artboard.locked && !layerLocked(artboard);
     const currentLayer = els.length === 1 ? layerOf(els[0]) : activeLayer;
 
     items.push(
       { id: "cut", label: "Cut", icon: "cut", shortcut: "⌘X", disabled: !canWrite, action: actions.cut },
       { id: "copy", label: "Copy", icon: "copy", shortcut: "⌘C", action: actions.copy },
       { id: "paste", label: "Paste here", icon: "paste", shortcut: "⌘V", disabled: !canPaste, action: actions.pasteHere },
-      { id: "duplicate", label: "Duplicate", icon: "duplicate", shortcut: "⌘D", disabled: !canWrite, action: actions.duplicate },
-      { id: "delete", label: "Delete", icon: "trash", shortcut: "⌫", danger: true, disabled: !canWrite, action: actions.del },
+      { id: "duplicate", label: artboard ? "Duplicate Artboard" : "Duplicate", icon: "duplicate", shortcut: "⌘D", disabled: artboard ? !canChangeArtboard : !canWrite, action: actions.duplicate },
+      { id: "delete", label: "Delete", icon: "trash", shortcut: "⌫", danger: true, disabled: artboard ? !canChangeArtboard : !canWrite, action: actions.del },
     );
+
+    if (artboard && actions.artboard) {
+      const a = actions.artboard;
+      sep();
+      items.push(
+        { id: "copy-react", label: "Copy React + Tailwind", icon: "code", action: a.copyReact },
+        { id: "copy-html", label: "Copy HTML + CSS", icon: "code", action: a.copyHtml },
+        { id: "refresh-poster", label: "Refresh Poster", icon: "image", disabled: !canChangeArtboard, action: a.refreshPoster },
+        { id: "rename-artboard", label: "Rename…", icon: "edit", disabled: !canChangeArtboard, action: a.rename },
+      );
+    }
 
     if (canGroup || canUngroup || canTidy) {
       sep();
@@ -149,7 +194,7 @@ export function buildCanvasMenuItems(ctx) {
       items.push({ id: "fit-to-children", label: "Fit to children", icon: "fit", action: actions.fitToChildren });
     }
 
-    if (els.length === 1 && els[0].type === "image" && canWrite && !els[0].locked && typeof actions.spliceImage === "function") {
+    if (els.length === 1 && els[0].type === "image" && !artboardOf(els[0]) && canWrite && !els[0].locked && typeof actions.spliceImage === "function") {
       sep();
       items.push(
         { id: "splice-2x1", label: "Splice 2×1", icon: "grid", action: () => actions.spliceImage(2, 1) },

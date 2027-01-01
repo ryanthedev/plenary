@@ -376,14 +376,22 @@ Use `J` for Comment and `X` for Markup. In Markup, `P` selects Pen, `M` Highligh
 
 ### Live UI artboards
 
-Owners and editors can zoom in to 35% or more to see an existing artboard rendered as HTML and CSS. In Select, click once to select the artboard. Double-click to enter one level at a time. Cmd/Ctrl+click selects the deepest editable node, even on a prototype link. In Present, click the link to open it.
+A UI artboard is a screen design made of real HTML and CSS. Owners and editors can zoom in to 35% or more to see it live.
 
+- **Create** one with Shift+U (a Mobile screen; the shortcut is configurable in Settings), from the bar that appears with the Frame tool (`F`), or from **Board menu → Board**. The sizes are **Mobile 390×844**, **Tablet 834×1194**, **Desktop 1440×900** and **Card 420×620**. **Starter Template** comes with a title and a card to edit; **Blank** is an empty artboard.
+- **Select** the artboard with one click. Double-click to enter one level at a time, or Cmd/Ctrl+click for the deepest node. Shift+click adds or removes siblings of the selected node; Delete, Duplicate, Group and Shift+A then act on all of them.
+- **Follow a link** to another artboard or frame with Cmd/Ctrl+click while drawing, or a click in Present. Back returns. To select a linked node, double-click down to it.
 - **Navigate** with Shift+Enter to select the parent. Escape ends the current gesture or text edit, then steps out one level per press.
 - **Edit text** by double-clicking a text leaf. Click away, press Escape, or use Cmd/Ctrl+Enter to save. A failed save keeps the draft for retry. Generated component content selects its instance and cannot be edited as standalone text.
 - **Measure** by holding Alt/Option and hovering another node. Magenta labels show gaps or insets in design pixels.
-- **Move** a selected flex or grid child by dragging it to the insertion line. Drag an absolute node to reposition it or drag its lower-right handle to resize it. Escape cancels the drag.
-- **Edit the selection** with Delete or Backspace, Cmd/Ctrl+D to duplicate, or Shift+A to toggle a flex container or wrap a leaf in one. Cmd/Ctrl+Z undoes a gesture.
+- **Move** a selected flex or grid child by dragging it to the insertion line, or with the arrow keys: Left and Up move it earlier, Right and Down later. Drag an absolute node to reposition it, or nudge it with the arrow keys by 1 px (10 px with Shift). Escape cancels a drag.
+- **Resize** with the eight handles around a node. The opposite edge stays put; hold Shift to keep the proportions. Resizing the artboard itself resizes its design.
+- **Edit the selection** with Delete or Backspace, Cmd/Ctrl+D to duplicate, Cmd/Ctrl+G to group, or Shift+A to toggle a flex container or wrap nodes in one. Cut, copy and paste work between artboards, and paste into the selected container. Cmd/Ctrl+Z undoes a gesture.
+- **Make a component** with Cmd/Ctrl+Alt+K. The node becomes an instance of it; **Detach Instance** in the right-click menu turns an instance back into plain nodes.
+- **Right-click** a node to copy its CSS, React + Tailwind or HTML + CSS, and for the actions above. Right-click the artboard itself to copy its code, duplicate, rename or delete it, or refresh its poster.
+
+**Posters.** A poster is the picture of an artboard shown wherever it isn't live: to viewers, when zoomed out below 28%, while dragging or resizing, and during timeline playback. It refreshes by itself shortly after an edit, an undo or a redo made in the browser. Changing the board's tokens alone does not redraw posters: right-click the artboard and choose **Refresh Poster**. If a refresh fails, the previous poster stays and a message says why. Some browsers don't allow drawing HTML to a picture; there, posters stay as they are.
+
+**Viewer Dev Mode (Inspect).** Viewers, commenters, annotators and anyone on a read-only board see posters. Choose **Inspect** in the header, then click an artboard, to open that one live. Hover to highlight a node and click to inspect it: a read-only panel shows its dimensions, tokens and CSS, with **Copy CSS**, **Copy React + Tailwind** and **Copy HTML + CSS**. Hold Alt/Option to measure spacing. Clicking a linked node follows the link; Alt/Option+click inspects it instead. Escape leaves Inspect. Nothing you do there changes the board.
 
 On the native canvas, double-click to enter frames and groups. Cmd/Ctrl+Alt+G wraps a selection in a frame. Shift+A toggles auto layout on a selected frame. Cmd/Ctrl+\ toggles the side panel alongside its configurable shortcut (I by default). A custom binding on Cmd/Ctrl+\ takes priority.
-
-Viewers, commenters and annotators see a poster. Editors also see posters when zoomed out below 28%, dragging, resizing, or playing the timeline. **Node edits do not refresh the poster yet.** It still shows the previous design. The canvas currently supports opening existing artboards only.

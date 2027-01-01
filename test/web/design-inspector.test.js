@@ -71,7 +71,11 @@ function makeHarness() {
 
 const find = (root, pred) => root.all().find(pred);
 const findAll = (root, pred) => root.all().filter(pred);
-const tick = () => new Promise(r => setTimeout(r, 15));
+/** Let a write finish: a fixed wait, then behind whatever hashing it still has queued (slow on a busy machine). */
+const tick = async () => {
+  await new Promise(r => setTimeout(r, 15));
+  for (let i = 0; i < 4; i++) { await crypto.subtle.digest("SHA-256", new Uint8Array(1)); await new Promise(r => setTimeout(r, 1)); }
+};
 
 describe("C1 & C2: Write paths, validation, locked targets, geometry & layout", () => {
   test("native frame edits commit in one undo step, locked disables fields, invalid numbers revert with inline error, and Grid is absent", () => {

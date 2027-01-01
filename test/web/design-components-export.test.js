@@ -104,7 +104,11 @@ function makeHarness() {
 }
 
 const find = (root, pred) => root.all().find(pred);
-const tick = () => new Promise(r => setTimeout(r, 20));
+/** Let a write finish: a fixed wait, then behind whatever hashing it still has queued (slow on a busy machine). */
+const tick = async () => {
+  await new Promise(r => setTimeout(r, 20));
+  for (let i = 0; i < 4; i++) { await crypto.subtle.digest("SHA-256", new Uint8Array(1)); await new Promise(r => setTimeout(r, 1)); }
+};
 
 describe("D1: Component instance badge, variant selector, overrides, and Detach + undo", () => {
   test("instance node shows badge, variant selector, overrides, detach (and undo restores instance); non-instance shows none", async () => {

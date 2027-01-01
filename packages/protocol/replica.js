@@ -19,10 +19,12 @@
 //      `stopped` ("version"): the app must update. `needAuth`: sign in again first.
 
 import { Doc } from "../core/doc.js";
-import { emptyScene, clone, randomInt } from "../core/model.js";
+import { emptyScene, clone, randomInt, YIELD_NONCE } from "../core/model.js";
 import { ELEMENT_STREAMS, PROTOCOL_VERSION, RULES, OP_RATE, OP_TIMEOUT_MS, CONNECT_TIMEOUT_MS, BACKOFF, mergeAppState, appBaseProblem, isTab } from "./envelope.js";
 import { Records } from "./records.js";
 import { PREVIEW_TTL_MS } from "./presence.js";
+
+const freshNonce = el => (el.versionNonce === YIELD_NONCE ? YIELD_NONCE : randomInt());
 
 export class Replica {
   /** @param {{ client: string, tab?: string, session?: string, now?: () => number, random?: () => number, idleTimeoutMs?: number | null, snapHttp?: boolean }} o — a name for this client (each
@@ -112,7 +114,8 @@ export class Replica {
   /**
    * A local change: shown now, queued for the room (send it with outgoing()). On an element stream every
    * element goes out one version past the highest this replica knows for its id (confirmed or pending),
-   * with a fresh versionNonce, so an editor's per-move version bumps never reach the wire.
+   * with a fresh versionNonce, so an editor's per-move version bumps never reach the wire. A derived change
+   * (YIELD_NONCE) keeps its nonce: it must lose a tie to somebody's edit.
    *
    * `keepVersions` (an import, drawh's seeding): elements go out with their own version and nonce, and are
    * never re-stamped, not even on a resync. Deciding which to renumber or hold back is the importer's job
@@ -136,7 +139,7 @@ export class Replica {
     if (rest.elements?.length || appState === undefined) {
       const doc = this.streams[stream];
       for (const el of rest.elements ?? []) {
-        if (!keepVersions) { el.version = (doc.getAny(el.id)?.version ?? 0) + 1; el.versionNonce = randomInt(); }
+        if (!keepVersions) { el.version = (doc.getAny(el.id)?.version ?? 0) + 1; el.versionNonce = freshNonce(el); }
         doc.apply({ elements: [el] });
       }
       out = this.push(stream, rest, keepVersions);
@@ -248,8 +251,11 @@ export class Replica {
       const doc = this.streams[p.stream], unsent = p.msg.sentAt === undefined && !p.keep;
       for (const el of p.op.elements) {
         const key = `${p.stream}\n${el.id}`, base = next.get(key) ?? this.roomVersion(p.stream, el.id);
+        // A derived change (a poster) says something about the version it was made on. Once the room, or an op of
+        // mine, has passed that, it keeps its old stamp and loses: stamped again it would put back what it was made from.
+        if (unsent && el.versionNonce === YIELD_NONCE && base >= el.version) { next.set(key, base); continue; }
         if (!unsent) { next.set(key, Math.max(base, el.version)); doc.apply({ elements: [el] }); continue; }
-        if (el.version !== base + 1) { el.version = base + 1; el.versionNonce = randomInt(); }
+        if (el.version !== base + 1) { el.version = base + 1; el.versionNonce = freshNonce(el); }
         next.set(key, el.version);
         // It leads everything this replica knows; `force` only ever replaces an older stamp of my own.
         const cur = doc.getAny(el.id);

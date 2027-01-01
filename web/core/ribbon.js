@@ -124,6 +124,14 @@ export const FRAME_PRESETS = Object.freeze([
   Object.freeze({ id: "slide", name: "Slide 16:9", label: "Slide 16:9 (1920×1080)", width: 1920, height: 1080, icon: "slide" }),
 ]);
 
+/** Sizes offered for a new UI artboard, beside the native FRAME_PRESETS. The first is what Shift+U makes. */
+export const UI_ARTBOARD_PRESETS = Object.freeze([
+  Object.freeze({ id: "mobile", name: "Mobile", label: "Mobile 390×844", width: 390, height: 844, icon: "mobile" }),
+  Object.freeze({ id: "tablet", name: "Tablet", label: "Tablet 834×1194", width: 834, height: 1194, icon: "tablet" }),
+  Object.freeze({ id: "desktop", name: "Desktop", label: "Desktop 1440×900", width: 1440, height: 900, icon: "desktop" }),
+  Object.freeze({ id: "card", name: "Card", label: "Card 420×620", width: 420, height: 620, icon: "artboard" }),
+]);
+
 /**
  * Return true if `el` is a native frame/shape/text carrying design metadata
  * (`customData.style`, `customData.autoLayout`, or `customData.frame`).

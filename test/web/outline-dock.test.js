@@ -101,6 +101,11 @@ function makeHarness({ net: sharedNet = null, token = "t-a", blobs = new Map() }
   return { net, S, blobs, astCache, host, dock, syncAst, render, getNodeSel: () => nodeSel, setNodeSel: v => { nodeSel = v; } };
 }
 
+/** Let a write finish: a fixed wait, then behind whatever hashing it still has queued (slow on a busy machine). */
+const tick = async () => {
+  await new Promise(r => setTimeout(r, 15));
+  for (let i = 0; i < 4; i++) { await crypto.subtle.digest("SHA-256", new Uint8Array(1)); await new Promise(r => setTimeout(r, 1)); }
+};
 const find = (root, pred) => root.all().find(pred);
 const findAll = (root, pred) => root.all().filter(pred);
 
@@ -179,7 +184,7 @@ describe("B1 & B2: Outline tree, selection sync, keyboard nav, and edits", () =>
     const eyeBtn = find(h.host, e => e.attrs?.["data-outline-eye"] === "heading");
     expect(eyeBtn).toBeDefined();
     eyeBtn.click();
-    await new Promise(r => setTimeout(r, 15));
+    await tick();
     h.net.settle();
     await h.syncAst(ab.id);
     expect(h.astCache.get(artboardOf(h.S.eds.board.doc.get(ab.id)).astSha256).nodes.heading.visible).toBe(false);
@@ -188,7 +193,7 @@ describe("B1 & B2: Outline tree, selection sync, keyboard nav, and edits", () =>
     h.render();
     const lockBtn = find(h.host, e => e.attrs?.["data-outline-lock"] === "card");
     lockBtn.click();
-    await new Promise(r => setTimeout(r, 15));
+    await tick();
     h.net.settle();
     await h.syncAst(ab.id);
     const astLocked = h.astCache.get(artboardOf(h.S.eds.board.doc.get(ab.id)).astSha256);
@@ -203,19 +208,19 @@ describe("B1 & B2: Outline tree, selection sync, keyboard nav, and edits", () =>
     const cardRow = find(h.host, e => e.attrs?.["data-node-id"] === "card");
     headingRow.fire("dragstart", {});
     cardRow.fire("drop", {});
-    await new Promise(r => setTimeout(r, 15));
+    await tick();
     h.net.settle();
     expect(artboardOf(h.S.eds.board.doc.get(ab.id)).rev).toBe(revBefore);
 
     // Unlock card, then drag heading into card -> reparentNode succeeds
     find(h.host, e => e.attrs?.["data-outline-lock"] === "card").click();
-    await new Promise(r => setTimeout(r, 15));
+    await tick();
     h.net.settle();
     await h.syncAst(ab.id);
     h.render();
     find(h.host, e => e.attrs?.["data-node-id"] === "heading").fire("dragstart", {});
     find(h.host, e => e.attrs?.["data-node-id"] === "card").fire("drop", {});
-    await new Promise(r => setTimeout(r, 15));
+    await tick();
     h.net.settle();
     await h.syncAst(ab.id);
     const astReparented = h.astCache.get(artboardOf(h.S.eds.board.doc.get(ab.id)).astSha256);
@@ -245,7 +250,7 @@ describe("B1 & B2: Outline tree, selection sync, keyboard nav, and edits", () =>
     // Drag card "before" heading -> ["card", "heading"]
     find(h.host, e => e.attrs?.["data-node-id"] === "card").fire("dragstart", {});
     find(h.host, e => e.attrs?.["data-node-id"] === "heading").fire("drop", { dropPosition: "before" });
-    await new Promise(r => setTimeout(r, 15));
+    await tick();
     h.net.settle();
     await h.syncAst(ab.id);
     expect(initialOrder()).toEqual(["card", "heading"]);
@@ -254,7 +259,7 @@ describe("B1 & B2: Outline tree, selection sync, keyboard nav, and edits", () =>
     h.render();
     find(h.host, e => e.attrs?.["data-node-id"] === "card").fire("dragstart", {});
     find(h.host, e => e.attrs?.["data-node-id"] === "heading").fire("drop", { dropPosition: "after" });
-    await new Promise(r => setTimeout(r, 15));
+    await tick();
     h.net.settle();
     await h.syncAst(ab.id);
     expect(initialOrder()).toEqual(["heading", "card"]);

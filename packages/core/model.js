@@ -38,6 +38,8 @@ export function newId() {
   return Date.now().toString(36) + counter.toString(36).padStart(4, "0") + Math.floor(Math.random() * 1296).toString(36);
 }
 export const randomInt = () => Math.floor(Math.random() * 2 ** 31);
+/** The nonce of a derived change (an artboard's poster): the highest there is, so it loses a version tie to any edit. */
+export const YIELD_NONCE = 2 ** 31 - 1;
 
 export function emptyScene() {
   return {

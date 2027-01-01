@@ -506,7 +506,9 @@ export function openLink({ transport, fetchSnapshot = null, token: firstToken, b
     // never had (undo of a refused create would send an element with no id).
     function load() {
       const d = doc(), files = editor.doc.files;
-      const prune = stack => stack.map(m => new Map([...m].filter(([id, old]) => old !== null || d.getAny(id)))).filter(m => m.size);
+      const kept = ([id, old]) => old !== null || d.getAny(id);
+      // An untouched step stays the same Map: the Editor knows its steps by identity.
+      const prune = stack => stack.map(m => ([...m].every(kept) ? m : new Map([...m].filter(kept)))).filter(m => m.size);
       editor.undoStack = prune(editor.undoStack); editor.redoStack = prune(editor.redoStack);
       editor.load({ elements: [...d.byId.values()].map(clone), appState: clone(d.appState), files });
       if (editor.g?.orig) for (const id of editor.g.orig.keys()) {

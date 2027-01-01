@@ -599,6 +599,25 @@ body[data-design-chrome="open"] .panel[data-ribbon-layout="horizontal"] { left: 
   overflow: hidden;
   pointer-events: auto;
 }
+/* Inspect: the read-only inspector viewers open. On a narrow screen it is a short sheet, so the artboard stays in sight. */
+.inspect-badge { flex: none; margin-left: auto; padding: 2px 6px; border-radius: 6px; background: var(--surface-subtle); color: var(--fg-muted); font-size: 10.5px; }
+.inspect-body { flex: 1; min-height: 0; overflow: auto; padding: 10px; display: flex; flex-direction: column; gap: 12px; }
+.inspect-where { color: var(--fg-muted); font-size: 11.5px; }
+.inspect-section h4 { margin: 0 0 6px; font-size: 11px; font-weight: 600; color: var(--fg-muted); }
+.inspect-section p { margin: 0; font-size: 11.5px; }
+.inspect-dims { margin: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.inspect-dims div { display: flex; justify-content: space-between; padding: 5px 8px; border-radius: 7px; background: var(--surface-subtle); font-size: 12px; }
+.inspect-dims dt { color: var(--fg-muted); }
+.inspect-dims dd { margin: 0; font-variant-numeric: tabular-nums; }
+.inspect-tokens { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 5px; font-size: 11.5px; }
+.inspect-tokens li { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.inspect-tokens code { font-family: var(--mono); }
+.inspect-tokens span:last-child { margin-left: auto; color: var(--fg-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.inspect-swatch { flex: none; width: 14px; height: 14px; border-radius: 4px; border: 1px solid var(--border); }
+.inspect-css { margin: 0; padding: 8px; max-height: 240px; overflow: auto; border-radius: 8px; background: var(--surface-subtle); font: 11px/1.5 var(--mono); user-select: text; }
+.inspect-pill { height: 28px; padding: 0 8px; gap: 5px; font-size: 12px; border: 1px solid var(--border); background: var(--surface-subtle); color: var(--fg-muted); border-radius: 8px; }
+.inspect-pill:hover:not([disabled]) { background: var(--surface-hover); color: var(--fg); }
+.inspect-pill.on { background: var(--accent-soft); border-color: var(--accent-soft-border); color: var(--accent); font-weight: 600; }
 .design-dock-head, .design-insp-head {
   display: flex;
   align-items: center;
@@ -888,6 +907,12 @@ body[data-design-chrome="open"] .panel[data-ribbon-layout="horizontal"] { left: 
 .frame-preset-btn:hover { background: var(--surface-hover); }
 .frame-preset-btn.accent-btn { color: var(--accent); background: var(--accent-soft); border-color: var(--accent-soft-border); }
 .frame-preset-btn.accent-btn:hover { background: var(--accent); color: var(--accent-fg); }
+.frame-presets-bar { position: absolute; top: calc(100% + 10px); left: 50%; transform: translateX(-50%); width: max-content; max-width: calc(100vw - 24px); flex-direction: column; align-items: flex-start; margin: 0; }
+.preset-row { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+.frame-presets-bar .seg button { height: 24px; font-size: 11.5px; }
+.bm-artboard { display: flex; align-items: center; gap: 8px; padding: 3px 8px; font-size: 12.5px; }
+.bm-artboard .bm-lab { white-space: nowrap; }
+.board-menu .bm-artboard .bm-content { width: auto; flex: none; height: 26px; padding: 0 8px; border-radius: 7px; font-size: 11.5px; }
 .panel[data-ribbon-layout="vertical"][data-ribbon-expanded="false"] { display: none; }
 .panel[data-ribbon-layout="vertical"] .sec { width: 100%; height: auto; flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: stretch; gap: 0; padding: 0; border: 0; border-radius: 0; box-shadow: none; background: transparent; overflow: hidden; }
 .panel[data-ribbon-layout="vertical"] .layers-bar-head,
@@ -1803,6 +1828,8 @@ body[data-workspace-mode="present"] .hud-bc { display: flex !important; }
 
 @media (max-width: 1023px) {
   .outline-dock, .design-inspector, .frame-presets-bar { display: none; }
+  .design-inspector.inspect-panel { display: flex; top: auto; left: 8px; right: 8px; width: auto; bottom: calc(72px + env(safe-area-inset-bottom, 0px)); max-height: 42dvh; }
+  .inspect-pill { min-width: 44px; height: 36px; }
   .mode-switcher { height: 36px; padding: 2px; border-radius: 10px; box-shadow: none; background: var(--surface-subtle); }
   .mode-tab { height: 30px; padding: 0 8px; font-size: 11.5px; }
   body[data-workspace-mode="animate"] .timeline:not([hidden]) { display: flex !important; }

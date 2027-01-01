@@ -410,3 +410,32 @@ describe("A6 & A7: Frame presets and + New UI Artboard", () => {
     expect(S.eds.board.doc.live().length).toBe(beforeCount);
   });
 });
+
+describe("Inspect for people who only look", () => {
+  const toggle = () => find(page.doc.body, e => e.attrs?.["data-inspect-toggle"] !== undefined);
+  const frames = () => page.doc.body.all().filter(e => e.tagName?.toLowerCase() === "iframe").length;
+  test("viewer, commenter and annotator can opt in; no iframe before or after; nothing is sent", async () => {
+    for (const token of ["t-view", "t-comm", "t-annot"]) {
+      const blobs = new Map(), net = localRoom({ board: "b-design", users: USERS, clock: true });
+      const owner = createSession({ join: () => net.join(), token: "t-owner", board: "b-design", client: "author", user: "owner", clock: net.clock });
+      owner.uploadBlob = async (k, v) => (blobs.set(k, v), true);
+      owner.fetchAstBytes = async k => blobs.get(k);
+      const { S, step } = setup({ token, net, blobs });
+      const { id } = await createUiArtboard(owner, {});
+      step(20);
+      expect(S.eds.board.doc.get(id)).toBeTruthy();
+      S.eds.board.select([id]);
+      step(10);
+      expect([token, frames()]).toEqual([token, 0]);
+      const sent = S.sent;
+      expect(toggle().attrs["aria-pressed"]).toBe("false");
+      toggle().click();
+      step(10);
+      expect(toggle().attrs["aria-pressed"]).toBe("true");
+      page.doc.fire("keydown", { key: "Escape", target: page.doc.body });
+      step(10);
+      expect([toggle().attrs["aria-pressed"], frames(), S.sent]).toEqual(["false", 0, sent]);
+      S.connection.close(); owner.connection.close();
+    }
+  });
+});

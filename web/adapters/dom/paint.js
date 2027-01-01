@@ -334,7 +334,8 @@ export const DATA_URL = /^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/=
  */
 export function imageCache(files, onLoad = () => {}, make = () => new Image()) {
   const cache = new Map();
-  return fileId => {
+  /** @param {string} fileId */
+  const image = fileId => {
     if (cache.has(fileId)) { const c = cache.get(fileId); return c.ready ? c.img : null; }
     const url = files()?.[fileId]?.dataURL;
     if (typeof url !== "string" || !DATA_URL.test(url)) return null;
@@ -344,4 +345,7 @@ export function imageCache(files, onLoad = () => {}, make = () => new Image()) {
     c.img.src = url;
     return null;
   };
+  /** Drop a picture nothing shows any more. @param {string} fileId */
+  const forget = fileId => { cache.delete(fileId); };
+  return Object.assign(image, { forget });
 }

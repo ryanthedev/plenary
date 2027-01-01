@@ -1,5 +1,5 @@
 // @ts-check
-import { assertValidUiAst } from "../../../packages/core/ui-ast.js";
+import { assertValidUiAst, canonicalJson } from "../../../packages/core/ui-ast.js";
 
 const prefix = "PLAST1\0";
 
@@ -9,10 +9,14 @@ export async function astHash(bytes) {
   return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
 }
 
-/** @param {import("../../../packages/core/ui-ast.js").UiAstDocument} ast */
+/**
+ * The bytes `encodeAstBlob` in scripts/plenary-client.js makes: one design has one hash, whoever wrote it.
+ * @param {import("../../../packages/core/ui-ast.js").UiAstDocument} ast
+ */
 export function encodeAst(ast) {
   assertValidUiAst(ast);
-  return new TextEncoder().encode(prefix + JSON.stringify(ast));
+  // canonicalJson has no spelling for a property set to undefined (an edit that clears a value leaves one).
+  return new TextEncoder().encode(prefix + canonicalJson(JSON.parse(JSON.stringify(ast))));
 }
 
 /** @param {string} hash @param {Uint8Array} bytes */

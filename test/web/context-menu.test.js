@@ -7,7 +7,8 @@ import { createSession } from "../../web/core/session.js";
 import { memoryStore } from "../../web/adapters/storage/memory.js";
 import { syncCollabPort } from "../../web/adapters/collab/sync.js";
 import { hasActiveOverlay } from "../../web/adapters/dom/a11y.js";
-import { clampMenuPosition } from "../../web/adapters/dom/context-menu.js";
+import { BASE_LAYER } from "../../packages/core/model.js";
+import { buildCanvasMenuItems, clampMenuPosition } from "../../web/adapters/dom/context-menu.js";
 import { mountApp } from "../../web/adapters/dom/app.js";
 import { installPage, stub, restoreGlobals } from "./stub-page.js";
 
@@ -335,5 +336,50 @@ describe("#114 Canvas Right-Click Context Menu", () => {
     } finally {
       globalThis.Image = prevImage;
     }
+  });
+
+  const art = { id: "art", type: "image", customData: { artboard: { kind: "ui-ast-v1", astSha256: "a".repeat(64), rev: 1, width: 390, height: 844 } } };
+  const calls = [], spy = names => Object.fromEntries(names.map(n => [n, () => calls.push(n)]));
+  const build = o => buildCanvasMenuItems({
+    mode: "element", may: true, canComment: true, canAnnotate: true, stream: "board", selected: [art], layers: [], activeLayer: null,
+    actions: /** @type {any} */ ({
+      ...spy(["cut", "copy", "duplicate", "del", "spliceImage"]),
+      artboard: spy(["copyReact", "copyHtml", "refreshPoster", "rename"]),
+      node: spy(["copyCss", "copyReact", "copyHtml", "wrap", "makeComponent", "detach", "duplicate", "forward", "backward", "del"]),
+    }), ...o,
+  }).filter(i => i.type !== "sep");
+  const ids = items => items.map(i => i.id), enabled = items => items.filter(i => !i.disabled).map(i => i.id);
+
+  test("an artboard has its own actions and no Splice; an ordinary picture keeps Splice", () => {
+    const menu = build({});
+    for (const id of ["copy-react", "copy-html", "duplicate", "refresh-poster", "rename-artboard", "delete"]) expect(enabled(menu)).toContain(id);
+    expect(ids(menu).some(id => id.startsWith("splice"))).toBe(false);
+    expect(menu.find(i => i.id === "duplicate").label).toBe("Duplicate Artboard");
+    const picture = build({ selected: [{ id: "p", type: "image", fileId: "f" }] });
+    expect(ids(picture)).toEqual(expect.arrayContaining(["splice-2x1", "splice-2x2"]));
+    expect(ids(picture)).not.toContain("refresh-poster");
+  });
+
+  test("a locked artboard, or one someone may only read, still copies code and changes nothing", () => {
+    const changes = ["duplicate", "refresh-poster", "rename-artboard", "delete"];
+    for (const o of [{ selected: [{ ...art, locked: true }] }, { canWrite: false }, { layers: [{ id: BASE_LAYER, locked: true }] }]) {
+      const on = enabled(build(o));
+      expect(on).toEqual(expect.arrayContaining(["copy-react", "copy-html"]));
+      for (const id of changes) expect(on).not.toContain(id);
+    }
+  });
+
+  test("a node's menu: every action in order, Detach for an instance only, reading only the code", () => {
+    const node = { isInstance: false, locked: false, count: 1 };
+    const menu = build({ mode: "node", node });
+    expect(ids(menu)).toEqual(["copy-css", "copy-react", "copy-html", "wrap-auto-layout", "make-component", "duplicate", "bring-forward", "send-backward", "delete"]);
+    calls.length = 0;
+    for (const item of menu) item.action();
+    expect(calls).toEqual(["copyCss", "copyReact", "copyHtml", "wrap", "makeComponent", "duplicate", "forward", "backward", "del"]);
+    const instance = ids(build({ mode: "node", node: { ...node, isInstance: true } }));
+    expect([instance.includes("detach-instance"), instance.includes("make-component")]).toEqual([true, false]);
+    expect(ids(build({ mode: "node", node, canWrite: false }))).toEqual(["copy-css", "copy-react", "copy-html"]);
+    expect(enabled(build({ mode: "node", node: { ...node, locked: true } }))).toEqual(["copy-css", "copy-react", "copy-html"]);
+    expect(ids(build({ mode: "node", node: { ...node, count: 2 } }))).not.toContain("make-component");
   });
 });

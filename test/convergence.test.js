@@ -4,7 +4,7 @@
 import { test, expect } from "bun:test";
 import { world } from "./world.js";
 import { canWrite } from "../packages/protocol/envelope.js";
-import { makeElement, touch, clone } from "../packages/core/model.js";
+import { makeElement, touch, clone, YIELD_NONCE } from "../packages/core/model.js";
 import { spotOf, spotAt, bounds, rotateAbout, centerOf } from "../packages/core/geometry.js";
 import { recordsView } from "../web/core/collab/records-model.js";
 
@@ -163,4 +163,43 @@ for (const seed of [21, 22, 23, 24]) test(`pins: every copy puts every pin on th
     expect(pinsOf(c.r.streams, c.r.recordsState().threads)).toEqual(want);
   }
   expect(w.rebuild({ keep: true }).records.toJSON().threads).toEqual(threads);
+});
+
+test("a derived change loses a version tie to an edit made at the same time, in either order of arrival", () => {
+  for (let seed = 1; seed <= 12; seed++) {
+    const w = world(["editor", "editor"], seed), [a, b] = w.clients;
+    w.settle();
+    w.send(a, "board", { elements: [makeElement("image", { id: "art", x: 0, y: 0, width: 10, height: 10, fileId: "a".repeat(40) })] });
+    w.settle();
+    const derived = { ...touch(clone(a.r.streams.board.get("art"))), fileId: "b".repeat(40), versionNonce: YIELD_NONCE };
+    const edited = { ...touch(clone(b.r.streams.board.get("art"))), x: 50 };
+    const sends = [() => w.send(a, "board", { elements: [derived] }), () => w.send(b, "board", { elements: [edited] })];
+    for (const send of seed % 2 ? sends : sends.reverse()) send();
+    w.settle();
+    for (const c of w.clients) expect([c.r.streams.board.get("art").x, c.r.streams.board.get("art").fileId]).toEqual([50, "a".repeat(40)]);
+  }
+});
+
+test("a derived change made offline never overtakes edits the room took meanwhile", () => {
+  const w = world(["editor", "editor"], 3), [a, b] = w.clients;
+  w.settle();
+  w.send(a, "board", { elements: [makeElement("image", { id: "art", x: 0, y: 0, width: 10, height: 10, fileId: "a".repeat(40) })] });
+  w.settle();
+  const derive = c => ({ ...touch(clone(c.r.streams.board.get("art"))), fileId: "b".repeat(40), versionNonce: YIELD_NONCE });
+  const move = (c, x) => w.send(c, "board", { elements: [{ ...touch(clone(c.r.streams.board.get("art"))), x }] });
+  // Never sent, then the room moves on by one and by more.
+  for (const edits of [1, 3]) {
+    w.drop(a);
+    a.r.local("board", { elements: [derive(a)] });
+    for (let i = 1; i <= edits; i++) { move(b, edits * 100 + i); w.settle(); }
+    w.connect(a);
+    w.settle();
+    for (const c of w.clients) expect([c.r.streams.board.get("art").x, c.r.streams.board.get("art").fileId]).toEqual([edits * 100 + edits, "a".repeat(40)]);
+  }
+  // With nothing newer it goes in.
+  w.drop(a);
+  a.r.local("board", { elements: [derive(a)] });
+  w.connect(a);
+  w.settle();
+  for (const c of w.clients) expect(c.r.streams.board.get("art").fileId).toBe("b".repeat(40));
 });

@@ -1610,7 +1610,7 @@ function isPerSideBorder(obj) {
  * @param {Record<string, any> | undefined} patchObj
  * @returns {Record<string, any> | undefined}
  */
-function mergePatchObject(baseObj, patchObj) {
+export function mergePatchObject(baseObj, patchObj) {
   if (patchObj === undefined) return baseObj === undefined ? undefined : deepClone(baseObj);
   if (baseObj === undefined) return deepClone(patchObj);
   if (!isPlainObject(baseObj) || !isPlainObject(patchObj)) return deepClone(patchObj);

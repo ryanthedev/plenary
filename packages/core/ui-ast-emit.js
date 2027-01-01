@@ -117,7 +117,7 @@ function formatJsxAttr(name, value) {
  * @param {string} nodeId
  * @returns {string}
  */
-function cssClassForNode(nodeId) {
+export function cssClassForNode(nodeId) {
   return "ui-n-" + nodeId.replace(/[^A-Za-z0-9_-]/g, "_");
 }
 

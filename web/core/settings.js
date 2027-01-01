@@ -55,6 +55,7 @@ export const ACTION_CATALOG = Object.freeze([
   Object.freeze({ id: "action.comment", label: "Comment mode (tap to add comments)", category: "Board", defaultCombo: "J" }),
   Object.freeze({ id: "action.toolLock", label: "Keep tool active (lock)", category: "Board", defaultCombo: "Q" }),
   Object.freeze({ id: "action.grid", label: "Toggle snap to grid", category: "Board", defaultCombo: "Mod+'" }),
+  Object.freeze({ id: "action.newUiArtboard", label: "New UI artboard", category: "Board", defaultCombo: "Shift+U" }),
   Object.freeze({ id: "action.export", label: "Export board", category: "Board", defaultCombo: "Mod+Shift+E" }),
   Object.freeze({ id: "action.settings", label: "Settings & keybindings", category: "Board", defaultCombo: "Mod+," }),
 ]);
@@ -100,6 +101,7 @@ export const RESERVED_COMBOS = Object.freeze({
   "Mod+D": { label: "Duplicate", hard: false },
   "Shift+A": { label: "Toggle auto layout", hard:false },
   "Mod+Alt+G": { label: "Wrap in frame", hard:false },
+  "Mod+Alt+K": { label: "Make component", hard:false },
   "Shift+Enter": { label: "Select parent", hard:false },
   "Mod+\\": { label: "Toggle design panels / side panel", hard:false },
   "Mod+G": { label: "Group selection", hard: false },

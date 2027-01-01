@@ -300,6 +300,7 @@ export function createHelpDialog({
     const rows = [
       helpRow("Auto layout", "Toggle layout or wrap a design node", kbdBadge("Shift+A", mac)),
       helpRow("Frame", "Wrap selection", kbdBadge("Mod+Alt+G", mac)),
+      helpRow("Component", "Turn the selected artboard layer into a component", kbdBadge("Mod+Alt+K", mac)),
       helpRow("Parent", "Select parent", kbdBadge("Shift+Enter", mac)),
       helpRow("Design panels / side panel", "Toggle Outline dock & Design inspector (or side panel)", kbdBadge("Mod+\\", mac)),
       helpRow("Shared Layers", "Create, rename, reorder, hide, or lock shared board layers in the Side Panel; move selected elements between layers", kbdBadge(eff["action.panel"] ?? "", mac)),

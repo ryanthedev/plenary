@@ -2,7 +2,8 @@
 import { artboardOf } from "../../../packages/core/artboard.js";
 import { bounds } from "../../../packages/core/geometry.js";
 import { emitHtmlCss, validateToken } from "../../../packages/core/ui-ast-emit.js";
-import { decodeAst } from "./artboard-blob.js";
+import { isValidTokenName } from "../../../packages/core/ui-ast.js";
+import { createAstStore } from "./artboard-store.js";
 import { cappedDpr, MAX_CANVAS_PIXELS } from "./paint.js";
 
 /** @typedef {{x:number,y:number}} Point */
@@ -59,20 +60,48 @@ export function handshake(frame, nonce, connect) {
 }
 
 let warned = false;
-export function designTokens(source) {
+const NO_TOKENS = Object.freeze({ tokens: Object.freeze({}), key: "{}" });
+/** @type {WeakMap<object, { tokens: Readonly<Record<string,string>>, key: string }>} */
+const normalized = new WeakMap();
+
+/**
+ * The board's tokens as flat CSS custom properties, with the JSON that tells two sets apart. A board replaces its
+ * tokens object on every change, so the object itself is the memo key and a pan or zoom never walks or serializes it.
+ * Nested groups join with "-", as `extractCssTokens` in scripts/artboard-rasterizer.js does for server-side posters.
+ * @param {unknown} source
+ */
+export function normalizeTokens(source) {
+  if (!source || typeof source !== "object" || Array.isArray(source)) return NO_TOKENS;
+  const known = normalized.get(source);
+  if (known) return known;
   /** @type {Record<string,string>} */
   const tokens = {};
-  for (const [name, value] of Object.entries(source ?? {})) {
-    try {
-      validateToken(name, value);
-      tokens[name] = value;
-    } catch {
-      if (!warned) console.warn("Ignoring unsupported artboard design tokens");
-      warned = true;
+  /** @param {object} group @param {string[]} path */
+  function walk(group, path) {
+    for (const [name, value] of Object.entries(group)) {
+      if (name === "__proto__" || name === "constructor" || name === "prototype") continue;
+      if (!path.length && name === "designMd") continue;   // the DESIGN.md text lives beside the tokens
+      if (value && typeof value === "object" && !Array.isArray(value)) { walk(value, [...path, name]); continue; }
+      if (typeof value !== "string") continue;
+      const slug = [...path, name].join("-").replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "");
+      const key = !path.length && isValidTokenName(name) ? name : "--" + slug;
+      const text = value.trim();
+      try {
+        validateToken(key, text);
+        tokens[key] = text;
+      } catch {
+        if (!warned) console.warn("Ignoring unsupported artboard design tokens");
+        warned = true;
+      }
     }
   }
-  return tokens;
+  walk(source, []);
+  const result = { tokens: Object.freeze(tokens), key: JSON.stringify(tokens) };
+  normalized.set(source, result);
+  return result;
 }
+/** @param {unknown} source @returns {Readonly<Record<string,string>>} */
+export const designTokens = source => normalizeTokens(source).tokens;
 
 function overlaps(a, b, pad = 0) {
   return a.x < b.x+b.w+pad && b.x < a.x+a.w+pad && a.y < b.y+b.h+pad && b.y < a.y+a.h+pad;
@@ -92,7 +121,13 @@ function fitsLayers(candidates, items, doc, scale) {
   return true;
 }
 
-export function chooseLive(board, items, previous, focused, coarse, failed = new Set(), boardEnd = items.length) {
+/**
+ * @param {any} board @param {any[]} items
+ * @param {{ has(id: string): boolean, get?(id: string): { ready: boolean } | undefined }} previous  the artboards now live
+ * @param {string | null} focused @param {boolean} coarse @param {{ has(hash: string): boolean }} [failed]
+ * @param {number} [boardEnd] @param {string | null} [only]  consider this artboard alone (Inspect)
+ */
+export function chooseLive(board, items, previous, focused, coarse, failed = new Set(), boardEnd = items.length, only = null) {
   const { view, size, doc, sel, g } = board;
   if (board.play || view.scale < 0.28) return [];
   const viewport = { x: -view.x, y: -view.y, w: size.w/view.scale, h: size.h/view.scale };
@@ -104,7 +139,10 @@ export function chooseLive(board, items, previous, focused, coarse, failed = new
     if (it.blendMode && it.blendMode !== "normal") break;
     if (i >= boardEnd || !it.id || seen.has(it.id) || (it.t !== "image" && !it.dash)) continue;
     const el = doc.get(it.id), pointer = artboardOf(el);
-    if (!pointer || failed.has(pointer.astSha256) || (moving && sel.has(el.id)) || (view.scale < 0.35 && !previous.has(el.id))) continue;
+    if (!pointer || (only && el.id !== only)) continue;
+    // A design that fails to load leaves the last good one showing. Only an artboard with nothing to show gives up its place.
+    if (failed.has(pointer.astSha256) && !previous.get?.(el.id)?.ready) continue;
+    if ((moving && sel.has(el.id)) || (view.scale < 0.35 && !previous.has(el.id))) continue;
     const box = bounds(el);
     if (!overlaps(box, viewport) || !(box.w > 0 && box.h > 0)) continue;
     seen.add(el.id);
@@ -127,8 +165,8 @@ export function splitPaint(items, indices) {
   return { background: items.slice(0, first), foreground: items.slice(first).filter((_, i) => !indices.has(first+i)) };
 }
 
-function mount(doc, layer, session, hash, invalidate, fail) {
-  const win = doc.defaultView;
+/** A hidden sandbox iframe, not yet on the page, and the nonce its handshake goes by. @param {Document} doc */
+function sandbox(doc) {
   const frame = doc.createElement("iframe");
   frame.setAttribute("sandbox", "allow-scripts");
   frame.tabIndex = -1;
@@ -137,54 +175,108 @@ function mount(doc, layer, session, hash, invalidate, fail) {
   const nonce = crypto.randomUUID();
   const origin = doc.querySelector('meta[name="plenary-sandbox-origin"]')?.getAttribute("content") ?? "";
   frame.src = origin + "/artboard-sandbox.html#" + nonce;
+  return { frame, nonce };
+}
+
+/**
+ * One live iframe. It outlives every change to its artboard: a new design or new tokens go over the same port, and what
+ * shows (with its layout) stays until the sandbox answers for the newest of them.
+ * @param {Document} doc @param {HTMLElement} layer @param {import("./artboard-store.js").AstStore} store @param {() => void} invalidate
+ */
+function mount(doc, layer, store, invalidate) {
+  const win = doc.defaultView;
+  const { frame, nonce } = sandbox(doc);
+  /** @typedef {import("../../../packages/core/ui-ast.js").UiAstDocument} Ast */
+  /** @typedef {{ hash: string, ast: Ast, rows: LayoutRow[], rowById: Map<string, LayoutRow> }} Shown */
   /** @type {MessagePort | undefined} */
   let port;
-  /** @type {import("../../../packages/core/ui-ast.js").UiAstDocument | undefined} */
-  let ast;
-  /** @type {LayoutRow[]} */
-  let rows = [];
-  let render = 0, disposed = false, timer, tokenKey, tokens, lastTransform;
+  /** @type {Shown | null} */
+  let shown = null;
+  /** @type {{ hash: string, ast: Ast | null, loading: boolean }} */
+  let wanted = { hash: "", ast: null, loading: false };
+  /** @type {{ hash: string, ast: Ast } | null} */
+  let sent = null;
+  /** @type {Shown | null} */
+  let late = null;                                             // the answer for a design that a newer one is about to replace
+  let render = 0, disposed = false, timer, tokenKey, tokens;
+  /** @type {Record<string, string>} */
+  const written = {};
+  function write(name, value) {
+    if (written[name] === value) return;
+    written[name] = value;
+    frame.style[name] = value;
+  }
   function send() {
-    if (!ast || !port || disposed) return;
+    if (!wanted.ast || !port || disposed) return;
     try {
-      const { html, css } = emitHtmlCss(ast, { tokens });
-      rows = [];
-      render++;
+      const { html, css } = emitHtmlCss(wanted.ast, { tokens });
       port.postMessage({ html, css });
-    } catch (error) { fail(hash, error); }
+      render++;
+      late = null;
+      sent = { hash: wanted.hash, ast: wanted.ast };
+    } catch (error) { store.fail(wanted.hash, error); }
+  }
+  function want(hash) {
+    if (wanted.hash === hash && (wanted.ast || wanted.loading || store.failed.has(hash))) return;
+    /** @type {typeof wanted} */
+    const request = { hash, ast: store.get(hash), loading: false };
+    wanted = request;
+    if (request.ast) { send(); return; }
+    request.loading = true;
+    store.load(hash).then(ast => {
+      request.loading = false;
+      if (disposed || wanted !== request) return;
+      request.ast = ast;
+      send();
+    }, () => {                                                 // the store has reported it
+      request.loading = false;
+      if (disposed || wanted !== request || !late) return;
+      shown = late;                                              // nothing newer is coming after all
+      late = null;
+      invalidate();
+    });
   }
   const listen = handshake(frame, nonce, channel => {
     win.removeEventListener("message", listen);
     port = channel;
     port.onmessage = ({ data }) => {
-      if (!render || data?.render !== render || !validLayout(data.layoutTable)) return;
-      rows = data.layoutTable;
+      // The sandbox numbers its answers as we number our requests: any other number is for content already replaced.
+      if (!sent || data?.render !== render || !validLayout(data.layoutTable)) return;
+      const rows = /** @type {LayoutRow[]} */ (data.layoutTable);
+      const answer = { ...sent, rows, rowById: new Map(rows.map(row => [row.nodeId, row])) };
+      if (sent.hash !== wanted.hash && wanted.loading) { late = answer; return; }
+      shown = answer;
       invalidate();
     };
     send();
   });
   win.addEventListener("message", listen);
   layer.appendChild(frame);
-  session.fetchAstBytes(hash).then(bytes => decodeAst(hash, bytes)).then(doc => {
-    ast = doc;
-    send();
-  }).catch(error => { if (!disposed) fail(hash, error); });
   return {
-    hash, frame, get rows() { return rows; }, get ast() { return ast; },
-    update({ el, index }, view, key, nextTokens, opacity) {
-      if (key !== tokenKey) { tokenKey = key; tokens = nextTokens; send(); }
+    frame,
+    get ready() { return shown !== null; },
+    get shown() { return shown; },
+    update({ el, pointer, index }, view, key, nextTokens, opacity) {
+      const recolor = key !== tokenKey;
+      tokenKey = key;
+      tokens = nextTokens;
+      const before = wanted;
+      want(pointer.astSha256);
+      if (recolor && wanted === before) send();                   // a new design has just gone out with the new tokens
       const { transform } = projection(el,view);
-      const style = frame.style;
-      if (lastTransform !== transform) {
-        lastTransform = transform;
+      if (written.transform !== transform) {
         clearTimeout(timer);
-        style.willChange = "transform";
-        timer = setTimeout(() => { style.willChange = ""; }, 140);
-        style.transform = transform;
+        write("willChange", "transform");
+        timer = setTimeout(() => write("willChange", ""), 140);
+        write("transform", transform);
       }
-      Object.assign(style, { width: Math.abs(el.width)+"px", height: Math.abs(el.height)+"px",
-        zIndex: String(index), opacity: String(opacity ?? 1) });
+      write("width", Math.abs(el.width)+"px");
+      write("height", Math.abs(el.height)+"px");
+      write("zIndex", String(index));
+      write("opacity", String(opacity ?? 1));
     },
+    get visible() { return written.visibility === "visible"; },
+    show(on) { write("visibility", on ? "visible" : "hidden"); },
     destroy() {
       disposed = true;
       clearTimeout(timer);
@@ -195,56 +287,108 @@ function mount(doc, layer, session, hash, invalidate, fail) {
   };
 }
 
-export function createArtboardOverlay(root, session, invalidate, doc = document) {
+const MEASURE_TIMEOUT_MS = 3000;
+/**
+ * Where a design that isn't saved yet would put its nodes. It is laid out in a hidden sandbox of its own, so what shows
+ * is left alone, and the sandbox is gone again once it has answered.
+ * @param {Document} doc @param {HTMLElement} layer @param {import("../../../packages/core/ui-ast.js").UiAstDocument} ast
+ * @param {Readonly<Record<string,string>>} tokens @param {AbortSignal} signal
+ * @returns {Promise<Map<string, Placement>>}
+ */
+function measureDesign(doc, layer, ast, tokens, signal) {
+  return new Promise((resolve, reject) => {
+    const win = doc.defaultView, content = emitHtmlCss(ast, { tokens });
+    const { frame, nonce } = sandbox(doc);
+    frame.setAttribute("data-artboard-measure", "1");
+    Object.assign(frame.style, { width: ast.width + "px", height: ast.height + "px" });
+    /** @type {MessagePort | undefined} */
+    let port;
+    const close = () => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", stop);
+      win.removeEventListener("message", listen);
+      port?.close();
+      frame.remove();
+    };
+    const fail = message => { close(); reject(new Error(message)); };
+    const stop = () => fail("The artboard was closed");
+    const timer = setTimeout(() => fail("The artboard could not be laid out. Try again."), MEASURE_TIMEOUT_MS);
+    const listen = handshake(frame, nonce, channel => {
+      port = channel;
+      port.onmessage = ({ data }) => {
+        if (data?.render !== 1 || !validLayout(data.layoutTable)) return;
+        close();
+        resolve(new Map(data.layoutTable.map(row => [row.nodeId, row.rect])));
+      };
+      port.postMessage({ html: content.html, css: content.css });
+    });
+    signal.addEventListener("abort", stop);
+    win.addEventListener("message", listen);
+    layer.appendChild(frame);
+  });
+}
+
+/**
+ * @param {{ append(...nodes: any[]): void }} root @param {any} session @param {() => void} invalidate @param {Document} [doc]
+ * @param {{ store?: import("./artboard-store.js").AstStore }} [opts]  the page's AST store; without one the overlay keeps its own
+ */
+export function createArtboardOverlay(root, session, invalidate, doc = document, { store: shared } = {}) {
   const layer = doc.createElement("div");
   layer.className = "artboard-overlay-layer";
   layer.style.pointerEvents = "none";
   root.append(layer);
+  const store = shared ?? createAstStore(session, {
+    onChange: invalidate,
+    onError: (hash, error) => console.error("Cannot display artboard", hash, error),
+  });
   /** @type {Map<string,ReturnType<typeof mount>>} */
   const entries = new Map();
-  const failed = new Set();
-  function fail(hash, error) {
-    if (!failed.has(hash)) console.error("Cannot display artboard", hash, error);
-    failed.add(hash);
-    invalidate();
-  }
+  const measuring = new AbortController();
+  let inspected = null, closed = false;
+
+  const mayShow = () => (session.canWriteStream("board") && !session.readOnly) || inspected !== null;
   /** @param {string} stream @param {string} elementId @param {string} nodeId @returns {Placement | null} */
   function nodeRectOf(stream, elementId, nodeId) {
     const entry = stream === "board" ? entries.get(elementId) : undefined;
-    return entry?.rows?.find(row => row.nodeId === nodeId)?.rect ?? null;
+    return entry?.shown?.rowById.get(nodeId)?.rect ?? null;
   }
+  // Component internals only exist in the resolved DOM. Walk actual layout
+  // parents rather than parsing generated ids (which may contain separators).
+  function resolve(el, shown, nodeId) {
+    let row = shown.rowById.get(nodeId);
+    while (row && !Object.hasOwn(shown.ast.nodes, row.nodeId)) row = shown.rowById.get(row.parentId);
+    return row ? { el, row, ast: shown.ast, hash: shown.hash, rows: shown.rows } : null;
+  }
+  // Answers from what shows. While a newer design is on its way that is the previous one, and its hash says so: the
+  // writer rebases an edit made on it.
   function hit(p) {
-    if (!entries.size || !session.canWriteStream("board") || (session.paintedEditors().includes(session.eds.notes) && session.eds.notes.paintAt(p))) return null;
+    if (!entries.size || !mayShow() || (session.paintedEditors().includes(session.eds.notes) && session.eds.notes.paintAt(p))) return null;
     const board = session.eds.board;
     const el = board.paintAt(p)?.el;
     const entry = entries.get(el?.id);
-    if (!entry || entry.frame.style.visibility !== "visible" || artboardOf(el)?.astSha256 !== entry.hash) return null;
-    const point = projection(el, board.view).design(p);
-    for (let i = entry.rows.length-1; i >= 0; i--) {
-      const row = entry.rows[i], r = row.rect;
-      if (point.x >= r.x && point.y >= r.y && point.x < r.x+r.width && point.y < r.y+r.height)
-        return { ...lookup(el.id,row.nodeId), link:row.link };
+    if (!entry?.shown || !entry.visible || !artboardOf(el)) return null;
+    const point = projection(el, board.view).design(p), { rows } = entry.shown;
+    for (let i = rows.length-1; i >= 0; i--) {
+      const r = rows[i].rect;
+      if (point.x < r.x || point.y < r.y || point.x >= r.x+r.width || point.y >= r.y+r.height) continue;
+      const found = resolve(el, entry.shown, rows[i].nodeId);
+      return found && { ...found, link: rows[i].link };
     }
     return null;
   }
 
-  // Component internals only exist in the resolved DOM. Walk actual layout
-  // parents rather than parsing generated ids (which may contain separators).
+  /** The node in the artboard's current design: undefined while that isn't what shows yet, null when it has no such node. */
   function lookup(id,nodeId) {
-    const entry=entries.get(id), el=session.eds.board.doc.get(id);
-    if (!entry?.ast || !entry.rows.length || entry.hash!==artboardOf(el)?.astSha256) return undefined;
-    let row=entry.rows.find(r=>r.nodeId===nodeId);
-    while (row && !Object.hasOwn(entry.ast.nodes,row.nodeId))
-      row=entry.rows.find(r=>r.nodeId===row.parentId);
-    if (!row) return null;
-    return {el,row,ast:entry.ast,hash:entry.hash,rows:entry.rows};
+    const shown = entries.get(id)?.shown, el = session.eds.board.doc.get(id);
+    if (!shown || shown.hash !== artboardOf(el)?.astSha256) return undefined;
+    return resolve(el, shown, nodeId);
   }
 
   function outline(target, stroke, width, preview=null) {
     if (!target) return null;
     const el = session.eds.board.doc.get(target.el.id);
     const r = preview ?? nodeRectOf("board", target.el.id, target.row.nodeId);
-    if (!el || !r || entries.get(el.id).frame.style.visibility !== "visible") return null;
+    if (!el || !r || !entries.get(el.id)?.visible) return null;
     const { screen } = projection(el, session.eds.board.view);
     const cmds = [[0,0],[1,0],[1,1],[0,1],[0,0]].map(([u,v],i) => {
       const p = screen({ x:r.x+u*r.width, y:r.y+v*r.height });
@@ -252,35 +396,57 @@ export function createArtboardOverlay(root, session, invalidate, doc = document)
     });
     return { t:"path", cmds, stroke, width };
   }
-  function sync(items, coarse, focused = null) {
+  function unmount(id) {
+    entries.get(id)?.destroy();
+    entries.delete(id);
+  }
+  /** @param {any[]} items @param {boolean} coarse @param {string | null} [focused] @param {string | null} [inspect]  the one artboard a person without write access has asked to inspect */
+  function sync(items, coarse, focused = null, inspect = null) {
     const board = session.eds.board;
-    const eligible = session.canWriteStream("board") && !session.readOnly;
-    const chosen = eligible ? chooseLive(board, items, entries, focused, coarse, failed, session.boardPaintCount) : [];
-    for (const [id,entry] of entries) {
-      if (!chosen.some(c => c.el.id === id && c.pointer.astSha256 === entry.hash)) {
-        entry.destroy();
-        entries.delete(id);
-      }
+    const edits = session.canWriteStream("board") && !session.readOnly;
+    inspected = edits ? null : inspect;
+    const chosen = !closed && (edits || inspected)
+      ? chooseLive(board, items, entries, focused ?? inspected, coarse, store.failed, session.boardPaintCount, inspected) : [];
+    for (const id of [...entries.keys()]) if (!chosen.some(c => c.el.id === id)) unmount(id);
+    if (!chosen.length) return splitPaint(items, new Set());
+    const { tokens, key } = normalizeTokens(board.doc.appState?.herdr?.tokens);
+    for (const c of chosen) {
+      const id = c.el.id;
+      let entry = entries.get(id);
+      if (!entry) entries.set(id, entry = mount(doc, layer, store, invalidate));
+      entry.update(c, board.view, key, tokens, items[c.index].opacity);
     }
-    const ready = [];
-    if (chosen.length) {
-      const tokens = designTokens(board.doc.appState?.herdr?.tokens), key = JSON.stringify(tokens);
-      for (const c of chosen) {
-        const id = c.el.id;
-        if (!entries.has(id)) entries.set(id, mount(doc, layer, session, c.pointer.astSha256, invalidate, fail));
-        const entry = entries.get(id);
-        entry.update(c, board.view, key, tokens, items[c.index].opacity);
-        const visible = entry.rows.length && fitsLayers([...ready,c], items, board.doc, board.view.scale);
-        entry.frame.style.visibility = visible ? "visible" : "hidden";
-        if (visible) ready.push(c);
-      }
+    // chooseLive has checked that all of them fit together. Only a poster still standing in for one can come between others.
+    let ready = chosen.filter(c => entries.get(c.el.id).ready);
+    if (ready.length < chosen.length) {
+      const fitting = [];
+      for (const c of ready) if (fitsLayers([...fitting,c], items, board.doc, board.view.scale)) fitting.push(c);
+      ready = fitting;
     }
+    for (const c of chosen) entries.get(c.el.id).show(ready.includes(c));
     return splitPaint(items, new Set(ready.map(c => c.index)));
   }
+  /** The artboard's current design, when it is the one showing. */
   function getAst(id) {
-    const entry = entries.get(id), el = session.eds.board.doc.get(id);
-    if (!entry?.ast || entry.hash !== artboardOf(el)?.astSha256) return null;
-    return entry.ast;
+    const shown = entries.get(id)?.shown;
+    return shown && shown.hash === artboardOf(session.eds.board.doc.get(id))?.astSha256 ? shown.ast : null;
   }
-  return { sync, nodeRectOf, hit, outline, lookup, getAst };
+  return {
+    sync, nodeRectOf, hit, outline, lookup, getAst,
+    /** Every node's rectangle in a design before it is saved. For people who edit: nobody else gets an iframe for it. @param {import("../../../packages/core/ui-ast.js").UiAstDocument} ast */
+    measure: async ast => {
+      if (closed || !session.canWriteStream("board") || session.readOnly) throw new Error("Board write access required");
+      return measureDesign(doc, layer, ast, normalizeTokens(session.eds.board.doc.appState?.herdr?.tokens).tokens, measuring.signal);
+    },
+    /** Is any iframe mounted? Without one no pointer position can change what the overlay draws. */
+    hasLive: () => entries.size > 0,
+    /** Unmount every iframe and stop: later sync calls leave all painting to the canvas. */
+    destroy() {
+      closed = true;
+      measuring.abort();
+      for (const id of [...entries.keys()]) unmount(id);
+      if (!shared) store.destroy();
+      layer.remove?.();
+    },
+  };
 }

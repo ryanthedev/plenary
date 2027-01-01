@@ -164,5 +164,5 @@ Instantiate in `nodes`:
 Validate any AST file before uploading:
 
 ```sh
-bun -e 'import { readFileSync } from "node:fs"; import { validateAst } from "/Users/r/repos/plenary/packages/core/ui-ast.js"; const res = validateAst(JSON.parse(readFileSync("screen.json", "utf8"))); if (!res.ok) { console.error(JSON.stringify(res.errors, null, 2)); process.exit(1); } console.log("OK");'
+bun -e 'import { readFileSync } from "node:fs"; import { validateUiAst } from "/Users/r/repos/plenary/packages/core/ui-ast.js"; const res = validateUiAst(JSON.parse(readFileSync("screen.json", "utf8"))); if (!res.ok) { console.error(JSON.stringify(res.errors, null, 2)); process.exit(1); } console.log("OK");'
 ```

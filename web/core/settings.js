@@ -101,7 +101,7 @@ export const RESERVED_COMBOS = Object.freeze({
   "Shift+A": { label: "Toggle auto layout", hard:false },
   "Mod+Alt+G": { label: "Wrap in frame", hard:false },
   "Shift+Enter": { label: "Select parent", hard:false },
-  "Mod+\\": { label: "Toggle side panel", hard:false },
+  "Mod+\\": { label: "Toggle design panels / side panel", hard:false },
   "Mod+G": { label: "Group selection", hard: false },
   "Mod+Shift+G": { label: "Ungroup selection", hard: false },
   "Mod+Shift+L": { label: "Lock / unlock selection", hard: false },

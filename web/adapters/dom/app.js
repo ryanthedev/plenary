@@ -12,7 +12,7 @@
 import { captureFocus, restoreFocus } from "./focus.js";
 import { trapFocus, hasActiveOverlay } from "./a11y.js";
 import { parsePanel, serializePanel, applyPanel, panelLayout, dragWidth, panelSections } from "../../../packages/core/panel.js";
-import { isLabel, layerOf } from "../../../packages/core/model.js";
+import { isLabel, layerOf, makeElement } from "../../../packages/core/model.js";
 import { listNamedFrames, viewsOf, addView, deleteView, resolveLocalLayers, captureCurrentView, stepViewIndex } from "../../../packages/core/views.js";
 import { cardSurfaceKey } from "../../../packages/core/render.js";
 import { parseLinkCardUrl, parseLinkCardFromElement, elementLinkTarget, parsePrototypeLink, safeHttpUrl } from "../../../packages/core/link-card.js";
@@ -39,7 +39,7 @@ export const PROBE_JITTER_MS = Object.freeze({ presenter: 2000, other: 15_000 })
  */
 export const probeJitterMs = role => (role === "presenter" ? PROBE_JITTER_MS.presenter : PROBE_JITTER_MS.other);
 import { renderPanel, availableFor, loadLibrary, saveLibrary, propsModel } from "./panel.js";
-import { shouldExpandRibbon } from "../../core/ribbon.js";
+import { shouldExpandRibbon, FRAME_PRESETS, designSelectionKind, designChromeVisibility } from "../../core/ribbon.js";
 import { createTapPan } from "../../core/tap-pan.js";
 import { canWrite as roleWrites } from "../../core/collab/limits.js";
 import { h, $, replace } from "./dom.js";
@@ -58,12 +58,16 @@ import { collabFrame } from "./collab/frame.js";
 import { bottomOverlap } from "./collab/inset.js";
 import { createVideoOverlay } from "./video-overlay.js";
 import { drill, parentNodeId, previewDrag, redlines, paintGuides, toggleFlex } from "./artboard-direct.js";
-import { createAstWriter, editText, deleteNode, duplicateNode } from "./artboard-edit.js";
+import { createAstWriter, createUiArtboard, editText, deleteNode, duplicateNode, updateNodeStyle, updateNodeProps, setInstanceVariant } from "./artboard-edit.js";
+import { decodeAst } from "./artboard-blob.js";
+import { createOutlineDock } from "./outline-dock.js";
+import { createDesignInspector, exportArtboardCode } from "./design-inspector.js";
+import { artboardOf } from "../../../packages/core/artboard.js";
 import { createArtboardOverlay, foregroundDpr, projection } from "./artboard-overlay.js";
 import { createEmbedOverlay } from "./embed-overlay.js";
 import { consumePendingTemplate } from "./home.js";
 import { createContextMenu, buildCanvasMenuItems } from "./context-menu.js";
-import { createLongPressTracker, buildMobileSelectionActions, renderSelectionActionSheet, renderRenameBoardSheet } from "./mobile-sheets.js";
+import { createLongPressTracker, buildMobileSelectionActions, renderSelectionActionSheet, renderRenameBoardSheet, renderMobileDesignSheet } from "./mobile-sheets.js";
 import { createSheetHistory } from "./mobile/sheet-history.js";
 import { createViewsMenu } from "./views-menu.js";
 import { createSettingsDialog } from "./settings-dialog.js";
@@ -160,6 +164,8 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     timelineExpanded: false,
     panel: parsePanel(get("plenary.panel")), drawer: null, sheet: null, dialog: null, colorPicker: null, colorPickerState: { h: null, mode: "hex" }, library: loadLibrary(prefs),
     ribbon: { pinnedOpen: false, manualCollapsed: false, showAll: false, lastSelSig: "" },
+    designChromeHidden: false,
+    outlineTab: /** @type {"outline" | "tokens" | "design-md"} */ ("outline"),
     localView: { soloLayerId: null, activeViewId: null },
     renamingBoard: false,
     mermaid: { src: "flowchart LR\n  A[Idea] --> B[Spec]\n  B --> C{Review?}\n  C -->|yes| D[Build]\n  C -->|no| B\n  D --> E[Ship]", elbow: true },
@@ -269,7 +275,86 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   // ── collaboration (p7-wire): the collab UI over the root's port, presence painted on its own canvas ──
   const videoOverlay = createVideoOverlay({ root: $("#canvas") });
   const embedOverlay = createEmbedOverlay({ root: $("#canvas") });
-  const artboards = createArtboardOverlay($("#canvas"), S, () => { dirty = true; });
+  const artboards = createArtboardOverlay($("#canvas"), S, () => { dirty = true; chromeDirty = true; });
+  /** @type {Map<string, any>} */
+  const astCache = new Map();
+  const astFetching = new Set();
+  const getArtboardAst = id => {
+    const el = S.eds.board.doc.get(id);
+    const ptr = artboardOf(el);
+    if (!ptr) return null;
+    const live = artboards.getAst?.(id);
+    if (live) {
+      astCache.set(ptr.astSha256, live);
+      return live;
+    }
+    if (astCache.has(ptr.astSha256)) return astCache.get(ptr.astSha256);
+    if (!astFetching.has(ptr.astSha256) && typeof S.fetchAstBytes === "function") {
+      astFetching.add(ptr.astSha256);
+      S.fetchAstBytes(ptr.astSha256)
+        .then(bytes => decodeAst(ptr.astSha256, bytes))
+        .then(ast => { astCache.set(ptr.astSha256, ast); chromeDirty = true; })
+        .catch(() => {})
+        .finally(() => { astFetching.delete(ptr.astSha256); });
+    }
+    return null;
+  };
+  const getArtboardHash = id => artboardOf(S.eds.board.doc.get(id))?.astSha256 ?? null;
+  const selectCanvasElement = elId => {
+    nodeSelection = null;
+    const B = S.eds.board;
+    const el = B.doc.get(elId);
+    if (!el || el.isDeleted) return;
+    // Sync scopeStack to ancestor frames + groups of the selected element
+    const stack = [];
+    let cur = el;
+    const frames = [];
+    while (cur?.frameId) {
+      frames.unshift({ kind: "frame", id: cur.frameId });
+      cur = B.doc.get(cur.frameId);
+    }
+    stack.push(...frames);
+    if (Array.isArray(el.groupIds)) {
+      for (let i = el.groupIds.length - 1; i >= 0; i--) {
+        stack.push({ kind: "group", id: el.groupIds[i] });
+      }
+    }
+    B.scopeStack = stack;
+    B.select([elId]);
+    chromeDirty = true;
+    dirty = true;
+  };
+  const selectCanvasArtboardNode = (artboardId, nodeId) => {
+    const B = S.eds.board;
+    const el = B.doc.get(artboardId);
+    if (!el || el.isDeleted) return;
+    B.select([artboardId]);
+    const looked = artboards.lookup(artboardId, nodeId);
+    if (looked) {
+      nodeSelection = looked;
+    } else {
+      const ast = getArtboardAst(artboardId);
+      const hash = getArtboardHash(artboardId);
+      const node = ast?.nodes?.[nodeId];
+      if (ast && hash && node) {
+        nodeSelection = {
+          el,
+          ast,
+          hash,
+          rows: [],
+          row: {
+            nodeId,
+            parentId: node.parentId ?? null,
+            type: node.type,
+            rect: { x: 0, y: 0, width: el.width, height: el.height },
+            isText: node.type === "text",
+          },
+        };
+      }
+    }
+    chromeDirty = true;
+    dirty = true;
+  };
   let nodeSelection = null, nodeHover = null, nodePress = null, draft = null, saving = false;
   let altHeld=false, hoverPoint=null;
   const writeAst=createAstWriter(S,(source,error)=>{
@@ -1633,7 +1718,18 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
       if (act === "action.views") { e.preventDefault(); e.stopPropagation?.(); openViewsMenu(); return; }
       if (act === "action.settings") { e.preventDefault(); e.stopPropagation?.(); openSettingsDialog(); return; }
       if (act === "action.export") { e.preventDefault(); e.stopPropagation?.(); if (S.role === "presenter") openDialog("export"); return; }
-      if (act === "action.panel") { if (S.role === "presenter") { e.preventDefault(); e.stopPropagation?.(); setPanel({ type: "open" }); } return; }
+      if (act === "action.panel") {
+        const dc = designChromeState();
+        const isModBackslash = resolved.combo === "Mod+\\" && userSettings.keybinds?.["action.panel"] !== "Mod+\\";
+        if (isModBackslash && dc.eligible && !isPhone()) {
+          e.preventDefault(); e.stopPropagation?.();
+          ui.designChromeHidden = !ui.designChromeHidden;
+          chromeDirty = true;
+          return;
+        }
+        if (S.role === "presenter") { e.preventDefault(); e.stopPropagation?.(); setPanel({ type: "open" }); }
+        return;
+      }
       if (act === "action.grid") {
         if (S.role === "presenter" && S.may()) {
           e.preventDefault(); e.stopPropagation?.();
@@ -2240,6 +2336,51 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
       chromeDirty = true;
     }
   }
+  function insertFramePreset(preset) {
+    if (S.role !== "presenter" || editStopped("added")) return;
+    if (!preset || !Number.isFinite(preset.width) || !Number.isFinite(preset.height)) return;
+    let createdId = null;
+    const acted = S.act("board", ed => {
+      const center = ed.toWorld({ x: ed.size.w / 2, y: ed.size.h / 2 });
+      const el = makeElement("frame", {
+        name: preset.name,
+        x: Math.round(center.x - preset.width / 2),
+        y: Math.round(center.y - preset.height / 2),
+        width: preset.width,
+        height: preset.height,
+        backgroundColor: "transparent",
+        strokeWidth: 1,
+        customData: {
+          layer: ed.activeLayer,
+          z: ed.doc.minZ(ed.activeLayer) - 1,
+          frame: { clipsContent: true },
+        },
+      });
+      ed.transact(tx => {
+        tx.add(el);
+      });
+      ed.select([el.id]);
+      createdId = el.id;
+    });
+    if (acted && createdId) {
+      if (!S.toolLock()) S.setTool("select");
+      toast(`Inserted ${preset.label}`, 1600);
+      chromeDirty = true;
+      dirty = true;
+    }
+  }
+  function insertNewUiArtboard() {
+    if (S.role !== "presenter" || editStopped("added")) return;
+    createUiArtboard(S, { title: "UI Artboard", width: 390, height: 640 }).then(created => {
+      if (created?.hash && created?.ast) astCache.set(created.hash, created.ast);
+      if (!S.toolLock()) S.setTool("select");
+      toast("Created UI Artboard", 1600);
+      chromeDirty = true;
+      dirty = true;
+    }, err => {
+      toast("Could not create UI Artboard: " + (err?.message ?? err), 5000);
+    });
+  }
 
   const boardModeration = () => S.moderation();
   const toggleAudienceLock = () => {
@@ -2352,6 +2493,10 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
       role === "presenter" ? boardMenuItem("export", "Export", "Export SVG / PNG / PDF", toggleExport, { kbd: "⌘⇧E" }) : null,
       role === "presenter" ? boardMenuItem("importFile", "Import .excalidraw", "Import .excalidraw", openExcalidrawImport, { disabled: !mayEdit() }) : null,
       role === "presenter" ? boardMenuItem("mermaid", "Mermaid", "Insert Mermaid", () => openDialog("mermaid", more), { disabled: !mayEdit() }) : null,
+      role === "presenter" ? boardMenuItem("artboard", "New UI Artboard", "+ New UI Artboard", insertNewUiArtboard, { disabled: !mayEdit(), attrs: { "data-action": "new-ui-artboard" } }) : null,
+      ...(role === "presenter"
+        ? FRAME_PRESETS.map(p => boardMenuItem(p.icon, `Insert ${p.label} frame`, p.label, () => insertFramePreset(p), { disabled: !mayEdit(), attrs: { "data-frame-preset": p.id } }))
+        : []),
       role === "presenter" ? boardMenuItem("frame", "Insert swimlane", "Insert swimlane", insertSwimlane, { disabled: !mayEdit() }) : null,
       role === "presenter" ? boardMenuItem("grid", "Insert table", "Insert table", insertTable, { disabled: !mayEdit() }) : null,
       role === "presenter" ? boardMenuItem("play", "Embed URL", "Embed URL…", () => openDialog("embed", more), { disabled: !mayEdit() }) : null,
@@ -2616,6 +2761,24 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
         },
       }, tabBtns, toggleBtn);
     })();
+    const framePresetsBar = (role === "presenter" && ui.workspaceMode === "draw" && !S.markup && !ui.review && S.tool === "frame" && mayEdit())
+      ? h("div.frame-presets-bar.desk-only.island", { role: "toolbar", "aria-label": "Frame presets", "data-frame-presets": "1" },
+          ...FRAME_PRESETS.map(p => h("button.c.frame-preset-btn", {
+            type: "button",
+            title: `Insert ${p.label}`,
+            "aria-label": `Insert ${p.label}`,
+            "data-frame-preset": p.id,
+            onclick: () => insertFramePreset(p),
+          }, icon(p.icon, { size: 14 }), h("span", {}, p.label))),
+          h("span.sep"),
+          h("button.c.frame-preset-btn.accent-btn", {
+            type: "button",
+            title: "Create a new live UI Artboard",
+            "aria-label": "New UI Artboard",
+            "data-action": "new-ui-artboard",
+            onclick: () => insertNewUiArtboard(),
+          }, icon("artboard", { size: 14 }), h("span", {}, "+ New UI Artboard")))
+      : null;
     return [
       h("div.island.top-left", {},
         brandHref
@@ -2636,6 +2799,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
               h("button.tb", { title: "Undo (⌘Z)", "aria-label": "Undo", disabled: !mayEdit(), onclick: () => { S.act(activeStream(), e => e.undo()); } }, h("span.ic", {}, icon("undo", { size: 17 }))),
               h("button.tb", { title: "Redo (⌘⇧Z)", "aria-label": "Redo", disabled: !mayEdit(), onclick: () => { S.act(activeStream(), e => e.redo()); } }, h("span.ic", {}, icon("redo", { size: 17 })))] : null)
         : null,
+      framePresetsBar,
       h("span.spacer"),
       actions,
     ];
@@ -2760,11 +2924,14 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
           }, selCard ? `${selCard.providerName} ${selCard.kind === "File" ? `${selCard.kind} ${selCard.shortKey}`.trim() : selCard.shortKey} ↗` : "Open ↗"))
       : null;
     // Not while a loop is being drawn: it would cover what the loop goes round.
+    const dcMobile = designChromeState().mobileSheet;
     const selPill = isPhone() && S.role !== "viewer" && may && sel.length > 0 && !S.selecting()
       ? h("div.grp.phone-only.phone-sel-pill", {
           "aria-label": "Selected shape actions",
           onclick: e => { if (e.target === e.currentTarget) openSelectionActionSheet({ opener: e.currentTarget }); },
         },
+          dcMobile ? h("button.tb", { title: "Design", "aria-label": "Design", "aria-haspopup": "dialog", "data-action": "design", onclick: e => { setSheet("design", { opener: e?.currentTarget }); } },
+            h("span.ic", {}, icon("sliders", { size: 18 }))) : null,
           h("button.tb", { title: "Color & Style", "aria-label": "Color", "aria-haspopup": "dialog", "data-action": "color", onclick: e => { ui.colorPicker = "strokeColor"; setSheet("panel", { opener: e?.currentTarget }); } },
             h("span.sel-swatch-dot", { style: { background: safeColor(selColor) } })),
           h("button.tb", { title: "Duplicate", "aria-label": "Duplicate", "data-action": "duplicate", onclick: () => { S.act(activeStream(), e => e.cloneSelection(20, 20)); chromeDirty = true; } },
@@ -2991,7 +3158,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     replace(dockEl, items);
   }
   const SHEET_DISMISS_PX = 72, SHEET_FLICK_VY = 0.55;
-  const SHEET_LABELS = { tools: "More tools", panel: "Style and properties", notes: "Notes", comments: "Comments", actions: "Selection actions", rename: "Rename board" };
+  const SHEET_LABELS = { tools: "More tools", panel: "Style and properties", notes: "Notes", comments: "Comments", actions: "Selection actions", rename: "Rename board", design: "Design" };
   function sheetHandle(el) {
     let drag = null, suppressClick = false;
     const reset = () => { drag = null; el.classList.remove("dragging"); el.style.transform = ""; };
@@ -3053,7 +3220,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
       el.replaceChildren();
       return;
     }
-    if ((ui.sheet === "rename" || ui.sheet === "panel") && busy(el)) return false;
+    if ((ui.sheet === "rename" || ui.sheet === "panel" || ui.sheet === "design") && busy(el)) return false;
     if (ui.sheet !== "panel") cancelActiveSampler();
     if (bd) bd.hidden = false;
     el.setAttribute?.("role", "dialog");
@@ -3100,12 +3267,15 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
       const canWrite = canWriteSelection(targetStream, selected);
       const commentPoint = actionSheetCtx?.point
         ?? (hitEl ? S.eds.board.toScreen({ x: hitEl.x + (hitEl.width ?? 0) / 2, y: hitEl.y + (hitEl.height ?? 0) / 2 }) : { x: S.eds.board.size.w / 2, y: S.eds.board.size.h / 2 });
+      const dcActions = designChromeState();
       const items = buildMobileSelectionActions({
         canWrite,
         canComment: canComment(),
+        canDesign: dcActions.mobileSheet,
         onBoard: actionSheetCtx?.empty === true,
         selected,
         actions: {
+          openDesign: () => { setSheet("design"); chromeDirty = true; },
           duplicate: () => { S.act(targetStream, x => x.cloneSelection(20, 20)); chromeDirty = true; },
           del: () => { S.act(targetStream, x => x.deleteIds([...x.sel])); chromeDirty = true; },
           copyLink: () => copyElementDeepLink(selected, hitEl),
@@ -3151,6 +3321,64 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
       });
       body = renameSheet.root;
       initialFocus = renameSheet.input;
+    } else if (ui.sheet === "design") {
+      const dcDesign = designChromeState();
+      const target = dcDesign.mobileSheet ? designInspector.resolveTarget() : null;
+      if (!target) {
+        setSheet(null, { restore: false });
+        return;
+      }
+      const isArt = target.kind === "artboard-node" || target.kind === "artboard-el";
+      const tokens = S.eds.board.doc.appState?.herdr?.tokens ?? null;
+      const commitArt = transform => {
+        if (!S.canWriteStream("board")) return;
+        const el = S.eds.board.doc.get(target.el.id);
+        if (!el || el.isDeleted || el.locked) return;
+        const latestAst = getArtboardAst(target.el.id);
+        const latestHash = getArtboardHash(target.el.id);
+        const base = latestAst && latestHash ? latestAst : target.ast;
+        const hash = latestAst && latestHash ? latestHash : target.hash;
+        if (!base || !hash) return;
+        writeAst({ id: target.el.id, base, hash, nodeId: target.node?.id }, transform).then(
+          () => { chromeDirty = true; dirty = true; },
+          err => toast(err?.message ?? String(err), 4000),
+        );
+      };
+      const commitNat = mutate => {
+        if (target.locked || !S.canWriteStream("board")) return;
+        S.act("board", ed => ed.transact(tx => { const x = tx.get(target.el.id); if (x && !x.locked) mutate(x); }));
+        chromeDirty = true;
+        dirty = true;
+      };
+      body = renderMobileDesignSheet({
+        target,
+        tokens,
+        disabled: target.locked || !S.canWriteStream("board"),
+        onApplyFill: val => isArt
+          ? commitArt((b, p) => updateNodeStyle(b, target.node.id, { fill: val }, p))
+          : commitNat(x => { x.backgroundColor = val; }),
+        onApplyText: txt => isArt
+          ? commitArt((b, p) => updateNodeProps(b, target.node.id, { text: txt }, p))
+          : commitNat(x => { x.text = txt; x.originalText = txt; }),
+        onApplyRadius: rad => isArt
+          ? commitArt((b, p) => updateNodeStyle(b, target.node.id, { radius: { topLeft: rad, topRight: rad, bottomRight: rad, bottomLeft: rad } }, p))
+          : commitNat(x => { x.customData = { ...(x.customData ?? {}), style: { ...(x.customData?.style ?? {}), radii: [rad, rad, rad, rad] } }; }),
+        onApplyVariant: variant => isArt && target.node?.type === "instance"
+          ? commitArt((b, p) => setInstanceVariant(b, target.node.id, variant, p))
+          : undefined,
+        onCopyCode: isArt && target.ast ? async () => {
+          try {
+            const title = artboardOf(target.el)?.title || "Artboard";
+            const code = exportArtboardCode(target.ast, tokens, "react", { title });
+            const clip = globalThis.navigator?.clipboard;
+            if (!clip || typeof clip.writeText !== "function") throw new Error("Clipboard unavailable");
+            await clip.writeText(code);
+            toast("Copied React + Tailwind", 1800);
+          } catch (err) {
+            toast(`Export failed: ${err instanceof Error ? err.message : String(err)}`, 4000);
+          }
+        } : undefined,
+      });
     } else if (ui.sheet === "panel") body = h("div.scroll", {}, panelNodes(true));
     else body = [h("div.tabs", { style: { justifyContent: "center" } }, drawerTabs("sheet")), h("div.scroll", {}, drawerBody(ui.sheet))];
     replace(el, sheetHandle(el), body);
@@ -3181,6 +3409,21 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     if (ui.panel.mode === "tabs") return secs.find(s => s.active)?.id ?? secs[0]?.id ?? "properties";
     return secs.some(s => s.id === ui.panel.tab) ? ui.panel.tab : (secs[0]?.id ?? "properties");
   };
+  const designChromeState = () => {
+    const sel = S.eds.board.selected().filter(e => !isLabel(e));
+    const selectionKind = designSelectionKind({ selectedElements: sel, hasArtboardNode: Boolean(nodeSelection) });
+    return designChromeVisibility({
+      workspaceMode: ui.workspaceMode,
+      effectiveRole: S.effective,
+      canWriteBoard: S.canWriteStream("board"),
+      readOnly: S.readOnly,
+      review: ui.review,
+      markup: S.markup,
+      viewport: isPhone() ? "narrow" : "desktop",
+      selectionKind,
+      toggledHidden: ui.designChromeHidden,
+    });
+  };
   const isRibbonExpanded = () => {
     syncRibbonSelection();
     const { count } = selectionInfo();
@@ -3189,6 +3432,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
       pinnedOpen: ui.ribbon.pinnedOpen,
       manualCollapsed: ui.ribbon.manualCollapsed,
       activeTab: currentActiveTab(),
+      designInspectorVisible: designChromeState().inspector,
     });
   };
   const onRibbonTab = (id, activeTabId) => {
@@ -3221,6 +3465,31 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     ui.ribbon.showAll = !ui.ribbon.showAll;
     chromeDirty = true;
   };
+  const outlineDock = createOutlineDock({
+    session: S,
+    getAst: getArtboardAst,
+    getAstHash: getArtboardHash,
+    getNodeSelection: () => nodeSelection,
+    selectElement: selectCanvasElement,
+    selectArtboardNode: selectCanvasArtboardNode,
+    writeAst,
+    onHide: () => { ui.designChromeHidden = true; chromeDirty = true; },
+    onChange: () => { chromeDirty = true; dirty = true; },
+    toast,
+  });
+  const designInspector = createDesignInspector({
+    session: S,
+    getAst: getArtboardAst,
+    getAstHash: getArtboardHash,
+    getNodeSelection: () => nodeSelection,
+    setNodeSelection: next => { nodeSelection = next; chromeDirty = true; dirty = true; },
+    writeAst,
+    prefs,
+    canvas,
+    onHide: () => { ui.designChromeHidden = true; chromeDirty = true; },
+    onChange: () => { chromeDirty = true; dirty = true; },
+    toast,
+  });
   const panelNodes = (inSheet = false) => renderPanel(null, {
     session: editSession, state: ui.panel, h, inSheet, workspaceMode: ui.workspaceMode, library: ui.library, setLibrary, setState: setPanel,
     prefs, canvas, clock, colorPicker: ui.colorPicker, colorPickerState: ui.colorPickerState,
@@ -3297,7 +3566,11 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   //                connection): incoming ops, a pan or a zoom leave every key alone, so nothing rebuilds.
   // Keys read per-revision memos (notesInfo, boardInfo), never a scan per frame. ui.rebuilds counts rebuilds per part.
   const CHROME_MS = 250;
-  const rebuilds = ui.rebuilds = { topbar: 0, panel: 0, drawer: 0, timeline: 0, hud: 0, overlays: 0, dock: 0, sheet: 0, dialogs: 0 };
+  const rebuilds = ui.rebuilds = { topbar: 0, panel: 0, drawer: 0, timeline: 0, hud: 0, overlays: 0, dock: 0, sheet: 0, dialogs: 0, designDock: 0, designInspector: 0 };
+  /** @type {HTMLElement | null} */
+  let outlineDockEl = null;
+  /** @type {HTMLElement | null} */
+  let designInspectorEl = null;
   let chromeAt = -Infinity, gateKey = "", chromeHeld = false;
   // Why: defer chrome rebuilds between a non-canvas pointerdown and pointerup so `replace()` never
   // detaches the pressed button before its `click` event fires.
@@ -3307,7 +3580,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   // Don't rebuild a panel or drawer the user is typing in.
   const busy = el => el.contains(document.activeElement) && /^(INPUT|TEXTAREA)$/.test(document.activeElement?.tagName);
   // What every part depends on from the page and the session (a change rebuilds them all, as chromeDirty does).
-  const envKey = () => [S.role, S.effective, S.readOnly, S.may(), S.tool, ui.review, whyNotComment(), S.active, S.toolLock(), ui.theme, ui.workspaceMode, ui.timelineExpanded, isPhone(), isNarrowPhone(), isCompactPhone(), JSON.stringify(ui.panel), ui.ribbon.pinnedOpen, ui.ribbon.manualCollapsed, ui.ribbon.showAll, ui.drawer, ui.sheet, ui.dialog, ui.colorPicker, ui.library.length, S.canShare, canMove(), currentBoardTitle ?? "", ui.renamingBoard, serverCanRename, S.eds.board.grid, boardModeration().locked, ui.localView.soloLayerId ?? "", ui.localView.activeViewId ?? ""].join("|");
+  const envKey = () => [S.role, S.effective, S.readOnly, S.may(), S.canWriteStream("board"), S.tool, ui.review, whyNotComment(), S.active, S.toolLock(), ui.theme, ui.workspaceMode, ui.timelineExpanded, isPhone(), isNarrowPhone(), isCompactPhone(), JSON.stringify(ui.panel), ui.ribbon.pinnedOpen, ui.ribbon.manualCollapsed, ui.ribbon.showAll, ui.designChromeHidden, ui.outlineTab, Boolean(nodeSelection), nodeSelection?.el?.id ?? "", nodeSelection?.row?.nodeId ?? "", ui.drawer, ui.sheet, ui.dialog, ui.colorPicker, ui.library.length, S.canShare, canMove(), currentBoardTitle ?? "", ui.renamingBoard, serverCanRename, S.eds.board.grid, boardModeration().locked, ui.localView.soloLayerId ?? "", ui.localView.activeViewId ?? ""].join("|");
   const notesRowsKey = () => {
     const { notes, labels } = notesInfo(S.eds.notes.doc);
     return JSON.stringify([notes.length, S.mine.size, notes.slice(0, 200).map(e => [e.id, e.text ?? labels.get(e.id)?.text ?? "", e.backgroundColor, e.strokeColor, S.isMine(e.id)])]);
@@ -3388,6 +3661,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
         if (ui.sheet === "panel") return panelKey();
         if (ui.sheet === "tools") return `${S.eds.board.grid}|${canRenameBoard()}`;
         if (ui.sheet === "rename") return `rename:${currentBoardTitle ?? ""}`;
+        if (ui.sheet === "design") return `design:${S.eds.board.doc.rev}:${JSON.stringify(S.eds.board.doc.appState?.herdr?.tokens ?? null)}:${[...S.eds.board.sel].join(",")}:${nodeSelection?.row?.nodeId ?? ""}`;
         if (ui.sheet === "actions") {
           const { stream: st, selected } = resolveActionSheetSelection();
           const ids = selected.map(e => `${e.id}:${e.locked ? 1 : 0}:${(e.groupIds ?? []).length}:${e.type}`);
@@ -3398,6 +3672,8 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
       build: sheetView,
     },
     dialogs: { key: () => (ui.dialog === "export" ? `${S.eds.board.doc.rev}|${JSON.stringify(ui.export)}` : ui.dialog === "embed" ? `embed|${ui.embed.error}` : `${ui.mermaid.elbow}`), build: dialogs },
+    designDock: { key: () => { const dc = designChromeState(); return dc.dock ? `1:${outlineDock.getTab()}:${S.eds.board.doc.rev}:${JSON.stringify(S.eds.board.doc.appState?.herdr?.tokens ?? null)}:${S.settingsRefused.length}:${[...S.eds.board.sel].join(",")}:${nodeSelection?.el?.id ?? ""}:${nodeSelection?.row?.nodeId ?? ""}:${astCache.size}` : "0"; }, build: buildDesignDock },
+    designInspector: { key: () => { const dc = designChromeState(); return dc.inspector ? `1:${S.eds.board.doc.rev}:${JSON.stringify(S.eds.board.doc.appState?.herdr?.tokens ?? null)}:${[...S.eds.board.sel].join(",")}:${nodeSelection?.el?.id ?? ""}:${nodeSelection?.row?.nodeId ?? ""}:${astCache.size}` : "0"; }, build: buildDesignInspector },
   };
   const keys = {};
   function buildPanel() {
@@ -3441,9 +3717,43 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     replace(drawer, h("header", {}, h("h3", {}, "Annotations"), drawerTabs("drawer"), h("button.tb", { title: "Close", "aria-label": "Close annotations", onclick: () => { ui.drawer = null; chromeDirty = true; } }, icon("close", { size: 16 }))), drawerBody(ui.drawer));
     return true;
   }
+  function buildDesignDock() {
+    const dc = designChromeState();
+    if (!dc.dock) {
+      if (outlineDockEl) { outlineDockEl.remove(); outlineDockEl = null; }
+      return true;
+    }
+    if (!outlineDockEl) {
+      outlineDockEl = h("aside.outline-dock", { id: "outlineDock", "data-design-dock": "1", "aria-label": "Outline and design tokens" });
+      outlineDockEl.id = "outlineDock";
+      $(".main")?.append(outlineDockEl);
+    } else if (!outlineDockEl.parentNode) {
+      $(".main")?.append(outlineDockEl);
+    }
+    if (busy(outlineDockEl)) return false;
+    outlineDock.render(outlineDockEl);
+    return true;
+  }
+  function buildDesignInspector() {
+    const dc = designChromeState();
+    if (!dc.inspector) {
+      if (designInspectorEl) { designInspectorEl.remove(); designInspectorEl = null; }
+      return true;
+    }
+    if (!designInspectorEl) {
+      designInspectorEl = h("aside.design-inspector", { id: "designInspector", "data-design-inspector": "1", "aria-label": "Design inspector" });
+      designInspectorEl.id = "designInspector";
+      $(".main")?.append(designInspectorEl);
+    } else if (!designInspectorEl.parentNode) {
+      $(".main")?.append(designInspectorEl);
+    }
+    if (busy(designInspectorEl)) return false;
+    designInspector.render(designInspectorEl);
+    return true;
+  }
   // Focus across a rebuild of the chrome: wherever it was inside a rebuilt root, it goes back to that control's twin (by label, title, text or position).
   let pendingFocus = null;
-  const chromeRoots = () => ["#topbar", "#panel", "#drawer", "#timeline", "#hudBL", "#hudBC", "#hudBR", "#dock", "#sheet", "#dialogs", "#overlays"].map(sel => $(sel)).filter(Boolean);
+  const chromeRoots = () => [...["#topbar", "#panel", "#drawer", "#timeline", "#hudBL", "#hudBC", "#hudBR", "#dock", "#sheet", "#dialogs", "#overlays"].map(sel => $(sel)), outlineDockEl, designInspectorEl].filter(Boolean);
   function chrome() {
     // Why: if a presenter is demoted mid-session to annotator/viewer, force back to `"draw"` and
     // collapse the authoring timeline so they are never stranded in Present mode without exit controls.
@@ -3452,6 +3762,11 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
       ui.timelineExpanded = false;
       syncWorkspaceModeAttr("draw");
       chromeDirty = true;
+    }
+    const dcNow = designChromeState();
+    document.body?.setAttribute?.("data-design-chrome", dcNow.visible ? "open" : "closed");
+    if (ui.sheet === "design" && !dcNow.mobileSheet) {
+      setSheet(null, { restore: false });
     }
     inPlace();
     document.body.classList.toggle("stale", S.status !== "live");

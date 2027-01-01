@@ -7,6 +7,7 @@
 import { h } from "./dom.js";
 import { icon } from "./icons.js";
 import { isLabel } from "../../../packages/core/model.js";
+import { parseColor, rgbaToHex } from "./color-picker.js";
 
 export const LONG_PRESS_MS = 450;
 export const LONG_PRESS_TOLERANCE_PX = 8;
@@ -121,8 +122,10 @@ export function createLongPressTracker({
  *   onBoard?: boolean,
  *   canWrite: boolean,
  *   canComment: boolean,
+ *   canDesign?: boolean,
  *   selected: any[],
  *   actions: {
+ *     openDesign?: () => void,
  *     duplicate: () => void,
  *     del: () => void,
  *     copyLink: () => void,
@@ -137,7 +140,7 @@ export function createLongPressTracker({
  * }} ctx
  * @returns {MobileSelectionAction[]}
  */
-export function buildMobileSelectionActions({ canWrite, canComment, selected, actions, onBoard = false }) {
+export function buildMobileSelectionActions({ canWrite, canComment, canDesign = false, selected, actions, onBoard = false }) {
   const els = (selected ?? []).filter(e => e && !isLabel(e));
   const comment = { id: "comment", label: "Add Comment", icon: "comments", action: actions.addComment };
   if (!els.length) return onBoard && canComment ? [comment] : [];
@@ -154,6 +157,9 @@ export function buildMobileSelectionActions({ canWrite, canComment, selected, ac
   const items = [];
 
   if (canWrite) {
+    if (canDesign && typeof actions.openDesign === "function") {
+      items.push({ id: "design", label: "Design", icon: "sliders", action: actions.openDesign });
+    }
     items.push(
       { id: "duplicate", label: "Duplicate", icon: "duplicate", action: actions.duplicate },
       { id: "delete", label: "Delete", icon: "trash", danger: true, action: actions.del },
@@ -255,4 +261,150 @@ export function renderRenameBoardSheet({ initialValue, onSave, onCancel }) {
       }, "Save")));
 
   return { root, input };
+}
+
+/**
+ * Render the Mobile Design Editor sheet body inside `#sheet`.
+ * All interactive touch targets are >= 44×44px and all inputs use 16px font size.
+ * @param {{
+ *   target: { kind: "artboard-node" | "artboard-el" | "native", el: any, ast?: any, node?: any, locked?: boolean },
+ *   tokens?: Record<string, any> | null,
+ *   disabled?: boolean,
+ *   onApplyFill: (value: string) => void,
+ *   onApplyText?: (text: string) => void,
+ *   onApplyRadius: (radius: number) => void,
+ *   onApplyVariant?: (variant: string | undefined) => void,
+ *   onCopyCode?: () => void,
+ * }} opts
+ */
+export function renderMobileDesignSheet({
+  target,
+  tokens = null,
+  disabled = false,
+  onApplyFill,
+  onApplyText = null,
+  onApplyRadius,
+  onApplyVariant = null,
+  onCopyCode = null,
+}) {
+  const isArt = target.kind === "artboard-node" || target.kind === "artboard-el";
+  const isLocked = Boolean(disabled || target.locked);
+  const node = target.node;
+  const el = target.el;
+  const title = target.kind === "artboard-node"
+    ? (node?.name || node?.type || "Design")
+    : target.kind === "artboard-el"
+      ? (el?.customData?.artboard?.title || "UI Artboard")
+      : (el?.name || el?.type || "Design");
+
+  // Token color chips (>= 44×44px)
+  const colorTokens = tokens && typeof tokens === "object"
+    ? Object.entries(tokens)
+      .filter(([k, v]) => k.startsWith("--") && typeof v === "string" && Boolean(parseColor(v)))
+      .map(([name, raw]) => {
+        const parsed = parseColor(raw);
+        const hex = parsed ? rgbaToHex(parsed, parsed.a < 0.999) : raw;
+        return { name, hex };
+      })
+    : [];
+  const currentFill = isArt
+    ? (node?.style?.fill ?? node?.style?.background ?? "")
+    : (el?.backgroundColor ?? "");
+
+  const tokenChipsSection = h("div.mobile-design-sec", { "data-mobile-design-sec": "tokens" },
+    h("div.mobile-design-lab", {}, isArt ? "Token colors (live binding)" : "Token colors (copy hex)"),
+    colorTokens.length
+      ? h("div.mobile-token-chips", {},
+        colorTokens.map(({ name, hex }) => {
+          const active = isArt ? currentFill === `var(${name})` : String(currentFill).toLowerCase() === hex.toLowerCase();
+          return h("button.mobile-token-chip" + (active ? ".on" : ""), {
+            type: "button",
+            disabled: isLocked,
+            "aria-label": isArt ? `Bind ${name}` : `Copy ${name} (${hex})`,
+            "data-mobile-token": name,
+            style: { minWidth: "44px", minHeight: "44px" },
+            onclick: () => onApplyFill(isArt ? `var(${name})` : hex),
+          },
+          h("span.mobile-token-dot", { style: { background: hex }, "aria-hidden": "true" }),
+          h("span.mobile-token-name", {}, name.replace(/^--/, "")));
+        }))
+      : h("div.mobile-design-empty", {}, "No color tokens defined yet."));
+
+  // Text field (16px font, >= 44px height) when target supports text
+  const hasText = target.kind === "artboard-node"
+    ? (node?.type === "text" || node?.type === "button" || node?.type === "badge")
+    : (target.kind === "native" && el?.type === "text");
+  const currentText = target.kind === "artboard-node" ? (node?.text ?? "") : (el?.text ?? "");
+  const textSection = hasText && onApplyText
+    ? h("label.mobile-design-sec", { "data-mobile-design-sec": "text" },
+      h("span.mobile-design-lab", {}, "Text"),
+      h("input.field.mobile-design-input", {
+        type: "text",
+        value: currentText,
+        disabled: isLocked,
+        "aria-label": "Text content",
+        "data-mobile-design-text": "1",
+        style: { fontSize: "16px", minHeight: "44px" },
+        onchange: e => onApplyText(e.target.value),
+      }))
+    : null;
+
+  // Corner radius (16px font, >= 44px height)
+  const currentRadius = isArt
+    ? (typeof node?.style?.radius === "number" ? node.style.radius : (node?.style?.radius?.topLeft ?? 0))
+    : (Array.isArray(el?.customData?.style?.radii) ? el.customData.style.radii[0] : (el?.roundness?.value ?? 0));
+  const radiusSection = h("label.mobile-design-sec", { "data-mobile-design-sec": "radius" },
+    h("span.mobile-design-lab", {}, "Corner radius"),
+    h("input.field.mobile-design-input", {
+      type: "number",
+      min: "0",
+      max: "999",
+      value: String(currentRadius ?? 0),
+      disabled: isLocked,
+      "aria-label": "Corner radius",
+      "data-mobile-design-radius": "1",
+      style: { fontSize: "16px", minHeight: "44px" },
+      onchange: e => {
+        const n = Number(e.target.value);
+        if (Number.isFinite(n) && n >= 0) onApplyRadius(n);
+      },
+    }));
+
+  // Variant selector (instance nodes ONLY, 16px font, >= 44px height)
+  const isInstance = target.kind === "artboard-node" && node?.type === "instance";
+  const comp = isInstance ? target.ast?.components?.[node.componentId] : null;
+  const variantKeys = comp?.variants && typeof comp.variants === "object" ? Object.keys(comp.variants) : [];
+  const variantSection = isInstance && variantKeys.length > 0 && onApplyVariant
+    ? h("label.mobile-design-sec", { "data-mobile-design-sec": "variant" },
+      h("span.mobile-design-lab", {}, "Variant"),
+      h("select.field.mobile-design-input", {
+        disabled: isLocked,
+        "aria-label": "Component variant",
+        "data-mobile-design-variant": "1",
+        style: { fontSize: "16px", minHeight: "44px" },
+        onchange: e => onApplyVariant(e.target.value || undefined),
+      },
+      h("option", { value: "", selected: !node.variant }, "Default"),
+      ...variantKeys.map(v => h("option", { value: v, selected: node.variant === v }, v))))
+    : null;
+
+  // Copy Code button (artboard selections ONLY, >= 44×44px)
+  const codeSection = isArt && target.ast && onCopyCode
+    ? h("div.mobile-design-sec", { "data-mobile-design-sec": "code" },
+      h("button.btn.primary.mobile-design-code-btn", {
+        type: "button",
+        "aria-label": "Copy Code",
+        "data-mobile-design-copy-code": "1",
+        style: { minWidth: "44px", minHeight: "44px" },
+        onclick: () => onCopyCode(),
+      }, icon("code", { size: 18 }), "Copy Code"))
+    : null;
+
+  return h("div.scroll.mobile-design-sheet", { "data-mobile-design-sheet": "1" },
+    h("div.mobile-sheet-header", {}, h("h3.mobile-sheet-title", {}, title)),
+    tokenChipsSection,
+    textSection,
+    radiusSection,
+    variantSection,
+    codeSection);
 }

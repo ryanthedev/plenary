@@ -277,5 +277,10 @@ export function createArtboardOverlay(root, session, invalidate, doc = document)
     }
     return splitPaint(items, new Set(ready.map(c => c.index)));
   }
-  return { sync, nodeRectOf, hit, outline, lookup };
+  function getAst(id) {
+    const entry = entries.get(id), el = session.eds.board.doc.get(id);
+    if (!entry?.ast || entry.hash !== artboardOf(el)?.astSha256) return null;
+    return entry.ast;
+  }
+  return { sync, nodeRectOf, hit, outline, lookup, getAst };
 }

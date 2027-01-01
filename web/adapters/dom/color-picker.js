@@ -306,19 +306,29 @@ export function cancelActiveSampler() {
 /**
  * Build an interactive Custom Color Picker DOM subtree.
  * Works inline inside desktop inspector popovers and mobile bottom sheets.
+ * When optional `tokens` are provided, adds a `Tokens` swatch tab alongside `Custom`.
+ * Without `tokens`, output and `onChange(hex)` contract are completely unchanged.
  * @param {{
  *   value?: string,
  *   disabled?: boolean,
  *   prefs?: { get(k: string): string | null, set(k: string, v: string): void } | null,
  *   canvas?: HTMLCanvasElement | null,
- *   pickerState?: { h?: number | null, mode?: string } | null,
- *   onChange: (hex: string) => void,
+ *   pickerState?: { h?: number | null, mode?: string, tab?: string } | null,
+ *   tokens?: Record<string, string> | null,
+ *   tokenMode?: "bind" | "copy",
+ *   onChange: (value: string) => void,
  *   onClose?: () => void,
  *   h?: typeof defaultH,
  * }} opts
  */
-export function createColorPicker({ value = "#3b48e8", disabled = false, prefs = null, canvas = null, pickerState = null, onChange, onClose = null, h = defaultH }) {
-  const initial = parseColor(value) ?? { r: 59, g: 72, b: 232, a: 1 };
+export function createColorPicker({ value = "#3b48e8", disabled = false, prefs = null, canvas = null, pickerState = null, tokens = null, tokenMode = "bind", onChange, onClose = null, h = defaultH }) {
+  const tokenEntries = tokens && typeof tokens === "object"
+    ? Object.entries(tokens).filter(([k, v]) => k.startsWith("--") && typeof v === "string" && Boolean(parseColor(v)))
+    : [];
+  const hasTokens = tokenEntries.length > 0;
+  const boundTokenMatch = typeof value === "string" ? /^var\(\s*(--[A-Za-z0-9_-]+)\s*\)$/.exec(value.trim()) : null;
+  const resolvedValue = boundTokenMatch && tokens?.[boundTokenMatch[1]] ? tokens[boundTokenMatch[1]] : value;
+  const initial = parseColor(resolvedValue) ?? { r: 59, g: 72, b: 232, a: 1 };
   const hsv0 = rgbToHsv(initial.r, initial.g, initial.b);
   const achromatic0 = hsv0.s === 0 || hsv0.v === 0;
   const preservedH = achromatic0 && Number.isFinite(pickerState?.h) ? pickerState.h : hsv0.h;
@@ -599,8 +609,7 @@ export function createColorPicker({ value = "#3b48e8", disabled = false, prefs =
         h("button.tb.cp-close", { type: "button", title: "Close color picker", "aria-label": "Close color picker", onclick: () => { cancelSampling(); onClose(); } }, icon("close", { size: 14 })))
     : null;
 
-  return h("div.color-picker", { "data-component": "color-picker" },
-    header,
+  const customPane = [
     svBox,
     h("div.cp-slider-row", {},
       eyedropBtn,
@@ -615,5 +624,73 @@ export function createColorPicker({ value = "#3b48e8", disabled = false, prefs =
       h("span.cp-saved-lab", {}, "Saved"),
       swatchesWrap,
     ),
+  ];
+
+  if (!hasTokens) {
+    return h("div.color-picker", { "data-component": "color-picker" },
+      header,
+      ...customPane,
+    );
+  }
+
+  let activeTab = pickerState?.tab === "tokens" || (boundTokenMatch && pickerState?.tab !== "custom") ? "tokens" : "custom";
+  const customWrap = h("div.cp-tab-pane", { "data-cp-pane": "custom", hidden: activeTab !== "custom" }, ...customPane);
+  const tokensWrap = h("div.cp-tab-pane.cp-tokens-pane", { "data-cp-pane": "tokens", hidden: activeTab !== "tokens" },
+    tokenMode === "copy"
+      ? h("div.cp-token-note", { "data-cp-token-copy-note": "1" }, "Applies token hex as a copy (not a live binding).")
+      : h("div.cp-token-note", { "data-cp-token-bind-note": "1" }, "Binds live var(--token) reference."),
+    h("div.cp-token-list", {},
+      tokenEntries.map(([name, rawVal]) => {
+        const parsed = parseColor(rawVal);
+        const hexVal = parsed ? rgbaToHex(parsed, parsed.a < 0.999) : rawVal;
+        const isSelected = tokenMode === "bind" ? value?.trim() === `var(${name})` : hexVal.toLowerCase() === currentHex().toLowerCase();
+        return h("button.cp-token-chip" + (isSelected ? ".on" : ""), {
+          type: "button",
+          disabled,
+          "data-cp-token": name,
+          "aria-label": tokenMode === "copy" ? `Copy ${name} (${hexVal})` : `Bind ${name} (${hexVal})`,
+          title: tokenMode === "copy" ? `${name}: ${hexVal} (copy)` : `var(${name}) → ${hexVal}`,
+          onclick: () => {
+            if (disabled) return;
+            if (tokenMode === "bind") {
+              onChange?.(`var(${name})`);
+            } else {
+              applyParsed(hexVal);
+            }
+          },
+        },
+        h("span.cp-token-swatch", { style: { background: hexVal }, "aria-hidden": "true" }),
+        h("span.cp-token-name", {}, name),
+        h("span.cp-token-hex", {}, tokenMode === "copy" ? `${hexVal} copy` : hexVal));
+      }),
+    ),
+  );
+
+  const tabBtns = [
+    { id: "custom", label: "Custom" },
+    { id: "tokens", label: "Tokens" },
+  ].map(t => h("button.cp-tab-btn" + (activeTab === t.id ? ".on" : ""), {
+    type: "button",
+    role: "tab",
+    "aria-selected": String(activeTab === t.id),
+    "data-cp-tab": t.id,
+    onclick: () => {
+      activeTab = t.id;
+      if (pickerState) pickerState.tab = t.id;
+      for (const b of tabBtns) {
+        const on = b.getAttribute("data-cp-tab") === activeTab;
+        b.classList.toggle("on", on);
+        b.setAttribute("aria-selected", String(on));
+      }
+      customWrap.hidden = activeTab !== "custom";
+      tokensWrap.hidden = activeTab !== "tokens";
+    },
+  }, t.label));
+
+  return h("div.color-picker", { "data-component": "color-picker" },
+    header,
+    h("div.cp-tabs", { role: "tablist", "aria-label": "Color picker mode" }, ...tabBtns),
+    customWrap,
+    tokensWrap,
   );
 }

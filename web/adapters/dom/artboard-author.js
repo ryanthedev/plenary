@@ -52,7 +52,9 @@ function finish(doc, updates, peer) {
 }
 function change(doc, id, peer, patch, unlock = false) {
   const n = target(doc, id, unlock);
-  return finish(doc, [{ ...n, ...patch(n) }], peer);
+  const next = { ...n, ...patch(n) };
+  if (Object.hasOwn(next, "link") && next.link === undefined) delete next.link;
+  return finish(doc, [next], peer);
 }
 export const updateNodeLayout = (d, id, patch, p) =>
   change(d, id, p, (n) => {
@@ -63,6 +65,7 @@ export const updateNodeLayout = (d, id, patch, p) =>
 export const updateNodeStyle = (d, id, patch, p) => change(d, id, p, (n) => ({ style: { ...n.style, ...patch } }));
 export function updateNodeProps(d, id, patch, p) {
   const { text, link, label, icon, image, props, ...other } = patch;
+  const clearLink = Object.hasOwn(patch, "link") && (link === null || link === "" || link === undefined);
   return change(d, id, p, (n) => {
     const fields = {
       ...other,
@@ -74,7 +77,7 @@ export function updateNodeProps(d, id, patch, p) {
     const value = text ?? (n.type === "input" ? undefined : label);
     return {
       ...(value !== undefined ? { text: value } : {}),
-      ...(link !== undefined ? { link } : {}),
+      ...(clearLink ? { link: undefined } : link !== undefined ? { link } : {}),
       ...(Object.keys(fields).length ? { props: { ...n.props, ...fields } } : {}),
     };
   });

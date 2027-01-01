@@ -4,6 +4,7 @@
 export class N {
   constructor(type) { this.nodeType = type; this.parentNode = null; this.childNodes = []; }
   append(...ns) { for (const n of ns) { const x = n instanceof N ? n : new T(String(n)); x.parentNode?.removeChild(x); x.parentNode = this; this.childNodes.push(x); } }
+  appendChild(n) { this.append(n); return n; }
   prepend(...ns) { for (const n of ns.reverse()) { n.remove(); n.parentNode = this; this.childNodes.unshift(n); } }
   removeChild(n) { const i = this.childNodes.indexOf(n); if (i >= 0) this.childNodes.splice(i, 1); n.parentNode = null; }
   replaceChildren(...ns) { this.replaced = (this.replaced ?? 0) + 1; for (const c of [...this.childNodes]) this.removeChild(c); this.append(...ns); }
@@ -67,8 +68,8 @@ export function installPage() {
   for (const id of IDS) { byId[id] = new E(id === "picker" ? "input" : "div"); body.append(byId[id]); }
   const docL = {};
   const doc = {
-    body, documentElement: new E("html"), activeElement: null, visibilityState: "visible",
-    createElement: t => new E(t), createTextNode: t => new T(t),
+    body, documentElement: new E("html"), activeElement: null, visibilityState: "visible", defaultView: globalThis,
+    createElement: t => { const el = new E(t); el.ownerDocument = doc; return el; }, createTextNode: t => new T(t),
     querySelector: s => (s === ".main" ? main : s.startsWith("#") ? byId[s.slice(1)] ?? null : /^\[[\w-]+\]$/.test(s) ? body.all().find(e => e.hasAttribute?.(s.slice(1, -1))) ?? null : /^\.[\w-]+$/.test(s) ? body.all().find(e => e.classList?.contains(s.slice(1))) ?? null : null),
     addEventListener: (t, fn) => { (docL[t] ??= []).push(fn); },
     removeEventListener: (t, fn) => { docL[t] = (docL[t] ?? []).filter(f => f !== fn); },

@@ -324,6 +324,63 @@ export const ICONS = Object.freeze({
     ["path", { d: "M9.5 9.5a2.5 2.5 0 0 1 4.8.8c0 1.6-2.3 2.1-2.3 3.4" }],
     ["circle", { cx: 12, cy: 17, r: 0.75, fill: "currentColor" }],
   ],
+  artboard: [
+    ["rect", { x: 4, y: 4, width: 16, height: 16, rx: 2 }],
+    ["line", { x1: 4, y1: 9, x2: 20, y2: 9 }],
+    ["circle", { cx: 7, cy: 6.5, r: 0.7, fill: "currentColor" }],
+    ["circle", { cx: 9.5, cy: 6.5, r: 0.7, fill: "currentColor" }],
+  ],
+  tokens: [
+    ["circle", { cx: 8.5, cy: 8.5, r: 3.5 }],
+    ["circle", { cx: 15.5, cy: 8.5, r: 3.5 }],
+    ["circle", { cx: 12, cy: 15.5, r: 3.5 }],
+  ],
+  code: [
+    ["polyline", { points: "8 6 3 12 8 18" }],
+    ["polyline", { points: "16 6 21 12 16 18" }],
+    ["line", { x1: 14, y1: 4, x2: 10, y2: 20 }],
+  ],
+  component: [
+    ["path", { d: "M12 3l4 4-4 4-4-4 4-4z" }],
+    ["path", { d: "M17 8l4 4-4 4-4-4 4-4z" }],
+    ["path", { d: "M7 8l4 4-4 4-4-4 4-4z" }],
+    ["path", { d: "M12 13l4 4-4 4-4-4 4-4z" }],
+  ],
+  detach: [
+    ["path", { d: "M9 7H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4" }],
+    ["polyline", { points: "14 3 21 3 21 10" }],
+    ["line", { x1: 10, y1: 14, x2: 21, y2: 3 }],
+  ],
+  sliders: [
+    ["line", { x1: 4, y1: 7, x2: 20, y2: 7 }],
+    ["circle", { cx: 9, cy: 7, r: 2 }],
+    ["line", { x1: 4, y1: 12, x2: 20, y2: 12 }],
+    ["circle", { cx: 15, cy: 12, r: 2 }],
+    ["line", { x1: 4, y1: 17, x2: 20, y2: 17 }],
+    ["circle", { cx: 11, cy: 17, r: 2 }],
+  ],
+  mobile: [
+    ["rect", { x: 6.5, y: 3, width: 11, height: 18, rx: 2 }],
+    ["line", { x1: 11, y1: 17.5, x2: 13, y2: 17.5 }],
+  ],
+  tablet: [
+    ["rect", { x: 4.5, y: 3, width: 15, height: 18, rx: 2 }],
+    ["line", { x1: 11, y1: 17.5, x2: 13, y2: 17.5 }],
+  ],
+  desktop: [
+    ["rect", { x: 3, y: 4, width: 18, height: 12, rx: 2 }],
+    ["line", { x1: 8, y1: 20, x2: 16, y2: 20 }],
+    ["line", { x1: 12, y1: 16, x2: 12, y2: 20 }],
+  ],
+  slide: [
+    ["rect", { x: 3, y: 5, width: 18, height: 14, rx: 2 }],
+    ["line", { x1: 7, y1: 10, x2: 17, y2: 10 }],
+    ["line", { x1: 7, y1: 14, x2: 13, y2: 14 }],
+  ],
+  link: [
+    ["path", { d: "M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" }],
+    ["path", { d: "M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" }],
+  ],
 });
 
 function createSvgNode(tag) {

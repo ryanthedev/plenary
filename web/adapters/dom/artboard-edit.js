@@ -1,7 +1,8 @@
 // @ts-check
 import { artboardOf } from "../../../packages/core/artboard.js";
+import { makeElement } from "../../../packages/core/model.js";
 import { updateNodeProps } from "./artboard-author.js";
-import { mergeUiAst, nodeEditedFromBase } from "../../../packages/core/ui-ast.js";
+import { assertValidUiAst, mergeUiAst, nodeEditedFromBase } from "../../../packages/core/ui-ast.js";
 import { astHash, decodeAst, encodeAst } from "./artboard-blob.js";
 
 /** @typedef {import("../../../packages/core/ui-ast.js").UiAstDocument} Ast */
@@ -86,7 +87,7 @@ export function createAstWriter(session, recover) {
   });
 
   /** @param {Source} draft @param {Transform} transform */
-  async function commit(draft, transform, retry, replay, queued) {
+  async function commit(draft, transform, retry, replay) {
     const { id, base, hash } = draft;
     let local;
     for (;;) {
@@ -98,8 +99,8 @@ export function createAstWriter(session, recover) {
       const remoteHash = current.astSha256;
       const remote =
         remoteHash === hash ? base : await decodeAst(remoteHash, await session.fetchAstBytes(remoteHash));
-      if (queued && !retry && !replay && recent.get(id)?.hash === remoteHash && remoteHash !== hash)
-        return commit({ ...draft, base: remote, hash: remoteHash }, transform, false, false, false);
+      if (!retry && !replay && recent.get(id)?.hash === remoteHash && remoteHash !== hash)
+        return commit({ ...draft, base: remote, hash: remoteHash }, transform, false, false);
       local ??= transform(base, session.connection.client);
       const node = remote.nodes[draft.nodeId];
       if (pointer(id)?.astSha256 !== remoteHash) continue;
@@ -161,7 +162,7 @@ export function createAstWriter(session, recover) {
   /** @param {Source} draft @param {Transform} transform */
   function enqueue(draft, transform, retry = false, replay = false) {
     const previous = queues.get(draft.id);
-    const run = () => commit(draft, transform, retry, replay, !!previous);
+    const run = () => commit(draft, transform, retry, replay);
     const job = Promise.resolve(previous)
       .then(run, run)
       .catch((error) => {
@@ -175,5 +176,121 @@ export function createAstWriter(session, recover) {
     return job;
   }
   return enqueue;
+}
+
+/**
+ * Build a starter `ui-ast-v1` document that passes `assertValidUiAst`.
+ * @param {{ title?: string, width?: number, height?: number }} [opts]
+ * @returns {Ast}
+ */
+export function defaultStarterAst({ title = "UI Artboard", width = 390, height = 640 } = {}) {
+  const safeW = Number.isFinite(width) && width > 0 ? Math.round(width) : 390;
+  const safeH = Number.isFinite(height) && height > 0 ? Math.round(height) : 640;
+  const safeTitle = String(title || "UI Artboard").slice(0, 120);
+  /** @type {Ast} */
+  const ast = {
+    schema: "ui-ast-v1",
+    rootId: "root",
+    width: safeW,
+    height: safeH,
+    components: {},
+    nodes: {
+      root: {
+        id: "root",
+        type: "artboard",
+        name: safeTitle,
+        parentId: null,
+        orderKey: "a0",
+        layout: { display: "flex", direction: "column", gap: 16, padding: { top: 24, right: 24, bottom: 24, left: 24 } },
+        style: { background: "#ffffff" },
+      },
+      heading: {
+        id: "heading",
+        type: "text",
+        name: "Title",
+        parentId: "root",
+        orderKey: "a0",
+        text: safeTitle,
+        style: { color: "#18181B", typography: { size: 22, weight: 600 } },
+      },
+      card: {
+        id: "card",
+        type: "box",
+        name: "Card",
+        parentId: "root",
+        orderKey: "a1",
+        layout: { display: "flex", direction: "column", gap: 8, padding: { top: 16, right: 16, bottom: 16, left: 16 } },
+        style: { background: "#F2F0EB", radius: 12 },
+      },
+      body: {
+        id: "body",
+        type: "text",
+        name: "Subtitle",
+        parentId: "card",
+        orderKey: "a0",
+        text: "Edit this artboard with the Design Inspector.",
+        style: { color: "#52504A", typography: { size: 14, weight: 400 } },
+      },
+    },
+  };
+  assertValidUiAst(ast);
+  return ast;
+}
+
+/**
+ * Create a new `ui-ast-v1` UIArtboard: encode, hash, and upload the AST blob first,
+ * then insert one `image` element with `customData.artboard` (rev 1) in a single op.
+ * A failed upload adds no element and rejects.
+ * @param {any} session
+ * @param {{ title?: string, width?: number, height?: number, x?: number, y?: number, ast?: Ast }} [opts]
+ */
+export async function createUiArtboard(session, { title = "UI Artboard", width = 390, height = 640, x, y, ast: customAst } = {}) {
+  if (!session?.canWriteStream?.("board")) throw new Error("Board write access required");
+  const ast = customAst ?? defaultStarterAst({ title, width, height });
+  assertValidUiAst(ast);
+  const w = Number.isFinite(ast.width) && ast.width > 0 ? ast.width : width;
+  const h = Number.isFinite(ast.height) && ast.height > 0 ? ast.height : height;
+  const bytes = encodeAst(ast);
+  const astSha256 = await astHash(bytes);
+  const uploaded = await session.uploadBlob(astSha256, bytes, "application/octet-stream");
+  if (!uploaded) throw new Error("Artboard upload failed");
+  if (!session.canWriteStream("board")) throw new Error("Board write access required");
+
+  const board = session.eds.board;
+  const center = board.toWorld({ x: (board.size?.w ?? 800) / 2, y: (board.size?.h ?? 600) / 2 });
+  const px = Number.isFinite(x) ? x : Math.round(center.x - w / 2);
+  const py = Number.isFinite(y) ? y : Math.round(center.y - h / 2);
+  const pointer = {
+    kind: /** @type {const} */ ("ui-ast-v1"),
+    astSha256,
+    rev: 1,
+    width: w,
+    height: h,
+    title: String(title || "UI Artboard").slice(0, 120),
+  };
+  const el = makeElement("image", {
+    x: px,
+    y: py,
+    width: w,
+    height: h,
+    customData: {
+      layer: board.activeLayer,
+      z: board.doc.maxZ(board.activeLayer) + 1,
+      artboard: pointer,
+    },
+  });
+  if (session.connection?.fitsArtboardOp && !session.connection.fitsArtboardOp(el, pointer)) {
+    throw new Error("Artboard pointer exceeds 1 KiB");
+  }
+  let added = false;
+  const acted = session.act("board", ed => {
+    ed.transact(tx => {
+      tx.add(el);
+    });
+    ed.select([el.id]);
+    added = true;
+  });
+  if (!acted || !added) throw new Error("Board write access required");
+  return { id: el.id, ast, hash: astSha256, pointer };
 }
 export * from "./artboard-author.js";

@@ -650,6 +650,12 @@ function obstacleBoxes(doc, start, end) {
   return memo.boxes.filter((_, i) => memo.shapes[i] !== start && memo.shapes[i] !== end);
 }
 
+/**
+ * Everything about one end of an elbow that its route is worked out from.
+ * @param {{ point?: { x: number, y: number }, box?: { x: number, y: number, w: number, h: number }, side?: string | null, anchor?: { x: number, y: number } }} end
+ */
+const endKey = ({ point: p, box: b, side, anchor: a }) => [p?.x, p?.y, b?.x, b?.y, b?.w, b?.h, side, a?.x, a?.y];
+
 // Absolute points of a linear element, with bound ends snapped to their
 // shapes' outlines. Agents set only startBinding/endBinding; this does the rest.
 export function resolvedPoints(doc, el) {
@@ -657,9 +663,6 @@ export function resolvedPoints(doc, el) {
   if (el.type === "freedraw" || pts.length < 2) return pts;
   const s = el.startBinding && doc.get(el.startBinding.elementId), e = el.endBinding && doc.get(el.endBinding.elementId);
   if (el.elbowed) {   // right angles, routed from the ends (bound shapes, or the first/last points), around other shapes
-    const key = `${doc.rev}|${el.id}|${el.version}`;
-    const memo = (doc._elbow ??= new Map());
-    if (memo.get(el.id)?.key === key) return memo.get(el.id).pts.map(p => [...p]);
     const end = p => ({ point: { x: p[0], y: p[1] } });
     const elbowEnd = (shape, binding, fallbackPt) => {
       if (!shape) return end(fallbackPt);
@@ -669,10 +672,15 @@ export function resolvedPoints(doc, el) {
       const side = worldSide(shape, binding?.side);
       return side ? { box, side } : { box };
     };
-    const obstacles = obstacleBoxes(doc, s, e);
     const fromEnd = elbowEnd(s, el.startBinding, pts[0]);
     const toEnd = elbowEnd(e, el.endBinding, pts[pts.length - 1]);
-    const r = elbowRoute(fromEnd, toEnd, el.startBinding?.gap ?? el.endBinding?.gap ?? 6, obstacles);
+    const gap = el.startBinding?.gap ?? el.endBinding?.gap ?? 6;
+    // The ends are in the key as they are now, since a gesture may have moved one in place. What is between them is
+    // what was there at this revision.
+    const key = [doc.rev, el.id, el.version, el.startBinding?.elementId, el.endBinding?.elementId, gap, ...endKey(fromEnd), ...endKey(toEnd)].join("|");
+    const memo = (doc._elbow ??= new Map());
+    if (memo.get(el.id)?.key === key) return memo.get(el.id).pts.map(p => [...p]);
+    const r = elbowRoute(fromEnd, toEnd, gap, obstacleBoxes(doc, s, e));
     const out = r.points.map(p => [p.x, p.y]);
     memo.set(el.id, { key, pts: out });
     return out.map(p => [...p]);

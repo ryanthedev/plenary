@@ -2435,11 +2435,13 @@ function copyUnchanged(v, segments) {
  * @returns {UINode}
  */
 function copyUnchangedNode(node) {
+  /** @type {Record<string, unknown>} */
+  const fields = { ...node };
   /** @type {Record<string, any>} */
   const out = { id: node.id };
-  for (const k of Object.keys(node).sort()) {
+  for (const k of Object.keys(fields).sort()) {
     if (k === "id" || k === "provenance" || k === "commentAnchors") continue;
-    out[k] = copyUnchanged(/** @type {any} */ (node)[k], [k]);
+    out[k] = copyUnchanged(fields[k], [k]);
   }
   const anchors = mergeStringSet(node.commentAnchors, node.commentAnchors, node.commentAnchors);
   if (anchors !== undefined) out.commentAnchors = anchors;

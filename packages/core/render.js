@@ -78,7 +78,7 @@ function cachedOutline(el, stats) {
   return pts;
 }
 
-/** Routes of bound lines. Apart from geoCache: a route also depends on the document it was worked out in. */
+/** Routes of elbows and bound lines. Apart from geoCache: a route also depends on the document it was worked out in. */
 const routeCache = new WeakMap();
 // Everything besides the document's revision that a route is worked out from, as the elements are now: a gesture or a
 // test may have changed one in place. Compared item by item.
@@ -106,7 +106,8 @@ function cachedRoute(doc, el, stats) {
 }
 
 function cachedLinear(doc, el, stats) {
-  if (el.type !== "freedraw" && (el.startBinding?.elementId || el.endBinding?.elementId)) return cachedRoute(doc, el, stats);
+  // An elbow goes around other elements, even when neither of its ends is bound to one.
+  if (el.type !== "freedraw" && (el.elbowed || el.startBinding?.elementId || el.endBinding?.elementId)) return cachedRoute(doc, el, stats);
   const pLen = hashPoints(el.points);
   const h1 = _ptHash[0], h2 = _ptHash[1];
   const hit = geoCache.get(el);

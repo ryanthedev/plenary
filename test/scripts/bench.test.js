@@ -97,7 +97,7 @@ function assertReportShape(report) {
   expect(ui.styledPaint.displayItems).toBeGreaterThan(600);
   for (const op of ["coldPaint", "warmPan"]) {
     assertStats(ui.styledPaint[op]);
-    expect(ui.styledPaint.budgets[op]).toEqual({ hz60: ui.styledPaint[op].p95 <= 16.67, hz120: ui.styledPaint[op].p95 <= 8.33 });
+    expect(ui.styledPaint.budgets[op]).toEqual({ hz60: ui.styledPaint[op].p95 < 16.67, hz120: ui.styledPaint[op].p95 < 8.33 });
   }
   expect(ui.uiAst.map(r => r.nodes)).toEqual([50, 200, 500]);
   for (const r of ui.uiAst) {
@@ -166,9 +166,14 @@ describe("scripts/bench.js", () => {
     const slow = structuredClone(report);
     slow.uiPipelines.styledPaint.coldPaint.p95 = 9;
     slow.uiPipelines.uiAst[2].operations.emitHtmlCss.p50 = 6;
+    slow.uiPipelines.uiAst[2].operations.mergeUiAst.p95 = 8.33;      // a budget must be beaten, not met
+    slow.renderSpatial[2].editRepaint.p95 = 9.5;
+    slow.renderSpatial[2].budgets.editRepaint120Hz = false;
     const slowMd = formatMarkdown(slow, null);
-    expect(slowMd).toContain("- Styled cold paint: p95 9.000 ms > 8.33 ms");
-    expect(slowMd).toContain("- `emitHtmlCss`, 500 nodes: p50 6.000 ms > 5 ms");
+    expect(slowMd).toContain("- Styled cold paint: p95 9.000 ms, not under 8.33 ms");
+    expect(slowMd).toContain("- `emitHtmlCss`, 500 nodes: p50 6.000 ms, not under 5 ms");
+    expect(slowMd).toContain("- `mergeUiAst`, 500 nodes: p95 8.330 ms, not under 8.33 ms");
+    expect(slowMd).toContain("In this run its p95 was 9.500 ms: **over** the 120 Hz budget.");
   }, RUN_TIMEOUT_MS);
 
   test("CLI --quick --json --out exits 0 with valid JSON and markdown file", () => {

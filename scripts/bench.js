@@ -383,12 +383,12 @@ function benchCoreRender(quick) {
         speedupMean: meanSpeedup,
       },
       budgets: {
-        coldPaint60Hz: coldPaint.p95 <= BUDGET_60HZ_MS,
-        coldPaint120Hz: coldPaint.p95 <= BUDGET_120HZ_MS,
-        warmPan60Hz: warmPanZoom.p95 <= BUDGET_60HZ_MS,
-        warmPan120Hz: warmPanZoom.p95 <= BUDGET_120HZ_MS,
-        editRepaint60Hz: editRepaint.p95 <= BUDGET_60HZ_MS,
-        editRepaint120Hz: editRepaint.p95 <= BUDGET_120HZ_MS,
+        coldPaint60Hz: coldPaint.p95 < BUDGET_60HZ_MS,
+        coldPaint120Hz: coldPaint.p95 < BUDGET_120HZ_MS,
+        warmPan60Hz: warmPanZoom.p95 < BUDGET_60HZ_MS,
+        warmPan120Hz: warmPanZoom.p95 < BUDGET_120HZ_MS,
+        editRepaint60Hz: editRepaint.p95 < BUDGET_60HZ_MS,
+        editRepaint120Hz: editRepaint.p95 < BUDGET_120HZ_MS,
       },
     });
   }
@@ -723,7 +723,7 @@ function benchPresence(quick) {
       },
       pctOf120HzBudgetP50: Number(((stepMs.p50 / BUDGET_120HZ_MS) * 100).toFixed(2)),
       pctOf120HzBudgetP95: Number(((stepMs.p95 / BUDGET_120HZ_MS) * 100).toFixed(2)),
-      pass120Hz: stepMs.p95 <= BUDGET_120HZ_MS,
+      pass120Hz: stepMs.p95 < BUDGET_120HZ_MS,
     });
   }
 
@@ -898,14 +898,18 @@ function benchStyledPaint(quick) {
     paintScene(doc, { x: -(i % 12) * 3, y: -((i * 7) % 12) * 3, scale: STYLED_VIEW.scale }, LIGHT_THEME, { clip: VIEWPORT, stats });
     if (!isWarmup) visitedSum += stats.visited ?? 0;
   });
-  const budget = s => ({ hz60: s.p95 <= BUDGET_60HZ_MS, hz120: s.p95 <= BUDGET_120HZ_MS });
+  const budget = s => ({ hz60: s.p95 < BUDGET_60HZ_MS, hz120: s.p95 < BUDGET_120HZ_MS });
   return {
     styledElements, clippingFrames: frames, displayItems, avgVisited: Math.round(visitedSum / iters),
     coldPaint: cold, warmPan: warm, budgets: { coldPaint: budget(cold), warmPan: budget(warm) },
   };
 }
 
-/** A valid UI-AST of exactly `count` nodes: an artboard of sections of cards, with a component instance every 25 nodes. */
+/**
+ * A valid UI-AST of exactly `count` nodes: an artboard of sections of cards, with a component instance every 25 nodes.
+ * @param {number} count
+ * @returns {import("../packages/core/ui-ast.js").UiAstDocument}
+ */
 function generateUiAst(count) {
   const keys = generateNKeysBetween(null, null, count);
   /** @type {Record<string, any>} */
@@ -960,7 +964,7 @@ function editUiAst(ast, every, actor, lamport) {
 
 function benchUiAst(quick) {
   return [50, 200, 500].map(nodes => {
-    const ast = /** @type {any} */ (generateUiAst(nodes));
+    const ast = generateUiAst(nodes);
     const check = validateUiAst(ast);
     if (!check.ok || Object.keys(ast.nodes).length !== nodes) throw new Error(`Invalid UI-AST benchmark input: ${check.errors.join("; ")}`);
     const local = editUiAst(ast, 3, "human", 2), remote = editUiAst(ast, 4, "ai", 3);
@@ -1137,7 +1141,7 @@ function formatUiPipelines({ styledPaint, uiAst, layoutChanges: layouts, layoutC
     `| Nodes | Operation ${UI_COLUMNS[0]} 120 Hz (8.33 ms) |`, `| ---: | :--- ${UI_COLUMNS[1]} :---: |`,
   ];
   for (const { nodes, operations } of uiAst) for (const [name, s] of Object.entries(operations)) {
-    lines.push(`| ${nodes} | \`${name}\` | ${statCells(s)} | ${badge(s.p95 <= BUDGET_120HZ_MS)} |`);
+    lines.push(`| ${nodes} | \`${name}\` | ${statCells(s)} | ${badge(s.p95 < BUDGET_120HZ_MS)} |`);
   }
   lines.push(
     "", "### Layout", "",
@@ -1151,7 +1155,7 @@ function formatUiPipelines({ styledPaint, uiAst, layoutChanges: layouts, layoutC
 /** Every absolute target of sections 1 and 5 that this run missed, in words. */
 function missedTargets({ renderSpatial, uiPipelines }) {
   const missed = [];
-  const within = (name, s, pct, limit) => { if (s[pct] > limit) missed.push(`${name}: ${pct} ${fmtMs(s[pct])} > ${limit} ms`); };
+  const within = (name, s, pct, limit) => { if (!(s[pct] < limit)) missed.push(`${name}: ${pct} ${fmtMs(s[pct])}, not under ${limit} ms`); };
   for (const r of renderSpatial) {
     const scale = `${r.elements.toLocaleString("en-US")} elements`;
     within(`Cold paint, ${scale}`, r.coldPaint, "p95", BUDGET_120HZ_MS);
@@ -1254,7 +1258,7 @@ export function formatMarkdown(report, baseline = readBaseline()) {
     "",
     "## 1. Core Render & Spatial Index",
     "",
-    `Deterministic mixed-element boards (rectangles, ellipses, diamonds, bound & unbound arrows, container & standalone text labels, frames, pressure freedraw) rendered into a \`${VIEWPORT.w}×${VIEWPORT.h}\` viewport. Frame budgets: **60 Hz = ${BUDGET_60HZ_MS} ms**, **120 Hz = ${BUDGET_120HZ_MS} ms** (evaluated at **p95**). Cells marked \`—\` for p99 indicate sample size \`n < 100\`.`,
+    `Deterministic mixed-element boards (rectangles, ellipses, diamonds, bound & unbound arrows, container & standalone text labels, frames, pressure freedraw) rendered into a \`${VIEWPORT.w}×${VIEWPORT.h}\` viewport. Frame budgets: **60 Hz = ${BUDGET_60HZ_MS} ms**, **120 Hz = ${BUDGET_120HZ_MS} ms** (**p95** must be under it). Cells marked \`—\` for p99 indicate sample size \`n < 100\`.`,
     "",
     "### Paint & Repaint Latency",
     "",
@@ -1275,7 +1279,7 @@ export function formatMarkdown(report, baseline = readBaseline()) {
 
   lines.push(
     "",
-    "> **Note on 25,000-element 1-element edit repaint**: `Doc.apply()` patches in-place edits directly into `doc._sorted` and records a bounded dirty-edit log, letting `SpatialIndex` update only the modified element (with the labels and arrows bound to it, and any elbow routes it may block) instead of rebuilding all 25,000 elements. Single-edit repaints now track warm pan/zoom latency and stay well inside the 120 Hz budget.",
+    `> **Note on 25,000-element 1-element edit repaint**: \`Doc.apply()\` patches in-place edits directly into \`doc._sorted\` and records a bounded dirty-edit log, letting \`SpatialIndex\` update only the modified element (with the labels and arrows bound to it, and any elbow routes it may block) instead of rebuilding all 25,000 elements. In this run its p95 was ${fmtMs(r25k.editRepaint.p95)}: ${r25k.budgets.editRepaint120Hz ? "inside" : "**over**"} the 120 Hz budget.`,
     "",
     "### Spatial `hitTest` vs Linear Scan",
     "",

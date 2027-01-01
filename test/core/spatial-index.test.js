@@ -20,9 +20,12 @@ const edit = (doc, id, patch) => {
 const idsAt = (index, x0, y0, x1, y1) => index.queryRect(x0, y0, x1, y1).map(e => e.id);
 const sortedEntries = map => [...map].map(([id, list]) => [id, [...list].sort((a, b) => a - b)]).sort(([a], [b]) => (a < b ? -1 : 1));
 
-/** A patched index must answer everything a new one would. */
+/** The same board as a new document: no route, obstacle or index that `doc` has cached can answer for it. */
+const rebuilt = doc => new Doc(structuredClone(doc.toScene()));
+
+/** A patched index must answer everything one built for a new document would. */
 function expectFresh(doc) {
-  const patched = spatialIndex(doc), fresh = new SpatialIndex(doc);
+  const patched = spatialIndex(doc), fresh = new SpatialIndex(rebuilt(doc));
   expect([...patched.elCells]).toEqual([...fresh.elCells]);
   expect([...patched.always].sort((a, b) => a - b)).toEqual(fresh.always);
   expect(sortedEntries(patched.boundArrows)).toEqual(sortedEntries(fresh.boundArrows));
@@ -83,6 +86,38 @@ describe("bound arrows in the grid", () => {
     const route = drawnPoints(doc, doc.get("ab"));
     expect(route).not.toEqual(before);
     for (const [x, y] of route) expect(idsAt(spatialIndex(doc), x, y, x, y)).toContain("ab");
+    expectFresh(doc);
+  });
+
+  test("several edits replayed at once leave no trace of the steps between them", () => {
+    const wall = { width: 120, height: 1400 };
+    const doc = new Doc({ elements: [shape("a", 0, 0), shape("b", 1400, 0), shape("wall", 600, 2000, wall), arrow("bound", "a", "b", { elbowed: true }),
+      arrow("free", null, null, { elbowed: true, x: 0, y: 200, points: [[0, 0], [1400, 0]] })] });
+    spatialIndex(doc);
+    edit(doc, "wall", { y: -700 });
+    edit(doc, "bound", { strokeWidth: 4 });
+    edit(doc, "b", { x: 1500 });
+    edit(doc, "wall", { y: 2000 });
+    const live = doc.visible().map(e => e.version);
+    spatialIndex(doc);
+    expect(doc.visible().map(e => e.version)).toEqual(live);
+    expect(doc.visible().every(e => e === doc.get(e.id))).toBe(true);
+    const fresh = rebuilt(doc);
+    for (const id of ["bound", "free"]) expect(drawnPoints(doc, doc.get(id))).toEqual(drawnPoints(fresh, fresh.get(id)));
+    expectFresh(doc);
+  });
+
+  test("an element that becomes a line, or stops being one, is looked for in the right place", () => {
+    const doc = new Doc({ elements: [shape("a", 0, 0), arrow("ab", "a", null), shape("top", 0, 0)] });
+    const index = spatialIndex(doc), below = () => index.querySurfacesBelow("top", 0, 0, 50, 50)?.map(e => e.id);
+    expect(below()).toEqual(["a"]);
+    edit(doc, "ab", { type: "rectangle", width: 50, height: 50 });
+    expect(spatialIndex(doc)).toBe(index);
+    expect(below()).toEqual(["a", "ab"]);
+    expectFresh(doc);
+    edit(doc, "ab", { type: "arrow" });
+    spatialIndex(doc);
+    expect(below()).toEqual(["a"]);
     expectFresh(doc);
   });
 

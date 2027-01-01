@@ -108,12 +108,23 @@ describe("bound arrows", () => {
     }
   });
 
-  test("a shape changed in place moves a straight arrow, and a direct paintElement gives what the scene gives", () => {
+  test("an elbow with two free ends is routed anew around what moves into its way", () => {
+    const free = { ...arrow("free", "a", "b", { elbowed: true, x: 50, y: 400, points: [[0, 0], [600, 0]] }), startBinding: null, endBinding: null };
+    const doc = new Doc({ elements: [shape("wall", 300, 1200, { height: 300 }), free] });
+    const route = () => JSON.stringify(paintScene(doc, VIEW, THEMES.light, { clip: CLIP }).filter(it => it.id === "free"));
+    const straight = route();
+    edit(doc, "wall", { y: 250 });
+    expect(route()).not.toBe(straight);
+    expectUncachedParity(doc);
+    paintsLikeNew(doc, ["free"]);
+    edit(doc, "wall", { y: 1200 });
+    expect(route()).toBe(straight);
+  });
+
+  test("a shape changed in place moves its arrows, and a direct paintElement gives what the scene gives", () => {
     const doc = board();
     paintScene(doc, VIEW, THEMES.light);
     doc.get("b").x += 60;
-    paintsLikeNew(doc, ["straight"]);
-    doc.rev++;                                                      // elbows are memoized by revision (geometry.js)
     paintsLikeNew(doc, ["straight", "elbow"]);
   });
 

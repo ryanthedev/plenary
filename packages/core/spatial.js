@@ -31,9 +31,9 @@ const isElbow = el => !!el.elbowed && isLinear(el) && el.type !== "freedraw";
 /** Is the line drawn along a route worked out from other elements, rather than through its stored points? */
 const isRouted = el => isElbow(el) || (isLinear(el) && !!(el.startBinding?.elementId || el.endBinding?.elementId));
 
-// What an element is to the index: a surface that may lie behind text, and a shape that elbows route around.
-const SURFACE = 1, OBSTACLE = 2;
-const kindOf = el => (el.type === "text" || isLinear(el) ? 0 : isObstacle(el) ? SURFACE | OBSTACLE : SURFACE);
+// What an element is to the index: a surface that may lie behind text, a shape that elbows route around, and a line.
+const SURFACE = 1, OBSTACLE = 2, LINE = 4;
+const kindOf = el => (isLinear(el) ? LINE : el.type === "text" ? 0 : isObstacle(el) ? SURFACE | OBSTACLE : SURFACE);
 
 /**
  * Compute cell bounds `[c0x, c1x, c0y, c1y]` into `out` at `offset`, or write sentinel `[1, 0, 0, 0]`
@@ -122,16 +122,78 @@ function toCells(x0, y0, x1, y1, cellSize, out, off) {
 
 const _tmpRange = new Int32Array(4);
 
+/** Which elements are in which cell, and which are too large (or too broken) for cells. */
+class CellGrid {
+  /** The cells of a board are mostly next to each other: an array over them is much faster to fill than a Map. */
+  constructor(left, top, wide, high) {
+    this.left = left; this.top = top; this.wide = wide; this.high = high;
+    /** @type {(number | number[] | undefined)[]} by column then row: one index, or several */
+    this.near = new Array(wide * high).fill(undefined);
+    /** @type {Map<number | string, number | number[]>} packed cell key -> the same, for cells outside `near` */
+    this.far = new Map();
+    /** @type {number[]} indices of elements that every query visits */
+    this.always = [];
+  }
+
+  /** What is listed in a cell: nothing, one index, or several. */
+  at(cx, cy) {
+    const x = cx - this.left, y = cy - this.top;
+    return x >= 0 && x < this.wide && y >= 0 && y < this.high ? this.near[x * this.high + y] : this.far.get(cellKey(cx, cy));
+  }
+
+  /** @param {number} cx @param {number} cy @param {number | number[] | undefined} entry */
+  _set(cx, cy, entry) {
+    const x = cx - this.left, y = cy - this.top;
+    if (x >= 0 && x < this.wide && y >= 0 && y < this.high) this.near[x * this.high + y] = entry;
+    else if (entry === undefined) this.far.delete(cellKey(cx, cy));
+    else this.far.set(cellKey(cx, cy), entry);
+  }
+
+  /** List element `idx` in each cell of its range at `cells[off]`, or in `always` when that is the sentinel. */
+  insert(idx, cells, off) {
+    const c0x = cells[off], c1x = cells[off + 1], c0y = cells[off + 2], c1y = cells[off + 3];
+    if (c0x > c1x) { this.always.push(idx); return; }
+    for (let cx = c0x; cx <= c1x; cx++) {
+      for (let cy = c0y; cy <= c1y; cy++) {
+        const cur = this.at(cx, cy);
+        if (cur === undefined) this._set(cx, cy, idx);
+        else if (typeof cur === "number") this._set(cx, cy, [cur, idx]);
+        else cur.push(idx);
+      }
+    }
+  }
+
+  /** Undo `insert` with the same range. */
+  remove(idx, cells, off) {
+    const c0x = cells[off], c1x = cells[off + 1], c0y = cells[off + 2], c1y = cells[off + 3];
+    if (c0x > c1x) { dropFrom(this.always, idx); return; }
+    for (let cx = c0x; cx <= c1x; cx++) {
+      for (let cy = c0y; cy <= c1y; cy++) {
+        const cur = this.at(cx, cy);
+        if (cur === idx) this._set(cx, cy, undefined);
+        else if (Array.isArray(cur)) {
+          dropFrom(cur, idx);
+          if (cur.length === 1) this._set(cx, cy, cur[0]);
+        }
+      }
+    }
+  }
+}
+
+/** Remove `idx` from an unordered list. */
+function dropFrom(list, idx) {
+  const pos = list.indexOf(idx);
+  if (pos < 0) return;
+  const last = list.pop();
+  if (pos < list.length) list[pos] = last;
+}
+
 export class SpatialIndex {
   /** @param {import("./doc.js").Doc} doc @param {number} [cellSize] */
   constructor(doc, cellSize = DEFAULT_CELL_SIZE) {
     this.cellSize = cellSize;
     this.elements = doc.visible();
     const n = this.elements.length;
-    /** @type {Map<number | string, number | number[]>} packed cell key -> single index or array of indices, for cells outside `_grid` */
-    this.cells = new Map();
-    /** Indices of elements too large for the grid, and of labels on lines (always visited). */
-    this.always = [];
     /** Flat per-element cell bounds `[c0x, c1x, c0y, c1y]` (`c0x > c1x` means in `always`). */
     this.elCells = new Int32Array(n * 4);
     /** @type {Map<string, number | number[]>} container shape id -> single label index or array of label indices */
@@ -159,53 +221,29 @@ export class SpatialIndex {
       this._kinds[i] = kindOf(el);
       if (isRouted(el)) this._linkArrow(i, el);
       const off = i * 4;
-      if (!writeCellRange(doc, el, cellSize, this.elCells, off)) {
-        this.always.push(i);
-        continue;
-      }
+      if (!writeCellRange(doc, el, cellSize, this.elCells, off)) continue;
       left = Math.min(left, this.elCells[off]); right = Math.max(right, this.elCells[off + 1]);
       top = Math.min(top, this.elCells[off + 2]); bottom = Math.max(bottom, this.elCells[off + 3]);
     }
 
-    // The cells of a board are mostly next to each other: an array over them is much faster to fill than a Map.
     const wide = right - left + 1, high = bottom - top + 1;
     const dense = wide > 0 && wide * high <= Math.max(1024, n * 4);
-    this._left = left; this._top = top;
-    this._wide = dense ? wide : 0;
-    this._high = dense ? high : 0;
-    /** @type {(number | number[] | undefined)[]} what `cells` holds, by column then row, for the cells the board covered when built */
-    this._grid = new Array(this._wide * this._high).fill(undefined);
-    for (let i = 0; i < n; i++) this._insert(i);
+    const grid = () => new CellGrid(left, top, dense ? wide : 0, dense ? high : 0);
+    /** Lines have a grid of their own, so that looking for surfaces never comes across one. */
+    this._lines = grid();
+    this._others = grid();
+    for (let i = 0; i < n; i++) this._gridOf(this._kinds[i]).insert(i, this.elCells, i * 4);
   }
+
+  _gridOf(kind) { return kind & LINE ? this._lines : this._others; }
+
+  /** Indices of elements too large for the grid, and of labels on lines (always visited), in paint order. */
+  get always() { return [...this._others.always, ...this._lines.always].sort((a, b) => a - b); }
 
   /** How many cells list an element. */
-  get cellCount() { return this.cells.size + this._grid.filter(entry => entry !== undefined).length; }
-
-  /** What is listed in a cell: nothing, one index, or several. */
-  _cell(cx, cy) {
-    const x = cx - this._left, y = cy - this._top;
-    return x >= 0 && x < this._wide && y >= 0 && y < this._high ? this._grid[x * this._high + y] : this.cells.get(cellKey(cx, cy));
-  }
-
-  /** @param {number} cx @param {number} cy @param {number | number[] | undefined} entry */
-  _setCell(cx, cy, entry) {
-    const x = cx - this._left, y = cy - this._top;
-    if (x >= 0 && x < this._wide && y >= 0 && y < this._high) this._grid[x * this._high + y] = entry;
-    else if (entry === undefined) this.cells.delete(cellKey(cx, cy));
-    else this.cells.set(cellKey(cx, cy), entry);
-  }
-
-  /** List element `idx` in each of its cells. */
-  _insert(idx) {
-    const off = idx * 4, c1x = this.elCells[off + 1], c0y = this.elCells[off + 2], c1y = this.elCells[off + 3];
-    for (let cx = this.elCells[off]; cx <= c1x; cx++) {
-      for (let cy = c0y; cy <= c1y; cy++) {
-        const cur = this._cell(cx, cy);
-        if (cur === undefined) this._setCell(cx, cy, idx);
-        else if (typeof cur === "number") this._setCell(cx, cy, [cur, idx]);
-        else cur.push(idx);
-      }
-    }
+  get cellCount() {
+    const { near, far } = this._lines;
+    return this._others.near.filter((entry, i) => (entry ?? near[i]) !== undefined).length + new Set([...this._others.far.keys(), ...far.keys()]).size;
   }
 
   /** List the arrow at `idx` under the elements it is bound to now, and no longer under those it was. */
@@ -237,62 +275,30 @@ export class SpatialIndex {
 
   /** `patch`, but for elbows: returns whether the edit may have rerouted them. */
   _patchBound(doc, idx, el) {
-    const kind = kindOf(el), obstacle = ((kind | this._kinds[idx]) & OBSTACLE) !== 0;
+    const was = this._kinds[idx], kind = kindOf(el);
     this.elements[idx] = el;
     this._kinds[idx] = kind;
     if (isRouted(el) || this._arrowEnds.has(idx) || this._elbows.has(idx)) this._linkArrow(idx, el);
-    this._updateOne(doc, idx, el);
+    this._updateOne(doc, idx, el, was);
     const lbls = this.containerLabels.get(el.id);
     if (typeof lbls === "number") this._updateOne(doc, lbls, this.elements[lbls]);
     else if (lbls) for (const i of lbls) this._updateOne(doc, i, this.elements[i]);
     for (const i of this.boundArrows.get(el.id) ?? []) this._updateOne(doc, i, this.elements[i]);
-    return obstacle;
+    return ((kind | was) & OBSTACLE) !== 0;
   }
 
   _rerouteElbows(doc) {
     for (const i of this._elbows) this._updateOne(doc, i, this.elements[i]);
   }
 
-  _updateOne(doc, idx, el) {
-    const off = idx * 4;
-    const oc0x = this.elCells[off], oc1x = this.elCells[off + 1];
-    const oc0y = this.elCells[off + 2], oc1y = this.elCells[off + 3];
-    const inGrid = writeCellRange(doc, el, this.cellSize, _tmpRange, 0);
-    const nc0x = _tmpRange[0], nc1x = _tmpRange[1], nc0y = _tmpRange[2], nc1y = _tmpRange[3];
-    if (oc0x === nc0x && oc1x === nc1x && oc0y === nc0y && oc1y === nc1y) return;
-
-    // Remove from old cells / always.
-    if (oc0x > oc1x) {
-      const pos = this.always.indexOf(idx);
-      if (pos >= 0) {
-        const last = this.always.pop();
-        if (pos < this.always.length) this.always[pos] = last;
-      }
-    } else {
-      for (let cx = oc0x; cx <= oc1x; cx++) {
-        for (let cy = oc0y; cy <= oc1y; cy++) {
-          const cur = this._cell(cx, cy);
-          if (cur === undefined) continue;
-          if (typeof cur === "number") {
-            if (cur === idx) this._setCell(cx, cy, undefined);
-          } else {
-            const pos = cur.indexOf(idx);
-            if (pos >= 0) {
-              const last = cur.pop();
-              if (pos < cur.length) cur[pos] = last;
-              if (cur.length === 0) this._setCell(cx, cy, undefined);
-              else if (cur.length === 1) this._setCell(cx, cy, cur[0]);
-            }
-          }
-        }
-      }
-    }
-
-    // Insert into new cells / always.
-    this.elCells[off] = nc0x; this.elCells[off + 1] = nc1x;
-    this.elCells[off + 2] = nc0y; this.elCells[off + 3] = nc1y;
-    if (inGrid) this._insert(idx);
-    else this.always.push(idx);
+  /** Work out the cells of element `idx` again. `was` is its kind when it was last listed. */
+  _updateOne(doc, idx, el, was = this._kinds[idx]) {
+    const off = idx * 4, cells = this.elCells, from = this._gridOf(was), to = this._gridOf(this._kinds[idx]);
+    writeCellRange(doc, el, this.cellSize, _tmpRange, 0);
+    if (from === to && cells[off] === _tmpRange[0] && cells[off + 1] === _tmpRange[1] && cells[off + 2] === _tmpRange[2] && cells[off + 3] === _tmpRange[3]) return;
+    from.remove(idx, cells, off);
+    cells.set(_tmpRange, off);
+    to.insert(idx, cells, off);
   }
 
   /**
@@ -306,7 +312,7 @@ export class SpatialIndex {
     const c0x = Math.max(-INT32_LIMIT, Math.floor(x0 / cs)), c1x = Math.min(INT32_LIMIT, Math.floor(x1 / cs));
     const c0y = Math.max(-INT32_LIMIT, Math.floor(y0 / cs)), c1y = Math.min(INT32_LIMIT, Math.floor(y1 / cs));
     // If the query itself spans a huge number of cells, a linear scan is cheaper than cell hashing.
-    if (!(c0x <= c1x && c0y <= c1y)) return this.always.slice().sort((a, b) => a - b).map(i => this.elements[i]);
+    if (!(c0x <= c1x && c0y <= c1y)) return this.always.map(i => this.elements[i]);
     if ((c1x - c0x + 1) * (c1y - c0y + 1) > 1024) return this.elements;
     let stamp = ++this._stamp;
     if (stamp === 0xffffffff) {
@@ -315,22 +321,23 @@ export class SpatialIndex {
     }
     const seen = this._seen;
     const indices = [];
-    const always = this.always;
-    for (let i = 0; i < always.length; i++) {
-      const idx = always[i];
-      seen[idx] = stamp;
-      indices.push(idx);
-    }
-    for (let cx = c0x; cx <= c1x; cx++) {
-      for (let cy = c0y; cy <= c1y; cy++) {
-        const cur = this._cell(cx, cy);
-        if (cur === undefined) continue;
-        if (typeof cur === "number") {
-          if (seen[cur] !== stamp) { seen[cur] = stamp; indices.push(cur); }
-        } else {
-          for (let j = 0; j < cur.length; j++) {
-            const idx = cur[j];
-            if (seen[idx] !== stamp) { seen[idx] = stamp; indices.push(idx); }
+    for (const grid of [this._others, this._lines]) {
+      const always = grid.always;
+      for (let i = 0; i < always.length; i++) {
+        seen[always[i]] = stamp;
+        indices.push(always[i]);
+      }
+      for (let cx = c0x; cx <= c1x; cx++) {
+        for (let cy = c0y; cy <= c1y; cy++) {
+          const cur = grid.at(cx, cy);
+          if (cur === undefined) continue;
+          if (typeof cur === "number") {
+            if (seen[cur] !== stamp) { seen[cur] = stamp; indices.push(cur); }
+          } else {
+            for (let j = 0; j < cur.length; j++) {
+              const idx = cur[j];
+              if (seen[idx] !== stamp) { seen[idx] = stamp; indices.push(idx); }
+            }
           }
         }
       }
@@ -344,7 +351,7 @@ export class SpatialIndex {
 
   /**
    * The elements that may paint a surface behind element `id` within `[x0, y0, x1, y1]`: those below it in paint order,
-   * bottom first, without text and lines. Null when there are none, or when `id` itself is not there.
+   * bottom first, without text. Lines are not even looked at, so `id` can't be one. Null when there are none, or when `id` itself is not there.
    */
   querySurfacesBelow(id, x0, y0, x1, y1) {
     const cs = this.cellSize, els = this.elements, kinds = this._kinds;
@@ -358,9 +365,9 @@ export class SpatialIndex {
     };
     if ((c1x - c0x + 1) * (c1y - c0y + 1) > 1024) for (let i = 0; i < els.length; i++) take(i);
     else {
-      for (const i of this.always) take(i);
+      for (const i of this._others.always) take(i);
       for (let cx = c0x; cx <= c1x; cx++) for (let cy = c0y; cy <= c1y; cy++) {
-        const cur = this._cell(cx, cy);
+        const cur = this._others.at(cx, cy);
         if (typeof cur === "number") take(cur);
         else if (cur) for (const i of cur) take(i);
       }
@@ -392,11 +399,12 @@ export function spatialIndex(doc, cellSize = DEFAULT_CELL_SIZE) {
       edits[edits.length - 1].rev === doc.rev
     ) {
       const idx = entry.index;
+      // `idx.elements` is the document's own list, and already current: an element edited twice must not go back to its
+      // first edit, and nothing may be worked out from a state between two edits.
+      const touched = new Set();
+      for (let i = 0; i < edits.length; i++) if (edits[i].rev > entry.rev) touched.add(edits[i].idx);
       let reroute = false;
-      for (let i = 0; i < edits.length; i++) {
-        const e = edits[i];
-        if (e.rev > entry.rev && idx._patchBound(doc, e.idx, e.el)) reroute = true;
-      }
+      for (const i of touched) if (idx._patchBound(doc, i, idx.elements[i])) reroute = true;
       if (reroute) idx._rerouteElbows(doc);
       entry.rev = doc.rev;
       return idx;

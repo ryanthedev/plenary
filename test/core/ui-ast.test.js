@@ -14,6 +14,7 @@ import {
   getOrderedChildren,
 } from "../../packages/core/ui-ast.js";
 import { ICONS } from "../../packages/core/vector-path.js";
+import * as api from "../../packages/core/ui-ast.js";
 import { isValidSvgPath } from "../../packages/core/ui-ast.js";
 import { emitHtmlCss, emitReactTailwind, validateToken, isValidCssShadow } from "../../packages/core/ui-ast-emit.js";
 
@@ -1253,6 +1254,10 @@ describe("UI-AST v1: deterministic emission & end-to-end production workflow", (
       "../../packages/core/icon-registry.js",
       "../../packages/core/fractional-index.js",
       "../../packages/core/ui-ast.js",
+      "../../packages/core/ui-ast-validate.js",
+      "../../packages/core/ui-ast-resolve.js",
+      "../../packages/core/ui-ast-merge.js",
+      "../../packages/core/artboard.js",
       "../../packages/core/ui-ast-emit.js",
     ];
     for (const rel of files) {
@@ -1260,7 +1265,7 @@ describe("UI-AST v1: deterministic emission & end-to-end production workflow", (
       const raw = readFileSync(path, "utf8");
       const noComments = raw.replace(/\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "");
       for (const [, spec] of noComments.matchAll(/(?:import|export)[^"']*from\s*["']([^"']+)["']/g)) {
-        expect([rel, spec].join(" ")).toMatch(/ \.\/(fractional-index|ui-ast|icon-registry)\.js$/);
+        expect([rel, spec].join(" ")).toMatch(/ \.\/(fractional-index|ui-ast|ui-ast-validate|ui-ast-resolve|ui-ast-merge|artboard|icon-registry)\.js$/);
       }
       // Strip string literals and check for any forbidden host global identifier or call
       const codeOnly = noComments.replace(/(["'`])(?:\\.|(?!\1)[^\\])*\1/g, '""');
@@ -1380,4 +1385,78 @@ test("shadow lists preserve functional colors and reject malformed or unsafe tok
     expect(isValidCssShadow(card + suffix)).toBe(false);
     expect(() => validateToken("--card", card + suffix)).toThrow();
   }
+});
+
+test("UI-AST facade exposes exactly the supported runtime API", () => {
+  expect(Object.keys(api).sort()).toEqual([
+    "ALLOWED_CONTAINER_TAGS",
+    "ALLOWED_INPUT_TYPES",
+    "ALLOWED_TEXT_TAGS",
+    "CONTAINER_NODE_TYPES",
+    "MAX_TREE_DEPTH",
+    "NODE_TYPES",
+    "PRIMITIVE_TYPES",
+    "UI_AST_SCHEMA",
+    "assertValidUiAst",
+    "buildChildrenMap",
+    "canonicalJson",
+    "createComponentFromNode",
+    "deleteComponentVariant",
+    "detachInstance",
+    "getOrderedChildren",
+    "instantiateComponent",
+    "isContainerNodeType",
+    "isIconName",
+    "isNodeLocked",
+    "isValidCssColor",
+    "isValidCssFill",
+    "isValidCssLength",
+    "isValidCssShadow",
+    "isValidImageSrc",
+    "isValidLink",
+    "isValidSvgPath",
+    "isValidTokenName",
+    "mergeNodePatch",
+    "mergePatchObject",
+    "mergeUiAst",
+    "nodeEditedFromBase",
+    "resolveUiAst",
+    "upsertComponentVariant",
+    "validateUiAst",
+  ]);
+});
+
+test("container types are frozen and match only the six container strings", () => {
+  const types = ["artboard", "box", "grid", "button", "badge", "table"];
+  expect(Object.isFrozen(api.CONTAINER_NODE_TYPES)).toBe(true);
+  expect(api.CONTAINER_NODE_TYPES).toEqual(types);
+  for (const type of [...api.NODE_TYPES, "other", null, ["box"]]) {
+    expect(api.isContainerNodeType(type)).toBe(types.includes(type));
+  }
+});
+
+test("locks include ancestors and stop at missing nodes or cycles", () => {
+  const ast = makeBaseDoc();
+  ast.nodes.child = { ...ast.nodes.root, id: "child", parentId: "root" };
+  expect(api.isNodeLocked(undefined, "child")).toBe(false);
+  expect(api.isNodeLocked(ast, "missing")).toBe(false);
+  expect(api.isNodeLocked(ast, "child")).toBe(false);
+  ast.nodes.root.parentId = "child";
+  expect(api.isNodeLocked(ast, "child")).toBe(false);
+  ast.nodes.root.provenance = { lockedByUser: true };
+  expect(api.isNodeLocked(ast, "root")).toBe(true);
+  expect(api.isNodeLocked(ast, "child")).toBe(true);
+});
+
+test("node patches merge nested objects, replace scalar fields and leave inputs intact", () => {
+  const node = { ...makeBaseDoc().nodes.root, text: "before", visible: true, link: "#back",
+    style: { typography: { fontSize: 12 } }, layout: { padding: { top: 2 } }, props: { a: 1 } };
+  const patch = { text: "", visible: false, link: "#frame=x",
+    style: { typography: { fontWeight: 600 } }, layout: { padding: { left: 3 } }, props: { b: 2 } };
+  const before = structuredClone([node, patch]);
+  expect(api.mergeNodePatch(node, patch)).toEqual({ ...node, ...patch,
+    style: { typography: { fontSize: 12, fontWeight: 600 } }, layout: { padding: { top: 2, left: 3 } },
+    props: { a: 1, b: 2 } });
+  expect(api.mergeNodePatch(node, Object.fromEntries(Object.keys(patch).map(k => [k, undefined])))).toEqual(node);
+  expect([node, patch]).toEqual(before);
 });

@@ -26,6 +26,7 @@ function assertReportShape(report) {
   expect(typeof report.meta.platform).toBe("string");
   expect(typeof report.meta.arch).toBe("string");
   expect(typeof report.meta.bunVersion).toBe("string");
+  expect(Number.isFinite(report.meta.loadAverage)).toBe(true);
   expect(typeof report.meta.timestamp).toBe("string");
   expect(Number.isFinite(report.meta.totalDurationMs)).toBe(true);
   expect(Number.isFinite(report.meta.memory.rssDeltaBytes)).toBe(true);

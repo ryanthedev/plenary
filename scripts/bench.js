@@ -160,6 +160,7 @@ function collectEnv() {
     cpuModel: cpus[0]?.model?.trim() ?? "unknown",
     cpuCores: cpus.length,
     totalMemBytes: os.totalmem(),
+    loadAverage: Number(os.loadavg()[0].toFixed(2)),
     bunVersion: typeof Bun !== "undefined" ? Bun.version : process.version,
     gitSha,
     timestamp: new Date().toISOString(),
@@ -1200,7 +1201,7 @@ function formatComparison(report, baseline) {
     if (differs.length) lines.push(`Not compared with the baseline of \`${baseline.revision}\`: this run differs in ${differs.join(", ")}.`);
     else {
       lines.push(
-        `Baseline: revision \`${baseline.revision}\`, measured \`${baseline.meta.timestamp}\` with this same script and fixtures, CPU model and Bun version (\`docs/benchmarks/baseline-3f726f3.json\`). ${baseline.note}`, "",
+        `Baseline: revision \`${baseline.revision}\`, measured \`${baseline.meta.timestamp}\` with this same script and fixtures, CPU model and Bun version, at a system load of ${baseline.meta.loadAverage} (\`docs/benchmarks/baseline-3f726f3.json\`). ${baseline.note}`, "",
         "| Workload | Before p50 / p95 | After p50 / p95 | Speedup (p50) | Goal | Verdict |", "| :--- | ---: | ---: | ---: | ---: | :---: |",
       );
       for (const c of comparisons(baseline, report)) {
@@ -1241,6 +1242,7 @@ export function formatMarkdown(report, baseline = readBaseline()) {
     "| :--- | :--- |",
     `| Platform / Arch | \`${meta.platform}/${meta.arch}\` |`,
     `| CPU | ${meta.cpuModel} (${meta.cpuCores} logical cores) |`,
+    `| System Load at Start (1 min average) | ${meta.loadAverage} |`,
     `| System Memory | ${fmtBytes(meta.totalMemBytes)} |`,
     `| Runtime | Bun \`${meta.bunVersion}\` |`,
     `| Git Commit | \`${meta.gitSha}\` |`,

@@ -1,5 +1,6 @@
 // @ts-check
 import { artboardOf } from "../../../packages/core/artboard.js";
+import { updateNodeProps } from "./artboard-author.js";
 import { mergeUiAst } from "../../../packages/core/ui-ast.js";
 import { astHash, decodeAst, encodeAst } from "./artboard-blob.js";
 
@@ -10,18 +11,20 @@ import { astHash, decodeAst, encodeAst } from "./artboard-blob.js";
 export function editText({ base, nodeId, text }, peer) {
   const node = base.nodes[nodeId];
   if (node?.type !== "text") throw new Error("Component text cannot be edited here");
-  const prev = node.provenance;
-  const provenance = {
-    ...prev, lastEditedBy: "human", peer, lamport: (prev?.lamport ?? 0) + 1,
-    humanEditedProps: [...new Set([...(prev?.humanEditedProps ?? []), "text"])],
-  };
-  return { ...base, nodes: { ...base.nodes, [nodeId]: { ...node, text, provenance } } };
+  return updateNodeProps(base,nodeId,{text},peer);
 }
 
-/** @param {(draft:Draft,error:Error)=>void} recover */
-export function createTextWriter(session, recover) {
+export function createTextWriter(session,recover) {
+  const write=createAstWriter(session,recover);
+  return draft=>write(draft, (base,peer)=>editText({...draft,base},peer));
+}
+
+/** @typedef {{id:string, hash:string, base:Ast, nodeId?:string, text?:string}} Source */
+/** @typedef {(base:Ast,peer:string)=>Ast} Transform */
+export function createAstWriter(session, recover) {
+  const queues=new Map();
   const board = session.eds.board;
-  /** @type {Map<string,{hash:string, rev:number, geometry:string, settled:boolean, draft:Draft}>} */
+  /** @type {Map<string,{hash:string, rev:number, geometry:string, settled:boolean, draft:Source, local:Ast}>} */
   const recent = new Map();
   let checkedRevision = -1;
   const committed = id => session.connection.element("board", id);
@@ -52,15 +55,15 @@ export function createTextWriter(session, recover) {
         // revisions can still race, and a transform can carry an old hash.
         if (saved.settled && now.rev > saved.rev) continue;
         if (now.rev < saved.rev && geometry(committed(id)) === saved.geometry) continue;
-        commit(saved.draft, true).catch(error => recover(saved.draft, error));
+        enqueue(saved.draft,()=>saved.local,true,true).catch(error => { board.flash=error.message; board.changed(); });
       }
     });
   });
 
-  /** @param {Draft} draft */
-  async function commit(draft, retry = false) {
+  /** @param {Source} draft @param {Transform} transform */
+  async function commit(draft, transform, retry, replay, queued) {
     const { id, base, hash } = draft;
-    const local = editText(draft, session.connection.client);
+    let local;
     for (;;) {
       const current = pointer(id);
       if (!current || !session.canWriteStream("board") || !board.doc.editable(board.doc.get(id)))
@@ -70,6 +73,9 @@ export function createTextWriter(session, recover) {
       const remoteHash = current.astSha256;
       const remote = remoteHash === hash ? base :
         await decodeAst(remoteHash, await session.fetchAstBytes(remoteHash));
+      if (queued && !retry && !replay && recent.get(id)?.hash===remoteHash && remoteHash!==hash)
+        return commit({...draft,base:remote,hash:remoteHash},transform,false,false,false);
+      local ??= transform(base,session.connection.client);
       const node = remote.nodes[draft.nodeId];
       if (pointer(id)?.astSha256 !== remoteHash) continue;
       // A single catch-up batch can contain both our write and a later
@@ -85,15 +91,34 @@ export function createTextWriter(session, recover) {
       const latest = pointer(id);
       if (latest?.astSha256 !== remoteHash || latest.rev !== current.rev) continue;
       const el = committed(id);
-      if (!board.doc.editable(el)) throw new Error("Artboard is locked");
+      if (!session.canWriteStream("board") || !board.doc.editable(el)) throw new Error("Artboard is locked");
       const artboard = { ...latest, astSha256, rev };
       if (!session.connection.fitsArtboardOp(el, artboard)) throw new Error("Artboard pointer exceeds 1 KiB");
       let sent = false;
-      session.act("board", ed => { sent = ed.setArtboardPointer(id, artboard); });
+      // Replay the gesture delta against the then-current blob. Keep the
+      // original bytes for exact undo when no other AST edit intervened.
+      const replayAst = undo => enqueue(
+        {id,base:undo?merged:remote,hash:undo?astSha256:remoteHash},
+        ()=>undo?remote:merged,false,true);
+      session.act("board", ed => { sent = ed.setArtboardPointer(id, artboard, replay ? false : replayAst); });
       if (!sent) throw new Error("Board write access required");
-      recent.set(id, { hash:astSha256, rev, geometry:geometry(el), settled:false, draft });
+      recent.set(id, { hash:astSha256, rev, geometry:geometry(el), settled:false, draft, local });
       return;
     }
   }
-  return commit;
+  /** @param {Source} draft @param {Transform} transform */
+  function enqueue(draft,transform,retry=false,replay=false) {
+    const previous=queues.get(draft.id);
+    const run=()=>commit(draft,transform,retry,replay,!!previous);
+    const job=Promise.resolve(previous).then(run,run).catch(error=>{
+      recover(draft,error);
+      throw error;
+    }).finally(()=>{
+      if(queues.get(draft.id)===job) queues.delete(draft.id);
+    });
+    queues.set(draft.id,job);
+    return job;
+  }
+  return enqueue;
 }
+export * from "./artboard-author.js";

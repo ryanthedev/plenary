@@ -219,17 +219,29 @@ export class Editor {
   }
 
   // Undo applies the saved "before" copies as new versions, so it travels like any edit.
-  undo() { this.swapHistory(this.undoStack, this.redoStack); }
-  redo() { this.swapHistory(this.redoStack, this.undoStack); }
+  undo() { return this.swapHistory(this.undoStack, this.redoStack); }
+  redo() { return this.swapHistory(this.redoStack, this.undoStack); }
   swapHistory(from, to) {
     if (this.g) this.cancelGesture();
     const before = from.pop(); if (!before) return;
+    const step = before.values().next().value;
+    if (step?.replayAst) {
+      to.push(before);
+      this.changed();
+      return step.replayAst(from === this.undoStack).catch(error => {
+        const index = to.indexOf(before);
+        if (index >= 0) { to.splice(index, 1); from.push(before); }
+        this.flash = error.message;
+        this.changed();
+      });
+    }
     const back = new Map(), elements = [];
     for (const [id, old] of before) {
       const cur = this.doc.getAny(id);
       if (!old && !cur) continue;
       back.set(id, cur ? clone(cur) : null);
       const next = old ? clone(old) : { ...clone(cur), isDeleted: true };
+      if (artboardOf(cur) && artboardOf(next)) next.customData.artboard = clone(cur.customData.artboard);
       next.version = Math.max(cur?.version ?? 0, old?.version ?? 0); touch(next);
       elements.push(next);
     }
@@ -1570,14 +1582,14 @@ export class Editor {
   // A new AST keeps the poster and all geometry. Never bundle unrelated
   // layout or bound-arrow changes into the single pointer update.
   /** @param {string} id @param {import("./artboard.js").Artboard} artboard */
-  setArtboardPointer(id, artboard) {
+  setArtboardPointer(id, artboard, replayAst = null) {
     const el = this.doc.get(id);
     if (this.readOnly || el?.type !== "image" || !el.customData?.artboard || !this.doc.editable(el)) return false;
     // Publish the committed geometry, never the intermediate drag position.
     const before = this.g?.orig?.has(id) ? this.g.before.get(id) : el;
     const next = clone(before);
     next.customData.artboard = artboard;
-    if (!this.commit(new Map([[id, clone(before)]]), new Map([[id, next]]), true, undefined, true)) return false;
+    if (!this.commit(new Map([[id, replayAst ? { replayAst } : clone(before)]]), new Map([[id, next]]), replayAst !== false, undefined, true)) return false;
     if (before !== el) {
       this.syncGestureArtboard(next);
       this.livePut({ ...el, customData: next.customData });

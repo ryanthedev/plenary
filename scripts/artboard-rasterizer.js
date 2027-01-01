@@ -1,6 +1,6 @@
 // @ts-check
 // Air-gapped headless Chromium rasterizer for Plenary native vector frames and ui-ast-v1 artboards.
-// Zero npm dependencies: uses packages/core (exportSvg, emitHtmlCss, assertValidUiAst, isValidTokenName)
+// Zero npm dependencies: uses packages/core (exportSvg, emitHtmlCss, validateToken, assertValidUiAst, isValidTokenName)
 // and a local Chrome/Chromium binary launched with strict network isolation and CSP.
 
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readlinkSync, readSync, rmSync, writeFileSync } from "node:fs";
@@ -9,33 +9,26 @@ import { dirname, join, resolve as resolvePath } from "node:path";
 import { pathToFileURL } from "node:url";
 import { spawn } from "node:child_process";
 import { exportSvg } from "../packages/core/svg-export.js";
-import {
-  assertValidUiAst,
-  isValidCssShadow,
-  isValidCssColor,
-  isValidCssFill,
-  isValidCssLength,
-  isValidTokenName,
-} from "../packages/core/ui-ast.js";
-import { emitHtmlCss } from "../packages/core/ui-ast-emit.js";
-import { PlenaryError } from "./plenary-client.js";
+import { assertValidUiAst, isValidTokenName } from "../packages/core/ui-ast.js";
+import { emitHtmlCss, validateToken } from "../packages/core/ui-ast-emit.js";
+import { PlenaryError } from "./lib/errors.js";
 
 export const AIRGAP_CSP =
   "default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'";
 
-export const DEFAULT_RASTER_TIMEOUT_MS = 30_000;
+const DEFAULT_RASTER_TIMEOUT_MS = 30_000;
 export const MAX_RASTER_DIMENSION = 8192;
 /** Artboard posters are drawn at this many pixels per board unit, so they stay sharp when zoomed in. */
-export const DEFAULT_POSTER_SCALE = 2;
+const DEFAULT_POSTER_SCALE = 2;
 /**
  * The pixel budget for scaling a poster up (4096 x 4096): `posterScaleFor` lowers the scale to fit, but not below 1.
  * An artboard with more pixels than this at 1x is drawn at 1x; `MAX_RASTER_DIMENSION` is the hard limit.
  */
 export const MAX_POSTER_PIXELS = 16_777_216;
 /** Chromium processes running at once in this process, unless `PLENARY_RASTER_CONCURRENCY` says otherwise. */
-export const DEFAULT_RASTER_CONCURRENCY = 2;
+const DEFAULT_RASTER_CONCURRENCY = 2;
 
-export const STANDARD_CHROMIUM_PATHS = Object.freeze([
+const STANDARD_CHROMIUM_PATHS = Object.freeze([
   // macOS
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
   "/Applications/Chromium.app/Contents/MacOS/Chromium",
@@ -270,31 +263,18 @@ function assertDimension(value, name) {
   return Math.round(value);
 }
 
-const UNSAFE_CSS_TOKEN_RE = /@import|url\(|expression\(|javascript:|vbscript:|behavior:|-moz-binding|\/\*|\*\/|[<>;{}\\]/i;
-
 /**
- * Mirror `packages/core/ui-ast-emit.js:resolveTokens` value validation so board tokens that hold
- * non-CSS metadata or unsupported CSS values are skipped rather than causing
- * every artboard render and code export to throw.
- * @param {string} val
- * @returns {boolean}
+ * Would `emitHtmlCss` and `emitReactTailwind` accept this token? They throw on one they reject.
+ * @param {string} name
+ * @param {string} value
  */
-function isSafeEmitCssTokenValue(val) {
-  const trimmed = val.trim();
-  if (!trimmed) return false;
-  for (let i = 0; i < trimmed.length; i++) {
-    const code = trimmed.charCodeAt(i);
-    if (code < 0x20 || code === 0x7f) return false;
+function isEmittableToken(name, value) {
+  try {
+    validateToken(name, value);
+    return true;
+  } catch {
+    return false;
   }
-  if (UNSAFE_CSS_TOKEN_RE.test(trimmed)) return false;
-  return (
-    isValidCssShadow(val) ||
-    isValidCssColor(trimmed) ||
-    isValidCssLength(trimmed) ||
-    isValidCssFill(trimmed) ||
-    /^-?\d+(?:\.\d+)?$/.test(trimmed) ||
-    /^[A-Za-z0-9\s,'"-]+$/.test(trimmed)
-  );
 }
 
 /**
@@ -317,18 +297,14 @@ export function extractCssTokens(boardTokens) {
       if (k === "__proto__" || k === "constructor" || k === "prototype") continue;
       if (prefix.length === 0 && k === "designMd") continue;
       const v = obj[k];
-      if (typeof v === "string" && isSafeEmitCssTokenValue(v)) {
+      if (typeof v === "string") {
         const trimmed = v.trim();
-        if (prefix.length === 0 && isValidTokenName(k)) {
-          out[k] = trimmed;
-        } else {
-          const slug = [...prefix, k]
-            .join("-")
-            .replace(/[^A-Za-z0-9_-]+/g, "-")
-            .replace(/^-+|-+$/g, "");
-          const name = `--${slug}`;
-          if (isValidTokenName(name)) out[name] = trimmed;
-        }
+        const slug = [...prefix, k]
+          .join("-")
+          .replace(/[^A-Za-z0-9_-]+/g, "-")
+          .replace(/^-+|-+$/g, "");
+        const name = prefix.length === 0 && isValidTokenName(k) ? k : `--${slug}`;
+        if (isEmittableToken(name, trimmed)) out[name] = trimmed;
       } else if (v && typeof v === "object" && !Array.isArray(v)) {
         walk(/** @type {Record<string, unknown>} */ (v), [...prefix, k]);
       }

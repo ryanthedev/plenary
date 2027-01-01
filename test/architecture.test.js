@@ -50,6 +50,10 @@ const COMPOSITION_ROOTS = [
   "scripts/load/run.js", "scripts/load/worker.js", "scripts/load/tokens.js", "scripts/load/client.js", "scripts/load/server.js",
   "scripts/load/stats.js",        // platform (p8-load): load client; run.js and worker.js are entry points, the rest their modules
   "scripts/plenary-client.js", "scripts/plenary-cli.js", "scripts/plenary-mcp.js", "scripts/artboard-rasterizer.js", // agent tools: CLI, stdio MCP server & rasterizer
+  "scripts/lib/errors.js", "scripts/lib/urls.js", "scripts/lib/abort.js", "scripts/lib/validate.js", "scripts/lib/elements.js",
+  "scripts/lib/credentials.js", "scripts/lib/session-pool.js", "scripts/lib/http.js", "scripts/lib/blob-http.js",
+  "scripts/lib/public-api-client.js", "scripts/lib/write-changelog.js", "scripts/lib/artboard-client.js",
+  "scripts/lib/mcp-tools.js",     // agent tools: the modules behind plenary-client.js and plenary-mcp.js
   "scripts/bench.js",             // reproducible performance benchmark suite
 ];
 

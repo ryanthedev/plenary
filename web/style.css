@@ -550,6 +550,11 @@ textarea.field { resize: vertical; }
     font-weight: 600;
   }
   .panel .sec[data-sec="properties"] .ribbon-all-btn:is(:hover, .on) { background: var(--accent); color: var(--accent-fg); }
+  /* The contextual ribbon fits from 1440px up. The size field keeps its own width: in equal columns it doubles the Text group. */
+  .panel[data-ribbon-layout="horizontal"] .sec[data-sec="properties"] .ribbon-row .ribbon-size-wrap { grid-auto-columns: auto; grid-template-columns: 1fr 52px; }
+  .panel[data-ribbon-layout="horizontal"] .sec[data-sec="properties"] .ribbon-size-wrap .ribbon-size-num { min-width: 0; }
+  .panel[data-ribbon-layout="horizontal"] .sec[data-sec="properties"] .ribbon-group:not(:first-of-type) { padding-inline-start: clamp(7px, 3vw - 36px, 16px); }
+  .panel[data-ribbon-layout="horizontal"] .sec[data-sec="properties"] .ribbon-group:not(:last-of-type) { padding-inline-end: clamp(7px, 3vw - 36px, 16px); }
 }
 
 @media (min-width: 1024px) and (max-width: 1439px) {

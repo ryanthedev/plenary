@@ -715,10 +715,12 @@ test("K1 the page's own probe honours shouldProbe: no reconnect while refused, c
   expect(reopens()).toBe(0);
 });
 
-test("K2 app.js: no setTimeout/setInterval/performance.now/Date.now in the source; a page with the collab UI runs a minute without them", async () => {
-  const src = await Bun.file(new URL("../../web/adapters/dom/app.js", import.meta.url)).text();
-  const code = src.replace(/\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "");
-  expect(code.match(/\b(setTimeout|setInterval|clearTimeout|clearInterval|performance\.now|Date\.now)\b/g)).toBe(null);
+test("K2 app.js and artboard-controller.js: no setTimeout/setInterval/performance.now/Date.now in the source; a page with the collab UI runs a minute without them", async () => {
+  for (const file of ["app.js", "artboard-controller.js"]) {
+    const src = await Bun.file(new URL("../../web/adapters/dom/" + file, import.meta.url)).text();
+    const code = src.replace(/\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "");
+    expect(code.match(/\b(setTimeout|setInterval|clearTimeout|clearInterval|performance\.now|Date\.now)\b/g)).toBe(null);
+  }
   const real = { setTimeout: globalThis.setTimeout, setInterval: globalThis.setInterval, now: performance.now, dnow: Date.now };
   let calls = [];
   globalThis.setTimeout = (...a) => { calls.push("setTimeout " + new Error().stack.split("\n")[2]); return real.setTimeout(...a); };

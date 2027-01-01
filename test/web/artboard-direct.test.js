@@ -83,7 +83,7 @@ test("leaf wrap preserves identity", () => {
 
 // ── several nodes at once, arrows, handles, clipboard ──
 import { handleAt, handleCursor, handlesFor, handlePoint, resizeRect, HANDLES } from "../../web/adapters/dom/artboard-direct.js";
-import { copyNodes, deleteNodes, duplicateNodes, makeComponent, nudgeNodes, parseClip, pasteNodes, pasteTarget, shiftNodes, wrapNodes } from "../../web/adapters/dom/artboard-author.js";
+import { copyNodes, deleteNodes, duplicateNodes, makeComponent, nudgeNodes, parseClip, pasteNodes, pasteTarget, replayShifts, shiftNodes, wrapNodes } from "../../web/adapters/dom/artboard-author.js";
 import { assertValidUiAst } from "../../packages/core/ui-ast.js";
 import { artboardOf } from "../../packages/core/artboard.js";
 import { UI_ARTBOARD_PRESETS } from "../../web/core/ribbon.js";
@@ -121,6 +121,20 @@ test("arrows: absolute nodes move by pixels, flow nodes one place, blocks togeth
   expect(order(shiftNodes(ast, ["a"], 1, "p"))).toEqual(["b", "a", "c"]);
   expect(order(shiftNodes(ast, ["b", "c"], -1, "p"))).toEqual(["b", "c", "a"]);
   expect(order(shiftNodes(ast, ["a"], -1, "p"))).toEqual(["a", "b", "c"]);
+});
+test("replayed arrow presses: one blocked at an end doesn't cancel the next; back to the start is no edit", () => {
+  const after = (ids, steps) => order(replayShifts(ast, ids, steps, "p"));
+  expect(after(["c"], [1, -1])).toEqual(["a", "c", "b"]);
+  expect(after(["a"], [-1, -1, 1])).toEqual(["b", "a", "c"]);
+  expect(after(["b"], [1, 1, 1, -1, -1])).toEqual(["b", "a", "c"]);
+  expect(after(["a", "b"], [-1, 1])).toEqual(["c", "a", "b"]);
+  for (const steps of [[1, -1], [1, 1], [-1, 1, 1, -1]]) {
+    const single = steps.reduce((d, step) => shiftNodes(d, ["b"], step, "p", { flow: true }), ast);
+    expect(after(["b"], steps)).toEqual(order(single));
+  }
+  expect(replayShifts(ast, ["b"], [1, -1], "p")).toBe(ast);
+  expect(replayShifts(ast, ["c"], [1], "p")).toBe(ast);
+  expect(replayShifts(ast, [], [1], "p")).toBe(ast);
 });
 test("eight handles: each keeps the opposite edge; Shift keeps the proportions; cursors turn with the artboard", () => {
   const r = rect(100, 100, 80, 40), ends = (x) => ({ w: x.x, n: x.y, e: x.x + x.width, s: x.y + x.height });

@@ -59,10 +59,11 @@ import { collabFrame } from "./collab/frame.js";
 import { createArtboardLayouts, nodeBoundsOf, withNode } from "./collab/node-bounds.js";
 import { bottomOverlap } from "./collab/inset.js";
 import { createVideoOverlay } from "./video-overlay.js";
-import { drill, handleAt, handleCursor, handlePoint, handlesFor, parentNodeId, previewDrag, redlines, paintGuides, toggleFlex } from "./artboard-direct.js";
+import { createArtboardController } from "./artboard-controller.js";
+import { handleAt, handleCursor, handlePoint, handlesFor, previewDrag, redlines, paintGuides } from "./artboard-direct.js";
 import {
-  AST_MIME, copyNodes, createAstWriter, createUiArtboard, deleteNodes, duplicateNodes, editText, fitArtboard, nudgeNodes, parseClip, pasteNodes, pasteTarget,
-  blankAst, defaultStarterAst, detachNodeInstance, makeComponent, renameNode, setInstanceVariant, shiftNodes, updateNodeProps, updateNodeStyle, wrapNodes,
+  createAstWriter, createUiArtboard, fitArtboard,
+  blankAst, defaultStarterAst, renameNode, setInstanceVariant, updateNodeProps, updateNodeStyle,
 } from "./artboard-edit.js";
 import { createAstStore } from "./artboard-store.js";
 import { componentNameOf, nodeCode, nodeCssText } from "./artboard-code.js";
@@ -318,7 +319,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     const ast = astStore.get(hash);
     // The Outline asks for every artboard. Past the store's limit only the one being worked on still loads, so a board of
     // any size settles instead of loading and dropping designs in turn.
-    const wanted = nodeSelection?.el.id === id || (S.eds.board.sel.size === 1 && S.eds.board.sel.has(id)) || ui.inspect.id === id;
+    const wanted = artNodes.selection?.el.id === id || (S.eds.board.sel.size === 1 && S.eds.board.sel.has(id)) || ui.inspect.id === id;
     if (!ast && !astStore.failed.has(hash) && (wanted || astStore.admits())) astStore.load(hash).catch(() => {});   // the store reports the failure and remembers it
     return ast;
   };
@@ -329,52 +330,11 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     if (ast && hash) return { status: "ready", ast, hash };
     return { status: hash && astStore.failed.has(hash) ? "failed" : "loading", ast: null, hash };
   };
-  const selectCanvasElement = elId => {
-    nodeSelection = null;
-    const B = S.eds.board;
-    const el = B.doc.get(elId);
-    if (!el || el.isDeleted) return;
-    // Sync scopeStack to ancestor frames + groups of the selected element
-    const stack = [];
-    let cur = el;
-    const frames = [];
-    while (cur?.frameId) {
-      frames.unshift({ kind: "frame", id: cur.frameId });
-      cur = B.doc.get(cur.frameId);
-    }
-    stack.push(...frames);
-    if (Array.isArray(el.groupIds)) {
-      for (let i = el.groupIds.length - 1; i >= 0; i--) {
-        stack.push({ kind: "group", id: el.groupIds[i] });
-      }
-    }
-    B.scopeStack = stack;
-    S.active = "board";
-    B.select([elId]);
-    chromeDirty = true;
-    dirty = true;
-  };
-  const selectCanvasArtboardNode = (artboardId, nodeId) => {
-    const B = S.eds.board;
-    const el = B.doc.get(artboardId);
-    if (!el || el.isDeleted) return;
-    S.active = "board";
-    nodeExtras = null;
-    B.select([artboardId]);
-    const looked = artboards.lookup(artboardId, nodeId);
-    if (looked) {
-      nodeSelection = looked;
-    } else {
-      nodeSelection = unmeasured(el, nodeId) ?? nodeSelection;
-    }
-    chromeDirty = true;
-    dirty = true;
-  };
-  let nodeSelection = null, nodeHover = null, nodePress = null, draft = null, saving = false;
+  let nodeHover = null, nodePress = null;
   let altHeld=false, hoverPoint=null;
   const writeAst=createAstWriter(S,(source,error)=>{
     if (source.refused) source.refused(error);
-    else if (source.text!==undefined) recoverDraft(source,error);
+    else if (source.text!==undefined) artNodes.recoverDraft(source,error);
     else toast("Could not save artboard change. "+error.message,6000);
   },{store:astStore,onCommit:id=>posters.schedule(id)});
   const posters=createPosterRefresher(S,{store:astStore,clock,onError:error=>{
@@ -382,71 +342,14 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     toast("Could not refresh an artboard's poster. The previous one stays. "+error.message,5000);
   }});
   const canEditNode=()=>!ui.review && !S.markup && ui.workspaceMode!=="present" && S.canWriteStream("board") && !S.readOnly;
-  // The artboard node everything reads is nodeSelection (the primary). Shift+click adds siblings to it; they belong to
-  // that primary and go with it, whoever replaces it (a click, the outline, a remote delete).
-  /** @type {{ el: string, primary: string, ids: string[] } | null} */
-  let nodeExtras = null;
-  const extraNodeIds = () => nodeSelection && nodeExtras?.el===nodeSelection.el.id && nodeExtras.primary===nodeSelection.row.nodeId
-    ? nodeExtras.ids.filter(id=>nodeSelection.ast.nodes[id] && !nodeSelection.ast.nodes[id].isDeleted) : [];
-  const selectedNodeIds = () => nodeSelection ? [nodeSelection.row.nodeId,...extraNodeIds()] : [];
-  const nodeRects = elId => ({ get: id => artboards.nodeRectOf("board",elId,id) });
-  /** Is the selection one or more nodes inside an artboard? Its root stands for the artboard itself, whose own commands apply. */
-  const innerSelected = () => Boolean(nodeSelection) && nodeSelection.row.nodeId!==nodeSelection.ast.rootId;
-  /** A design's node as a selection before (or without) a layout: what the design holds now, and no measured rows. */
-  function unmeasured(el,nodeId) {
-    const hash=getArtboardHash(el.id), ast=getArtboardAst(el.id), node=ast?.nodes[nodeId];
-    return node ? { el, ast, hash, rows:[], row:{ nodeId, parentId:node.parentId ?? null, type:node.type, rect:{x:0,y:0,width:el.width,height:el.height}, isText:node.type==="text" } } : null;
-  }
-  function toggleNode(hit) {
-    const primary=nodeSelection.row.nodeId, id=drill(hit.ast,hit.row.nodeId,primary,false,false);
-    if (!id) return;                                           // not a sibling: nothing it could join
-    const extras=extraNodeIds();
-    if (id===primary) {
-      if (!extras.length) return;
-      nodeSelection=artboards.lookup(hit.el.id,extras[0]) ?? unmeasured(hit.el,extras[0]);
-      nodeExtras=nodeSelection && { el:hit.el.id, primary:extras[0], ids:extras.slice(1) };
-    } else nodeExtras={ el:hit.el.id, primary, ids:extras.includes(id)?extras.filter(x=>x!==id):[...extras,id] };
-    dirty=chromeDirty=true;
-  }
-  /**
-   * Save one edit of artboard nodes. `select`: afterwards select the nodes it added.
-   * @param {(base: any, peer: string) => any} transform
-   * @param {{ hit?: any, ids?: string[], select?: boolean }} [o]
-   */
-  function applyNodes(transform,{hit=nodeSelection,ids=selectedNodeIds(),select=false}={}) {
-    if (!canEditNode()) return Promise.resolve();
-    const {el,ast,hash,row}=hit;
-    let added=[];
-    return writeAst({id:el.id,base:ast,hash,nodeId:row.nodeId,nodeIds:ids},(base,peer)=>{
-      const next=transform(base,peer), fresh=id=>!Object.hasOwn(base.nodes,id);
-      if (select) added=Object.values(next.nodes).filter(n=>fresh(n.id) && !fresh(n.parentId)).map(n=>n.id);
-      return next;
-    }).then(()=>{
-      const same=nodeSelection?.el.id===el.id ? nodeSelection.row.nodeId===row.nodeId : !nodeSelection && S.eds.board.sel.has(el.id);
-      if (added.length && same) {
-        nodeSelection=unmeasured(el,added[0]);
-        nodeExtras={ el:el.id, primary:added[0], ids:added.slice(1) };
-      }
-      dirty=chromeDirty=true;
-    },error=>{ S.eds.board.flash=error.message; dirty=true; });   // the writer's recover has said why
-  }
-  const wrapSelected=auto=>{
-    const rects=nodeRects(nodeSelection.el.id), ids=selectedNodeIds();
-    return applyNodes((d,p)=>wrapNodes(d,ids,{auto,rects},p),{select:true});
-  };
-  const duplicateSelected=()=>{ const ids=selectedNodeIds(); return applyNodes((d,p)=>duplicateNodes(d,ids,p),{select:true}); };
-  const deleteSelected=()=>{ const ids=selectedNodeIds(); return applyNodes((d,p)=>deleteNodes(d,ids,p)); };
-  const shiftSelected=step=>{ const ids=selectedNodeIds(); return applyNodes((d,p)=>shiftNodes(d,ids,step,p)); };
-  const canMakeComponent=()=>canEditNode() && innerSelected() && !extraNodeIds().length && nodeSelection.ast.nodes[nodeSelection.row.nodeId]?.type!=="instance"
-    && S.eds.board.doc.editable(nodeSelection.el) && !isArtboardNodeLocked(nodeSelection.ast,nodeSelection.row.nodeId);
-  function makeComponentSelected() {
-    if (!nodeSelection) { toast("Select a layer inside an artboard first"); return; }
-    const {ast,row}=nodeSelection, node=ast.nodes[row.nodeId];
-    if (extraNodeIds().length) { toast("Select one layer to make a component"); return; }
-    if (node.type==="instance") { toast("This is already a component instance"); return; }
-    return applyNodes((d,p)=>makeComponent(d,node.id,node.name || node.type,p));
-  }
-  const detachSelected=()=>{ const id=nodeSelection.row.nodeId; return applyNodes((d,p)=>detachNodeInstance(d,id,p)); };
+  const artNodes=createArtboardController({
+    session:S, artboards, getAst:getArtboardAst, getAstHash:getArtboardHash, writeAst, canEditNode, ink, syncText, toast,
+    changed:()=>{ dirty=chromeDirty=true; }, repaint:()=>{ dirty=true; },
+  });
+  const {
+    extraNodeIds, selectedNodeIds, innerSelected, applyNodes, wrapSelected, duplicateSelected, deleteSelected, shiftSelected, detachSelected,
+    makeComponentSelected, canMakeComponent, nodeKey, copySelectedNodes, pasteClipNodes, saveDraft,
+  }=artNodes;
   /** Copy one node's code; the artboard's own when `nodeId` is its root. @param {any} target @param {"css" | "react" | "html"} format */
   function copyNodeCode({el,ast,row:{nodeId,rect}},format) {
     const label={css:"CSS",react:"React + Tailwind",html:"HTML + CSS"}[format];
@@ -483,29 +386,14 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
       }});
     input.focus?.(); input.select?.();
   }
-  // Arrow keys repeat faster than a save: presses made while one waits join it, as one edit and one undo step.
-  let nudging=null;
-  function nudgeSelected(dx,dy) {
-    const ids=selectedNodeIds(), key=nodeSelection.el.id+"|"+ids.join("|"), step=Math.sign(dx+dy);
-    if (nudging?.key===key) { nudging.dx+=dx; nudging.dy+=dy; nudging.steps+=step; return; }
-    const move=nudging={key,dx,dy,steps:step}, rects=nodeRects(nodeSelection.el.id);
-    const done=()=>{ if (nudging===move) nudging=null; };
-    applyNodes((d,p)=>{
-      done();
-      const flow=ids.filter(id=>d.nodes[id]?.layout?.position!=="absolute");
-      let next=nudgeNodes(d,ids,move.dx,move.dy,rects,p);
-      for (let i=Math.abs(move.steps); flow.length && i>0; i--) next=shiftNodes(next,flow,Math.sign(move.steps),p,{flow:true});
-      return next;
-    }).finally(done);
-  }
   /** Does the selected node show resize handles? One node, laid out, that this person may change. */
   function canGripNode() {
-    if (!innerSelected() || !nodeSelection.rows.length || extraNodeIds().length || !canEditNode() || S.tool!=="select") return false;
-    return S.eds.board.doc.editable(S.eds.board.doc.get(nodeSelection.el.id)) && !isArtboardNodeLocked(nodeSelection.ast,nodeSelection.row.nodeId);
+    if (!innerSelected() || !artNodes.selection.rows.length || extraNodeIds().length || !canEditNode() || S.tool!=="select") return false;
+    return S.eds.board.doc.editable(S.eds.board.doc.get(artNodes.selection.el.id)) && !isArtboardNodeLocked(artNodes.selection.ast,artNodes.selection.row.nodeId);
   }
   /** The resize handle of the selected node under a canvas point, or null. */
   const nodeGrip=p=>canGripNode()
-    ? handleAt(nodeSelection.row.rect,projection(S.eds.board.doc.get(nodeSelection.el.id),S.eds.board.view).design(p),S.eds.board.view.scale) : null;
+    ? handleAt(artNodes.selection.row.rect,projection(S.eds.board.doc.get(artNodes.selection.el.id),S.eds.board.view).design(p),S.eds.board.view.scale) : null;
   // Resizing an artboard resizes its design: whenever this person's own op (a drag, a field, undo) changes the element's
   // size, the AST and the pointer follow. It isn't a history step; undoing the resize sends the old size through here again.
   // When the design can't be saved at the new size, the element goes back to the size its design has.
@@ -545,12 +433,6 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
         .then(()=>{ refusedSizes.delete(id); },error=>{ S.eds.board.flash=error.message; dirty=true; });
     }
   };
-  function parentSelection() {
-    const {ast,row,el}=nodeSelection;
-    const parent=parentNodeId(ast,row.nodeId);
-    nodeSelection=parent?artboards.lookup(el.id,parent) ?? null:null;
-    dirty=chromeDirty=true;
-  }
   const foregroundCanvas = document.createElement("canvas");
   foregroundCanvas.id = "board-fg";
   foregroundCanvas.width = foregroundCanvas.height = 0;
@@ -1201,11 +1083,11 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   function menuNode(p) {
     const inner = artboards.hit(p);
     if (!inner) return null;
-    const chosen = nodeSelection?.el.id === inner.el.id ? selectedNodeIds() : [];
-    for (let id = inner.row.nodeId; id; id = inner.ast.nodes[id]?.parentId) if (innerSelected() && chosen.includes(id)) return nodeSelection;
+    const chosen = artNodes.selection?.el.id === inner.el.id ? selectedNodeIds() : [];
+    for (let id = inner.row.nodeId; id; id = inner.ast.nodes[id]?.parentId) if (innerSelected() && chosen.includes(id)) return artNodes.selection;
     const found = inner.row.nodeId === inner.ast.rootId ? null : artboards.lookup(inner.el.id, inner.row.nodeId) ?? inner;
     if (ui.inspect.on) { if (found) inspectSel = found; }
-    else { nodeExtras = null; nodeSelection = found; }
+    else artNodes.selectNode(found);
     dirty = chromeDirty = true;
     return found;
   }
@@ -1422,23 +1304,21 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
       }
     }
     const coarse = isCoarse();
-    const selectedNode = nodeSelection?.row.nodeId;
-    if (nodeSelection && !S.eds.board.sel.has(nodeSelection.el.id)) nodeSelection = null;
-    const { background, foreground:liveForeground } = artboards.sync(items, coarse, draft?.id ?? nodeSelection?.el.id, ui.inspect.on ? ui.inspect.id : null);
+    const selectedNode = artNodes.selection?.row.nodeId;
+    if (artNodes.selection && !S.eds.board.sel.has(artNodes.selection.el.id)) artNodes.setSelection(null);
+    const { background, foreground:liveForeground } = artboards.sync(items, coarse, artNodes.draft?.id ?? artNodes.selection?.el.id, ui.inspect.on ? ui.inspect.id : null);
     const board=S.eds.board;
-    if (nodeSelection) {
-      const updated=artboards.lookup(nodeSelection.el.id,nodeSelection.row.nodeId);
-      if (updated!==undefined && (updated?.hash!==nodeSelection.hash || updated?.row!==nodeSelection.row)) nodeSelection=updated;
-    }
-    if (nodeSelection?.row.nodeId!==selectedNode) chromeDirty=true;
+    artNodes.refreshSelection();
+    if (artNodes.selection?.row.nodeId!==selectedNode) chromeDirty=true;
     if (inspectSel) {
       const updated=artboards.lookup(inspectSel.el.id,inspectSel.row.nodeId);
       if (updated!==undefined && updated?.row!==inspectSel.row) { inspectSel=updated; chromeDirty=true; }
     }
-    const shownNode=nodeSelection ?? inspectSel;
+    const shownNode=artNodes.selection ?? inspectSel;
     const native=findHover();
     const foreground=liveForeground ?? (native?[]:null);
-    const preview=nodePress?.preview;
+    const nudged=artNodes.selection && artNodes.nudgedRect(artNodes.selection.row.nodeId);
+    const preview=nodePress?.preview ?? (nudged && {rect:nudged});
     if (foreground) {
       if (native) {
         const {screen}=projection(native,board.view);
@@ -1452,7 +1332,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
       const selected = artboards.outline(shownNode, theme.accent, 2,preview?.rect);
       if (hover) foreground.push(hover);
       for (const nodeId of extraNodeIds()) {
-        const extra = artboards.outline({ el: nodeSelection.el, row: { nodeId } }, theme.accent, 2);
+        const extra = artboards.outline({ el: artNodes.selection.el, row: { nodeId } }, theme.accent, 2, artNodes.nudgedRect(nodeId));
         if (extra) foreground.push(extra);
       }
       if (selected) foreground.push(selected);
@@ -1537,41 +1417,6 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   }
   onViewportChange = () => ensureInkVisible();
 
-  function recoverDraft(failed, error) {
-    draft = failed;
-    ink.value = draft.text;
-    ink.readOnly = false;
-    saving = false;
-    syncText();
-    ink.focus();
-    toast("Could not save artboard text. " + error.message, 6000);
-  }
-  async function saveDraft() {
-    if (!draft || saving) return;
-    const pending = draft;
-    saving = ink.readOnly = true;
-    try {
-      if (pending.text !== (pending.base.nodes[pending.nodeId].text ?? "")) await writeAst(pending,(base,peer)=>editText({...pending,base},peer));
-      draft = null;
-      ink.style.transform = ink.style.transformOrigin = ink.style.background = "";
-      dirty = true;
-    } catch (error) {
-      S.eds.board.flash=error.message;
-    } finally {
-      saving = ink.readOnly = false;
-    }
-    syncText();
-  }
-  function startDraft(hit) {
-    const nodeId = hit.row.nodeId, node = hit.ast.nodes[nodeId];
-    if (node?.type !== "text") { toast("Text inside a component instance cannot be edited here"); return; }
-    if (!canEditNode() || node.provenance?.lockedByUser || !S.eds.board.doc.editable(hit.el)) { toast("This artboard is locked"); return; }
-    draft = { id:hit.el.id, nodeId, hash:hit.hash, base:hit.ast, text:node.text ?? "", rect:hit.row.rect };
-    ink.value = draft.text;
-    syncText();
-    ink.focus();
-    ink.select();
-  }
   function resetInkTypography() {
     Object.assign(ink.style, {
       fontFamily: "",
@@ -1584,13 +1429,13 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     });
   }
   function syncText() {
-    if (draft) {
+    if (artNodes.draft) {
       resetInkTypography();
-      const ed = S.eds.board, el = ed.doc.get(draft.id);
+      const ed = S.eds.board, el = ed.doc.get(artNodes.draft.id);
       if (el) {
-        const r = artboards.nodeRectOf("board", draft.id, draft.nodeId) ?? draft.rect;
+        const r = artboards.nodeRectOf("board", artNodes.draft.id, artNodes.draft.nodeId) ?? artNodes.draft.rect;
         const p = projection(el, ed.view).screen(r);
-        const size = parseFloat(draft.base.nodes[draft.nodeId].style?.typography?.size) || Math.min(32, r.height/1.25);
+        const size = parseFloat(artNodes.draft.base.nodes[artNodes.draft.nodeId].style?.typography?.size) || Math.min(32, r.height/1.25);
         Object.assign(ink.style, { display:"block", background:"var(--surface)", left:p.x+"px", top:p.y+"px", width:r.width+"px",
           height:Math.max(r.height,size*1.25+14)+"px", fontSize:size+"px", textAlign:"left", transformOrigin:"0 0",
           transform:`rotate(${el.angle || 0}rad) scale(${ed.view.scale})` });
@@ -1639,11 +1484,11 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     document.body.classList.toggle("ink-field", document.activeElement === ink);
     if (wasHidden || oldHeight !== ink.style.height) ensureInkVisible({ forceFocused: true });
   }
-  ink.addEventListener("input", () => { if (draft) draft.text = ink.value; else S.textEditor()?.setText(ink.value); syncText(); });
+  ink.addEventListener("input", () => { if (artNodes.draft) artNodes.draft.text = ink.value; else S.textEditor()?.setText(ink.value); syncText(); });
   ink.addEventListener("keydown", e => {
     e.stopPropagation();
-    if (e.key === "Escape" || (e.key === "Enter" && (e.metaKey || e.ctrlKey))) { e.preventDefault(); if (draft) void saveDraft(); else S.textEditor()?.commitText(); canvas.focus(); return; }
-    if (draft || !S.may()) return;
+    if (e.key === "Escape" || (e.key === "Enter" && (e.metaKey || e.ctrlKey))) { e.preventDefault(); if (artNodes.draft) void saveDraft(); else S.textEditor()?.commitText(); canvas.focus(); return; }
+    if (artNodes.draft || !S.may()) return;
     const mod = e.metaKey || e.ctrlKey;
     if (mod && !e.altKey) {
       const k = String(e.key).toLowerCase();
@@ -1668,7 +1513,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     }
   });
   ink.addEventListener("blur", () => {
-    if (draft) { void saveDraft(); return; }
+    if (artNodes.draft) { void saveDraft(); return; }
     document.body.classList.remove("ink-field");
     const ed = S.textEditor();
     if (ed?.text) ed.commitText();
@@ -1781,8 +1626,8 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     linkHint.hidden = !url;
     const indicator = url ? link.indicatorKey ?? "" : "";
     if (hoveredIndicator !== indicator) { hoveredIndicator = indicator; dirty = true; }
-    const grip = ui.review || draft ? null : nodePress?.resize || (linkPointer && !S.gesture && !nodePress ? nodeGrip(linkPointer) : null);
-    canvas.style.cursor = grip ? handleCursor(grip, nodeSelection?.el.angle) : ui.review ? "crosshair" : url ? "pointer" : S.may() || S.tool === "hand" ? S.ed.cursor() ?? "default" : "grab";
+    const grip = ui.review || artNodes.draft ? null : nodePress?.resize || (linkPointer && !S.gesture && !nodePress ? nodeGrip(linkPointer) : null);
+    canvas.style.cursor = grip ? handleCursor(grip, artNodes.selection?.el.angle) : ui.review ? "crosshair" : url ? "pointer" : S.may() || S.tool === "hand" ? S.ed.cursor() ?? "default" : "grab";
     if (!url || !linkPointer) return;
     // The host always in full, it says who gets the click; only the rest is cut.
     const rest = url.pathname === "/" && !url.search && !url.hash ? "" : url.pathname + url.search + url.hash;
@@ -1866,11 +1711,11 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     const input = pmods(e);
     nodePress = null;
     inspectPress = ui.inspect.on && !pending && e.button === 0 && !S.ed.pointers.size ? { ...p, pointer: e.pointerId, slop: S.eds.board.dragSlop(e.pointerType || "mouse") } : null;
-    if (!pending && !draft && !space && !ui.review && ui.workspaceMode!=="present" && S.tool === "select" && e.button === 0 && !S.ed.pointers.size) {
+    if (!pending && !artNodes.draft && !space && !ui.review && ui.workspaceMode!=="present" && S.tool === "select" && e.button === 0 && !S.ed.pointers.size) {
       // A handle on the artboard's edge reaches a little outside it, where nothing inside is hit.
-      const resize = nodeGrip(p), inner = artboards.hit(p) ?? (resize ? nodeSelection : null);
+      const resize = nodeGrip(p), inner = artboards.hit(p) ?? (resize ? artNodes.selection : null);
       if (inner) {
-        const selection=nodeSelection?.el.id===inner.el.id?nodeSelection:null;
+        const selection=artNodes.selection?.el.id===inner.el.id?artNodes.selection:null;
         const deep=e.metaKey||e.ctrlKey;
         nodePress = { ...p, pointer:e.pointerId, inner, clicks, deep, selection };
         if (selection && selection.hash===inner.hash && !e.altKey && (resize || !e.shiftKey || !deep)) {
@@ -1882,7 +1727,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
         // Native ancestors come before the artboard's own node hierarchy.
         if (!deep && (!board.inScope(path) || board.scopeStack.length<path.length)) nodePress=null;
         else input.clickCount = 1;
-      } else nodeSelection = null;
+      } else artNodes.setSelection(null);
     }
     if (pending && (pending.action || parsePrototypeLink(pending.url) || ui.workspaceMode === "present")) input.space = true;
     const previous = pending && navigationState();
@@ -1965,14 +1810,11 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     nodePress = null;
     if (press && !press.dragging && press.pointer === e.pointerId && !S.ed.pointers.size && Math.hypot(p.x-press.x,p.y-press.y) < S.eds.board.dragSlop(e.pointerType)) {
       const inner = artboards.hit(p);
-      if (press.toggle) { if (inner && nodeSelection?.el.id===inner.el.id) toggleNode(inner); }
+      if (press.toggle) { if (inner && artNodes.selection?.el.id===inner.el.id) artNodes.toggleNode(inner); }
       else if (inner && inner.el.id === press.inner.el.id && inner.row.nodeId === press.inner.row.nodeId) {
         const current=press.selection?.row.nodeId;
         const double=press.clicks%2===0 && !press.deep && !e.shiftKey;
-        const id=drill(inner.ast,inner.row.nodeId,current,double,press.deep);
-        nodeExtras=null;
-        nodeSelection=id?artboards.lookup(inner.el.id,id) ?? null:null;
-        if (double && id===inner.row.nodeId && inner.row.isText && canEditNode()) startDraft(inner);
+        artNodes.drillTo(inner,current,{double,deep:press.deep});
       }
     }
     if (e.pointerType === "touch" && S.textEditor()) syncText();
@@ -2042,28 +1884,6 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   // (`help-dialog.js`, `views-menu.js`, `settings-dialog.js`, `versions-dialog.js`, `move.js`) via `a11y.js`.
   const hasOpenDialog = () => Boolean($("#dialogs")?.childNodes?.length) || hasActiveOverlay();
 
-  /** A key for the selected artboard nodes. @returns {boolean} false: it isn't one of theirs */
-  function nodeKey(k,m) {
-    const mod=m.cmd||m.ctrl, plain=!mod && !m.alt;
-    const arrow={left:[-1,0],right:[1,0],up:[0,-1],down:[0,1]}[k];
-    const run=arrow && plain ? ()=>nudgeSelected(arrow[0]*(m.shift?10:1),arrow[1]*(m.shift?10:1))
-      : mod && !m.alt && !m.shift && k==="d" ? duplicateSelected
-      : mod && !m.alt && !m.shift && k==="g" ? ()=>wrapSelected(false)
-      : plain && (k==="delete"||k==="backspace") ? deleteSelected
-      : plain && m.shift && k==="a" ? autoLayoutSelected
-      : mod && m.alt && k==="k" ? makeComponentSelected
-      : mod && m.alt && k==="g" ? ()=>{}                        // "Wrap in frame" is the board's; it has nothing to do in here
-      : null;
-    if (run && canEditNode() && !S.gesture) run();
-    return Boolean(run);
-  }
-  // Shift+A on one layout container turns its layout on and off; anything else gets wrapped in one.
-  function autoLayoutSelected() {
-    const id=nodeSelection.row.nodeId;
-    if (!extraNodeIds().length && ["box","grid","button","badge","table"].includes(nodeSelection.ast.nodes[id].type)) return applyNodes((d,p)=>toggleFlex(d,id,p));
-    return wrapSelected(true);
-  }
-
   document.addEventListener("keydown", e => {
     if (e.defaultPrevented) return;
     const t = e.target;
@@ -2092,10 +1912,10 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     if (e.key==="Escape" && nodePress?.owned) {
       nodePress=null; dirty=true; e.preventDefault(); return;
     }
-    if (nodeSelection && !draft && !S.textEditor()) {
+    if (artNodes.selection && !artNodes.draft && !S.textEditor()) {
       if (innerSelected() && nodeKey(k0,m0)) { e.preventDefault(); return; }
       if (!S.gesture && !ui.review && (k0==="escape" || (m0.shift && k0==="enter"))) {
-        e.preventDefault(); parentSelection(); return;
+        e.preventDefault(); artNodes.parentSelection(); return;
       }
     }
     if (e.key === "Escape" && ui.inspect.on && !ui.sheet && !ui.moreOpen) {
@@ -2216,29 +2036,6 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     if (checkSelection && document.activeElement !== canvas && hasSelection()) return false;
     return true;
   };
-  /** Put the selected artboard nodes on the clipboard. @returns {boolean} false: none is selected */
-  function copySelectedNodes(e) {
-    if (!innerSelected() || draft || S.textEditor()) return false;
-    const { json, text } = copyNodes(nodeSelection.ast, selectedNodeIds(), nodeSelection.el.id);
-    e.clipboardData.setData(AST_MIME, json);
-    e.clipboardData.setData("text/plain", text);
-    e.preventDefault();
-    return true;
-  }
-  /** Paste artboard nodes into the selected node or artboard. @returns {boolean} false: the clipboard has none, or there is no artboard to take them */
-  function pasteClipNodes(e) {
-    const json = e.clipboardData?.getData(AST_MIME), B = S.eds.board;
-    const only = B.sel.size === 1 ? B.selected()[0] : null;
-    const el = nodeSelection?.el ?? (artboardOf(only) ? only : null);
-    if (!json || !el || !canEditNode()) return false;
-    const hit = nodeSelection ?? unmeasured(el, getArtboardAst(el.id)?.rootId);
-    if (!hit) { toast("This artboard is still loading. Try again."); return true; }
-    try {
-      const clip = parseClip(json), selected = hit.row.nodeId, roots = clip.source === el.id ? clip.roots : [];
-      applyNodes((d, p) => { const { parent, index } = pasteTarget(d, selected, roots); return pasteNodes(d, clip, parent, index, p); }, { hit, ids: [selected], select: true });
-    } catch (error) { toast("Could not paste. " + error.message); }
-    return true;
-  }
   document.addEventListener("copy", e => { if (!onCanvas(e, { checkSelection: true }) || copySelectedNodes(e)) return; const t = S.copy(); if (t) { e.clipboardData.setData("text/plain", t); e.preventDefault(); } });
   document.addEventListener("cut", e => {
     if (!onCanvas(e, { checkSelection: true }) || !S.may() || ui.review) return;
@@ -3871,7 +3668,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   /** @param {"artboard"} [kind]  answer as if this were selected */
   const designChromeState = kind => {
     const sel = S.eds.board.selected().filter(e => !isLabel(e));
-    const selectionKind = kind ?? designSelectionKind({ selectedElements: sel, hasArtboardNode: Boolean(nodeSelection) });
+    const selectionKind = kind ?? designSelectionKind({ selectedElements: sel, hasArtboardNode: Boolean(artNodes.selection) });
     return designChromeVisibility({
       workspaceMode: ui.workspaceMode,
       effectiveRole: S.effective,
@@ -3929,7 +3726,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     chromeDirty = true;
   };
   const designChanged = () => { designDirty = true; dirty = true; };
-  const componentActions = createComponentActions({ session: S, getAstState, writeAst, getNodeSelection: () => nodeSelection, toast, readAst: astStore.read, onChange: designChanged, canEdit: canEditNode });
+  const componentActions = createComponentActions({ session: S, getAstState, writeAst, getNodeSelection: () => artNodes.selection, toast, readAst: astStore.read, onChange: designChanged, canEdit: canEditNode });
   const outlineDock = createOutlineDock({
     session: S,
     getAstState,
@@ -3942,9 +3739,9 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     canvas,
     getAst: getArtboardAst,
     getAstHash: getArtboardHash,
-    getNodeSelection: () => nodeSelection,
-    selectElement: selectCanvasElement,
-    selectArtboardNode: selectCanvasArtboardNode,
+    getNodeSelection: () => artNodes.selection,
+    selectElement: artNodes.selectCanvasElement,
+    selectArtboardNode: artNodes.selectCanvasArtboardNode,
     writeAst,
     onHide: () => { ui.designChromeHidden = true; chromeDirty = true; },
     onChange: designChanged,
@@ -3954,8 +3751,8 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     session: S,
     getAst: getArtboardAst,
     getAstHash: getArtboardHash,
-    getNodeSelection: () => nodeSelection,
-    setNodeSelection: next => { nodeSelection = next; designChanged(); },
+    getNodeSelection: () => artNodes.selection,
+    setNodeSelection: next => { artNodes.setSelection(next); designChanged(); },
     components: componentActions,
     makeComponent: makeComponentSelected,
     canMakeComponent,
@@ -4129,7 +3926,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   // Don't rebuild a panel or drawer the user is typing in.
   const busy = el => el.contains(document.activeElement) && /^(INPUT|TEXTAREA)$/.test(document.activeElement?.tagName);
   // What every part depends on from the page and the session (a change rebuilds them all, as chromeDirty does).
-  const envKey = () => [S.role, S.effective, S.readOnly, S.may(), S.canWriteStream("board"), S.tool, ui.review, whyNotComment(), S.active, S.toolLock(), ui.theme, ui.workspaceMode, ui.timelineExpanded, isPhone(), isNarrowPhone(), isCompactPhone(), JSON.stringify(ui.panel), ui.ribbon.pinnedOpen, ui.ribbon.manualCollapsed, ui.ribbon.showAll, ui.designChromeHidden, Boolean(nodeSelection), nodeSelection?.el?.id ?? "", nodeSelection?.row?.nodeId ?? "", extraNodeIds().join(","), ui.inspect.on, ui.inspect.id, inspectSel?.row.nodeId ?? "", ui.drawer, ui.sheet, ui.dialog, ui.colorPicker, ui.library.length, S.canShare, canMove(), currentBoardTitle ?? "", ui.renamingBoard, serverCanRename, S.eds.board.grid, boardModeration().locked, ui.localView.soloLayerId ?? "", ui.localView.activeViewId ?? ""].join("|");
+  const envKey = () => [S.role, S.effective, S.readOnly, S.may(), S.canWriteStream("board"), S.tool, ui.review, whyNotComment(), S.active, S.toolLock(), ui.theme, ui.workspaceMode, ui.timelineExpanded, isPhone(), isNarrowPhone(), isCompactPhone(), JSON.stringify(ui.panel), ui.ribbon.pinnedOpen, ui.ribbon.manualCollapsed, ui.ribbon.showAll, ui.designChromeHidden, Boolean(artNodes.selection), artNodes.selection?.el?.id ?? "", artNodes.selection?.row?.nodeId ?? "", extraNodeIds().join(","), ui.inspect.on, ui.inspect.id, inspectSel?.row.nodeId ?? "", ui.drawer, ui.sheet, ui.dialog, ui.colorPicker, ui.library.length, S.canShare, canMove(), currentBoardTitle ?? "", ui.renamingBoard, serverCanRename, S.eds.board.grid, boardModeration().locked, ui.localView.soloLayerId ?? "", ui.localView.activeViewId ?? ""].join("|");
   const notesRowsKey = () => {
     const { notes, labels } = notesInfo(S.eds.notes.doc);
     return JSON.stringify([notes.length, S.mine.size, notes.slice(0, 200).map(e => [e.id, e.text ?? labels.get(e.id)?.text ?? "", e.backgroundColor, e.strokeColor, S.isMine(e.id)])]);

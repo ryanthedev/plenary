@@ -556,9 +556,9 @@ test("the page writes data-design-chrome only when it changes, and ignores point
 
 // ── editing, permissions and Inspect through the page ──
 const all = (page, key, value) => page.doc.body.all().filter(e => e.attrs?.[key] !== undefined && (value === undefined || e.attrs[key] === value));
-async function editing() {
+async function editing(opts = {}) {
   const t = await app();
-  const { id } = await createUiArtboard(t.S, {});
+  const { id } = await createUiArtboard(t.S, opts);
   t.step(20);
   t.S.eds.board.select([id]);
   t.step(20);
@@ -592,6 +592,101 @@ test("keys act on the node picked in the Outline, not on the artboard; each is o
   expect((await t.design()).nodes.card.isDeleted).toBe(true);
   expect(B.doc.live()).toHaveLength(1);
   expect(B.undoStack.length).toBeGreaterThan(undo + 2);
+  t.S.connection.close();
+});
+
+/** Saves that wait at their upload until released. */
+function heldUploads(t) {
+  const upload = t.S.uploadBlob, waiting = [];
+  t.S.uploadBlob = (...a) => new Promise(done => waiting.push((ok = true) => done(ok && upload(...a))));
+  const next = async ok => { await until(() => waiting.length, "an upload"); waiting.shift()(ok); await t.settle(); };
+  return { waiting, next };
+}
+const pinned = () => ast("one", { a: { id: "a", type: "text", parentId: "root", orderKey: "a0", text: "one", layout: { position: "absolute", left: 10, top: 20 } } });
+
+test("arrow presses while a nudge is being saved join it: one edit, one undo step", async () => {
+  const t = await editing({ ast: pinned() }), B = t.S.eds.board;
+  await t.pick("a");
+  const before = t.pointer(), undo = B.undoStack.length, up = heldUploads(t);
+  await t.press("ArrowRight");
+  await until(() => up.waiting.length === 1, "the first upload");   // hashed and uploading: no longer merely waiting
+  await t.press("ArrowRight");
+  await t.press("ArrowDown", { shiftKey: true });
+  expect([up.waiting.length, t.pointer().rev]).toEqual([1, before.rev]);
+  await up.next();
+  await t.press("ArrowRight");                                      // and during the upload that takes those along
+  await up.next();
+  expect(t.pointer().rev).toBe(before.rev);
+  await up.next();
+  expect((await t.design()).nodes.a.layout).toMatchObject({ left: 13, top: 30 });
+  expect([t.pointer().rev, B.undoStack.length, up.waiting.length]).toEqual([before.rev + 1, undo + 1, 0]);
+  const moved = t.pointer().astSha256;
+  B.undo(); await t.settle();
+  expect(t.pointer().astSha256).toBe(before.astSha256);
+  B.redo(); await t.settle();
+  expect(t.pointer().astSha256).toBe(moved);
+  await t.press("ArrowRight");                                      // a press after the save is an edit of its own
+  await up.next();
+  expect((await t.design()).nodes.a.layout.left).toBe(14);
+  expect(B.undoStack.length).toBe(undo + 2);
+  t.S.connection.close();
+});
+
+test("arrow presses during a save: back to the start is no edit, and a failed save drops them all", async () => {
+  const t = await editing({ ast: pinned() }), B = t.S.eds.board;
+  await t.pick("a");
+  const before = t.pointer(), undo = B.undoStack.length, up = heldUploads(t);
+  await t.press("ArrowRight");
+  await until(() => up.waiting.length, "the upload");
+  await t.press("ArrowLeft");
+  await up.next();
+  expect([t.pointer(), B.undoStack.length, up.waiting.length]).toEqual([before, undo, 0]);
+  await t.press("ArrowRight");
+  await until(() => up.waiting.length, "the upload");
+  await t.press("ArrowRight");
+  await up.next(false);
+  expect([t.pointer(), B.undoStack.length, up.waiting.length]).toEqual([before, undo, 0]);
+  await t.press("ArrowRight");                                      // nothing of the failed nudge is left over
+  await up.next();
+  expect((await t.design()).nodes.a.layout.left).toBe(11);
+  t.S.connection.close();
+});
+
+test("arrow presses while a reorder in the flow is being saved move the node on, in the same edit", async () => {
+  const flow = ast("one", { c: { id: "c", type: "text", parentId: "root", orderKey: "a2", text: "three" } });
+  const f = await editing({ ast: flow }), held = heldUploads(f), rev = f.pointer().rev;
+  await f.pick("a");
+  await f.press("ArrowDown");
+  await until(() => held.waiting.length, "the upload");
+  await f.press("ArrowDown");
+  await held.next(); await held.next();
+  const { nodes } = await f.design();
+  expect(["a", "b", "c"].sort((x, y) => (nodes[x].orderKey < nodes[y].orderKey ? -1 : 1))).toEqual(["b", "c", "a"]);
+  expect(f.pointer().rev).toBe(rev + 1);
+  f.S.connection.close();
+});
+
+test("an arrow press the end of the flow blocks doesn't cancel the one back, while both are being saved", async () => {
+  const flow = ast("one", { c: { id: "c", type: "text", parentId: "root", orderKey: "a2", text: "three" } });
+  const t = await editing({ ast: flow }), B = t.S.eds.board, up = heldUploads(t), before = t.pointer(), undo = B.undoStack.length;
+  const order = async () => { const { nodes } = await t.design(); return ["a", "b", "c"].sort((x, y) => (nodes[x].orderKey < nodes[y].orderKey ? -1 : 1)); };
+  await t.pick("b");
+  await t.press("ArrowDown");                                       // a, c, b: at the end
+  await until(() => up.waiting.length, "the upload");
+  await t.press("ArrowDown");                                       // blocked
+  await t.press("ArrowUp");                                         // a, b, c
+  await t.press("ArrowUp");                                         // b, a, c
+  await up.next(); await up.next();
+  expect(await order()).toEqual(["b", "a", "c"]);
+  expect([t.pointer().rev, B.undoStack.length, up.waiting.length]).toEqual([before.rev + 1, undo + 1, 0]);
+  B.undo(); await t.settle();
+  expect(t.pointer().astSha256).toBe(before.astSha256);
+  const now = t.pointer().rev;
+  await t.press("ArrowDown");
+  await until(() => up.waiting.length, "the upload");
+  await t.press("ArrowUp");                                         // back where it was: nothing to save
+  await up.next();
+  expect([t.pointer().rev, t.pointer().astSha256, up.waiting.length]).toEqual([now, before.astSha256, 0]);
   t.S.connection.close();
 });
 

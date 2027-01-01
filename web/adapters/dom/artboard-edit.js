@@ -45,8 +45,9 @@ export function createTextWriter(session, recover, opts) {
 /**
  * What an edit was made on. Without `base` it applies to whatever the artboard holds when it is written, and again to
  * whatever displaced it. `nodeIds` names every node a multi-selection edit touches. `refused` is for the writer's
- * `recover`: what this edit's maker does when it can't be saved.
- * @typedef {{id:string, hash?:string, base?:Ast|null, nodeId?:string, nodeIds?:string[], text?:string, history?:boolean, refused?:(error:Error)=>void}} Source
+ * `recover`: what this edit's maker does when it can't be saved. `grew`: has the edit changed since its transform last
+ * ran? It is asked until the edit is committed, and a yes runs the transform again, so the save takes the change along.
+ * @typedef {{id:string, hash?:string, base?:Ast|null, nodeId?:string, nodeIds?:string[], text?:string, history?:boolean, refused?:(error:Error)=>void, grew?:()=>boolean}} Source
  */
 /** @typedef {(base:Ast,peer:string)=>Ast} Transform */
 /** @typedef {{title?:string, hash:string}} Replay  the title and hash an exact replay returns to */
@@ -175,6 +176,7 @@ export function createAstWriter(session, recover, { store = null, onCommit = () 
     const { id, hash } = draft;
     const base = draft.base ?? null;
     const named = draft.nodeIds ?? (draft.nodeId ? [draft.nodeId] : []);
+    const grew = () => draft.grew?.() ?? false;
     let local;
     for (;;) {
       const current = pointer(id);
@@ -187,6 +189,7 @@ export function createAstWriter(session, recover, { store = null, onCommit = () 
       const remote = base !== null && !rebased ? base : await load(remoteHash, !retry);
       if (!retry && !replay && rebased && recent.get(id)?.hash === remoteHash)
         return commit({ draft: { ...draft, base: remote, hash: remoteHash }, transform });
+      if (grew()) local = undefined;
       if (base === null) local = transform(remote, session.connection.client);
       else local ??= transform(base, session.connection.client);
       if (pointer(id)?.astSha256 !== remoteHash) continue;
@@ -219,9 +222,11 @@ export function createAstWriter(session, recover, { store = null, onCommit = () 
       const known = replay && !rebased && change === local;
       const bytes = known ? null : encodeAst(merged);
       const astSha256 = known ? replay.hash : await astHash(bytes);
+      if (grew()) continue;
       if (astSha256 === remoteHash) return;
       if (bytes && !(await session.uploadBlob(astSha256, bytes, "application/octet-stream")))
         throw new Error("Artboard upload failed");
+      if (grew()) continue;
       const latest = pointer(id);
       if (latest?.astSha256 !== remoteHash || latest.rev !== current.rev) continue;
       const el = committed(id);

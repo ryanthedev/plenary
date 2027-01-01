@@ -558,6 +558,7 @@ describe("web/ architecture (hexagonal boundaries)", () => {
     // p7-wire: the collab UI is production, over the sync-side port (never the fake).
     expect(graph).toContain("web/adapters/collab/sync.js");
     expect(graph).toContain("web/adapters/dom/collab/ui.js");
+    for (const name of ["artboard-controller", "outline-tree", "tokens-panel", "design-md-panel"]) expect(graph).toContain(`web/adapters/dom/${name}.js`);
     expect(graph.filter(p => !(p.startsWith("web/") || p.startsWith("packages/core/") || p.startsWith("packages/protocol/")))).toEqual([]);
     expect(graph.filter(p => { try { readFileSync(join(ROOT, p)); return false; } catch { return true; } })).toEqual([]);
     const html = readFileSync(join(ROOT, "web/index.html"), "utf8");

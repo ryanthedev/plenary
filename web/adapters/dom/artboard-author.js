@@ -390,6 +390,18 @@ export function shiftNodes(d, ids, step, p, { flow = false } = {}) {
   return next;
 }
 
+/**
+ * Replay arrow presses on nodes in the flow, in the order they were made: one that is blocked at an end must not cancel
+ * a later one the other way. Presses that leave every sibling where it was return `d` itself, so they make no edit.
+ * @param {any} d @param {string[]} ids @param {number[]} steps  -1 or 1 each @param {string} p
+ */
+export function replayShifts(d, ids, steps, p) {
+  if (!ids.length) return d;
+  const parent = siblings(d, ids)[0].parentId, order = (doc) => children(doc, parent).map((n) => n.id).join("|");
+  const next = steps.reduce((doc, step) => shiftNodes(doc, ids, step, p, { flow: true }), d);
+  return order(next) === order(d) ? d : next;
+}
+
 /** Turn a node into a component and leave an instance of it in place. */
 export function makeComponent(d, id, name, p) {
   for (const n of subtree(d, target(d, id).id)) target(d, n.id);

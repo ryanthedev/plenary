@@ -1,6 +1,9 @@
 import { test, expect } from "bun:test";
-import { makeElement, touch } from "../../packages/core/model.js";
-import { solveAutoLayout } from "../../packages/core/auto-layout.js";
+import { readFileSync } from "node:fs";
+import { clone, makeElement, touch } from "../../packages/core/model.js";
+import { Doc } from "../../packages/core/doc.js";
+import { layoutScene, runLayoutEdits } from "./fixtures/layout-edits.js";
+import { layoutChanges, solveAutoLayout } from "../../packages/core/auto-layout.js";
 import { Editor } from "../../packages/core/editor.js";
 
 const frame = (dir = "row") =>
@@ -93,4 +96,35 @@ test("cyclic and self-referencing layout frames do not move themselves", () => {
   c.frameId = "c";
   const ed = new Editor({ scene: { elements: [a, b, c] } });
   expect(ed.settleAutoLayout(new Set(["f", "b", "c"]))).toEqual([]);
+});
+
+test("the editor lays nested frames out as it did before, through resizing, reparenting, deleting and undoing", () => {
+  const { boxes } = JSON.parse(readFileSync(new URL("./fixtures/layout-edits-3f726f3.json", import.meta.url), "utf8"));
+  const now = runLayoutEdits(new Editor({ scene: layoutScene() }));
+  expect(now).toEqual(boxes);
+  expect(new Set(Object.values(now)).size).toBeGreaterThan(6);
+});
+
+test("layoutChanges on a document edited in place equals one on a new document, and changes neither", () => {
+  const doc = new Doc(layoutScene());
+  const edit = (id, patch) => {
+    const el = { ...clone(doc.get(id)), ...patch };
+    el.version++;
+    const before = new Map([[id, doc.get(id)]]);
+    doc.apply({ elements: [el] });
+    const kept = JSON.stringify([...doc.byId.values()]);
+    const warm = layoutChanges(doc, new Set([id]), before);
+    expect(JSON.stringify([...doc.byId.values()])).toBe(kept);
+    expect(warm).toEqual(layoutChanges(new Doc({ elements: clone([...doc.byId.values()]) }), new Set([id]), before));
+    doc.apply({ elements: warm.map((e) => ({ ...e, version: e.version + 1 })) });
+    return warm.map((e) => e.id);
+  };
+  expect(edit("c", { width: 80 })).toContain("deep");
+  expect(edit("b", { frameId: "deep" })).toContain("b");
+  expect(edit("b", { frameId: "side" })).toContain("side");
+  expect(edit("deep", { frameId: "page" })).toContain("deep");
+  expect(edit("a", { isDeleted: true })).toContain("row");
+  edit("b", { frameId: null });
+  edit("c", { frameId: "page", width: 200 });
+  expect(layoutChanges(doc, new Set(["b"]), null)).toEqual([]);
 });

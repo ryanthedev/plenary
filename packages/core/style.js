@@ -134,18 +134,17 @@ export function roundedRect({ x, y, w, h }, radii) {
   const X = x + w,
     Y = y + h,
     k = 1 - 0.5522847;
-  return [
-    ["M", x + a, y],
-    ["L", X - b, y],
-    ...(b ? [["C", X, y + b, X - k * b, y, X, y + k * b]] : []),
-    ["L", X, Y - c],
-    ...(c ? [["C", X - c, Y, X, Y - k * c, X - k * c, Y]] : []),
-    ["L", x + d, Y],
-    ...(d ? [["C", x, Y - d, x + k * d, Y, x, Y - k * d]] : []),
-    ["L", x, y + a],
-    ...(a ? [["C", x + a, y, x, y + k * a, x + k * a, y]] : []),
-    ["Z"],
-  ];
+  /** @type {any[][]} */
+  const out = [["M", x + a, y], ["L", X - b, y]];
+  if (b) out.push(["C", X, y + b, X - k * b, y, X, y + k * b]);
+  out.push(["L", X, Y - c]);
+  if (c) out.push(["C", X - c, Y, X, Y - k * c, X - k * c, Y]);
+  out.push(["L", x + d, Y]);
+  if (d) out.push(["C", x, Y - d, x + k * d, Y, x, Y - k * d]);
+  out.push(["L", x, y + a]);
+  if (a) out.push(["C", x + a, y, x, y + k * a, x + k * a, y]);
+  out.push(["Z"]);
+  return out;
 }
 
 export function linearFill(el) {
@@ -179,14 +178,26 @@ export function shadowsOf(el) {
     }));
 }
 
+const SIDE_NAMES = ["top", "right", "bottom", "left"];
+
+/** How far shadows and side borders reach past the box. Runs for every indexed element, so it allocates nothing. */
 export function styleExtent(el) {
   const style = el.customData?.style;
   if (!style) return 0;
-  return Math.max(
-    0,
-    ...shadowsOf(el).map((v) => Math.hypot(v.x, v.y) + Math.SQRT2 * (v.blur + v.spread)),
-    ...["top", "right", "bottom", "left"].map(
-      (side, i) => finiteStyle((style.borders?.[side] ?? style.borders?.[i])?.width) / 2,
-    ),
-  );
+  let extent = 0;
+  if (Array.isArray(style.shadows)) {
+    for (let i = 0; i < 4 && i < style.shadows.length; i++) {
+      const v = style.shadows[i];
+      if (!hexColor(v?.color)) continue;
+      const x = finiteStyle(v.x ?? v.offsetX ?? v.dx), y = finiteStyle(v.y ?? v.offsetY ?? v.dy);
+      const grow = Math.max(0, finiteStyle(v.blur)) + Math.max(0, finiteStyle(v.spread));
+      extent = Math.max(extent, Math.hypot(x, y) + Math.SQRT2 * grow);
+    }
+  }
+  if (style.borders) {
+    for (let i = 0; i < 4; i++) {
+      extent = Math.max(extent, finiteStyle((style.borders[SIDE_NAMES[i]] ?? style.borders[i])?.width) / 2);
+    }
+  }
+  return extent;
 }

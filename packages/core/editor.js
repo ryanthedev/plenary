@@ -718,7 +718,7 @@ export class Editor {
 
   scopePath(el) {
     const path = [];
-    for (const item of [...ancestorFrames(this.doc,el).reverse(),el]) {
+    for (const item of [...[...ancestorFrames(this.doc,el)].reverse(),el]) {
       for (const id of [...(item.groupIds ?? [])].reverse())
         if (!path.some(s => s.group && s.id === id)) path.push({group:true,id});
       if (item !== el) path.push({group:false,id:item.id});

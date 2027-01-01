@@ -1,0 +1,470 @@
+{
+  "revision": "3f726f3",
+  "note": "It is the last commit before the optimizations, and a descendant of `ee37577`. `buildChildrenMap` did not exist there: its row times one `getOrderedChildren` call per node, which is what callers did.",
+  "meta": {
+    "timestamp": "2027-01-01T08:42:21.890Z",
+    "platform": "darwin",
+    "arch": "arm64",
+    "cpuModel": "Apple M6",
+    "cpuCores": 12,
+    "totalMemBytes": 34359738368,
+    "bunVersion": "1.4.5",
+    "loadAverage": 14.03,
+    "mode": "full",
+    "totalDurationMs": 12436,
+    "budgetsMs": {
+      "hz60": 16.67,
+      "hz120": 8.33
+    }
+  },
+  "renderSpatial": [
+    {
+      "elements": 1000,
+      "coldDisplayItems": 222,
+      "avgPanVisited": 87,
+      "avgSpatialChecked": 54,
+      "coldPaint": {
+        "n": 15,
+        "min": 0.5535,
+        "p50": 0.8965,
+        "p95": 1.833,
+        "p99": 2.5586,
+        "max": 2.74,
+        "mean": 1.0859
+      },
+      "warmPanZoom": {
+        "n": 100,
+        "min": 0.0701,
+        "p50": 0.1434,
+        "p95": 0.2276,
+        "p99": 1.1236,
+        "max": 1.496,
+        "mean": 0.1775
+      },
+      "editRepaint": {
+        "n": 100,
+        "min": 0.0675,
+        "p50": 0.1423,
+        "p95": 0.2644,
+        "p99": 1.3724,
+        "max": 1.9829,
+        "mean": 0.1858
+      },
+      "hitTest": {
+        "spatial": {
+          "n": 100,
+          "min": 0.0052,
+          "p50": 0.0287,
+          "p95": 0.0588,
+          "p99": 0.2331,
+          "max": 1.8037,
+          "mean": 0.0503
+        },
+        "linear": {
+          "n": 100,
+          "min": 0.0115,
+          "p50": 0.1761,
+          "p95": 0.4422,
+          "p99": 1.0783,
+          "max": 1.3018,
+          "mean": 0.1965
+        },
+        "speedupP50": 6.14,
+        "speedupMean": 3.91
+      },
+      "budgets": {
+        "coldPaint60Hz": true,
+        "coldPaint120Hz": true,
+        "warmPan60Hz": true,
+        "warmPan120Hz": true,
+        "editRepaint60Hz": true,
+        "editRepaint120Hz": true
+      }
+    },
+    {
+      "elements": 10000,
+      "coldDisplayItems": 1103,
+      "avgPanVisited": 543,
+      "avgSpatialChecked": 504,
+      "coldPaint": {
+        "n": 15,
+        "min": 3.6141,
+        "p50": 4.2439,
+        "p95": 4.8686,
+        "p99": 5.2998,
+        "max": 5.4076,
+        "mean": 4.2443
+      },
+      "warmPanZoom": {
+        "n": 100,
+        "min": 0.229,
+        "p50": 0.3438,
+        "p95": 0.6779,
+        "p99": 0.9469,
+        "max": 1.5293,
+        "mean": 0.3889
+      },
+      "editRepaint": {
+        "n": 100,
+        "min": 0.2216,
+        "p50": 0.3151,
+        "p95": 0.8133,
+        "p99": 1.039,
+        "max": 1.1232,
+        "mean": 0.3565
+      },
+      "hitTest": {
+        "spatial": {
+          "n": 100,
+          "min": 0.0115,
+          "p50": 0.1341,
+          "p95": 0.1865,
+          "p99": 0.3211,
+          "max": 1.3841,
+          "mean": 0.1461
+        },
+        "linear": {
+          "n": 100,
+          "min": 0.0458,
+          "p50": 1.3951,
+          "p95": 2.08,
+          "p99": 2.2691,
+          "max": 2.6666,
+          "mean": 1.3612
+        },
+        "speedupP50": 10.4,
+        "speedupMean": 9.32
+      },
+      "budgets": {
+        "coldPaint60Hz": true,
+        "coldPaint120Hz": true,
+        "warmPan60Hz": true,
+        "warmPan120Hz": true,
+        "editRepaint60Hz": true,
+        "editRepaint120Hz": true
+      }
+    },
+    {
+      "elements": 25000,
+      "coldDisplayItems": 2613,
+      "avgPanVisited": 1290,
+      "avgSpatialChecked": 1254,
+      "coldPaint": {
+        "n": 7,
+        "min": 8.8083,
+        "p50": 11.1354,
+        "p95": 12.7262,
+        "p99": 12.9096,
+        "max": 12.9555,
+        "mean": 11.0645
+      },
+      "warmPanZoom": {
+        "n": 100,
+        "min": 0.5168,
+        "p50": 0.8488,
+        "p95": 1.256,
+        "p99": 1.7496,
+        "max": 2.1841,
+        "mean": 0.9163
+      },
+      "editRepaint": {
+        "n": 30,
+        "min": 0.5958,
+        "p50": 0.9363,
+        "p95": 1.5683,
+        "p99": 2.3109,
+        "max": 2.5171,
+        "mean": 1.0272
+      },
+      "hitTest": {
+        "spatial": {
+          "n": 100,
+          "min": 0.051,
+          "p50": 0.3018,
+          "p95": 0.4138,
+          "p99": 0.5872,
+          "max": 1.533,
+          "mean": 0.3137
+        },
+        "linear": {
+          "n": 100,
+          "min": 0.3509,
+          "p50": 3.0331,
+          "p95": 4.1208,
+          "p99": 4.9933,
+          "max": 5.831,
+          "mean": 3.0363
+        },
+        "speedupP50": 10.05,
+        "speedupMean": 9.68
+      },
+      "budgets": {
+        "coldPaint60Hz": true,
+        "coldPaint120Hz": false,
+        "warmPan60Hz": true,
+        "warmPan120Hz": true,
+        "editRepaint60Hz": true,
+        "editRepaint120Hz": true
+      }
+    }
+  ],
+  "uiPipelines": {
+    "styledPaint": {
+      "styledElements": 600,
+      "clippingFrames": 200,
+      "displayItems": 3000,
+      "avgVisited": 800,
+      "coldPaint": {
+        "n": 40,
+        "min": 17.2811,
+        "p50": 24.502,
+        "p95": 30.8214,
+        "p99": 35.5422,
+        "max": 35.95,
+        "mean": 24.4151
+      },
+      "warmPan": {
+        "n": 100,
+        "min": 13.0865,
+        "p50": 18.1979,
+        "p95": 23.298,
+        "p99": 24.8035,
+        "max": 27.042,
+        "mean": 18.4055
+      },
+      "budgets": {
+        "coldPaint": {
+          "hz60": false,
+          "hz120": false
+        },
+        "warmPan": {
+          "hz60": false,
+          "hz120": false
+        }
+      }
+    },
+    "uiAst": [
+      {
+        "nodes": 50,
+        "operations": {
+          "validateUiAst": {
+            "n": 100,
+            "min": 0.0641,
+            "p50": 0.1049,
+            "p95": 0.169,
+            "p99": 0.2376,
+            "max": 1.375,
+            "mean": 0.1269
+          },
+          "resolveUiAst": {
+            "n": 100,
+            "min": 0.112,
+            "p50": 0.1674,
+            "p95": 0.2844,
+            "p99": 0.3999,
+            "max": 0.4093,
+            "mean": 0.1763
+          },
+          "mergeUiAst": {
+            "n": 100,
+            "min": 0.2673,
+            "p50": 0.5846,
+            "p95": 0.8917,
+            "p99": 0.96,
+            "max": 1.0556,
+            "mean": 0.581
+          },
+          "emitHtmlCss": {
+            "n": 100,
+            "min": 0.1557,
+            "p50": 0.2599,
+            "p95": 0.4878,
+            "p99": 0.697,
+            "max": 1.0631,
+            "mean": 0.2906
+          },
+          "emitReactTailwind": {
+            "n": 100,
+            "min": 0.1398,
+            "p50": 0.2321,
+            "p95": 0.3786,
+            "p99": 0.4422,
+            "max": 1.1436,
+            "mean": 0.2467
+          },
+          "buildChildrenMap": {
+            "n": 100,
+            "min": 0.009,
+            "p50": 0.0145,
+            "p95": 0.0175,
+            "p99": 0.0198,
+            "max": 0.0207,
+            "mean": 0.0136
+          }
+        }
+      },
+      {
+        "nodes": 200,
+        "operations": {
+          "validateUiAst": {
+            "n": 100,
+            "min": 0.1544,
+            "p50": 0.2483,
+            "p95": 0.4049,
+            "p99": 0.4216,
+            "max": 0.7752,
+            "mean": 0.2915
+          },
+          "resolveUiAst": {
+            "n": 100,
+            "min": 0.7802,
+            "p50": 1.2507,
+            "p95": 1.8097,
+            "p99": 2.029,
+            "max": 2.0545,
+            "mean": 1.2954
+          },
+          "mergeUiAst": {
+            "n": 100,
+            "min": 1.1487,
+            "p50": 1.784,
+            "p95": 2.7235,
+            "p99": 2.9192,
+            "max": 3.0752,
+            "mean": 1.887
+          },
+          "emitHtmlCss": {
+            "n": 100,
+            "min": 1.446,
+            "p50": 2.6417,
+            "p95": 3.6852,
+            "p99": 3.8754,
+            "max": 4.0074,
+            "mean": 2.7127
+          },
+          "emitReactTailwind": {
+            "n": 100,
+            "min": 1.4258,
+            "p50": 2.3249,
+            "p95": 3.3189,
+            "p99": 3.6065,
+            "max": 3.9328,
+            "mean": 2.4401
+          },
+          "buildChildrenMap": {
+            "n": 100,
+            "min": 0.3406,
+            "p50": 0.5708,
+            "p95": 0.884,
+            "p99": 0.9075,
+            "max": 1.2017,
+            "mean": 0.6122
+          }
+        }
+      },
+      {
+        "nodes": 500,
+        "operations": {
+          "validateUiAst": {
+            "n": 100,
+            "min": 0.3611,
+            "p50": 0.6638,
+            "p95": 0.8441,
+            "p99": 1.2796,
+            "max": 1.4808,
+            "mean": 0.6771
+          },
+          "resolveUiAst": {
+            "n": 100,
+            "min": 4.1355,
+            "p50": 5.8405,
+            "p95": 7.1093,
+            "p99": 8.6673,
+            "max": 9.5629,
+            "mean": 5.873
+          },
+          "mergeUiAst": {
+            "n": 100,
+            "min": 3.1338,
+            "p50": 4.7634,
+            "p95": 6.8513,
+            "p99": 7.0788,
+            "max": 7.86,
+            "mean": 4.9958
+          },
+          "emitHtmlCss": {
+            "n": 100,
+            "min": 9.5214,
+            "p50": 13.432,
+            "p95": 19.0221,
+            "p99": 20.5183,
+            "max": 20.78,
+            "mean": 14.1869
+          },
+          "emitReactTailwind": {
+            "n": 100,
+            "min": 9.4392,
+            "p50": 14.9063,
+            "p95": 18.4128,
+            "p99": 19.4525,
+            "max": 20.3073,
+            "mean": 14.8433
+          },
+          "buildChildrenMap": {
+            "n": 100,
+            "min": 3.1265,
+            "p50": 5.3761,
+            "p95": 7.7673,
+            "p99": 8.0371,
+            "max": 8.3673,
+            "mean": 5.5237
+          }
+        }
+      }
+    ],
+    "layoutChanges": [
+      {
+        "frames": 50,
+        "elements": 200,
+        "changed": 31,
+        "latencyMs": {
+          "n": 100,
+          "min": 0.058,
+          "p50": 0.1766,
+          "p95": 0.2526,
+          "p99": 0.3116,
+          "max": 1.6832,
+          "mean": 0.1798
+        }
+      },
+      {
+        "frames": 200,
+        "elements": 800,
+        "changed": 8,
+        "latencyMs": {
+          "n": 100,
+          "min": 0.1773,
+          "p50": 0.4273,
+          "p95": 0.8246,
+          "p99": 2.2555,
+          "max": 5.4727,
+          "mean": 0.5505
+        }
+      }
+    ],
+    "layoutCheck": {
+      "elements": 200,
+      "mode": "ui-mock",
+      "clashes": 40,
+      "latencyMs": {
+        "n": 100,
+        "min": 0.2155,
+        "p50": 0.4642,
+        "p95": 0.6463,
+        "p99": 0.8323,
+        "max": 1.3067,
+        "mean": 0.4342
+      }
+    }
+  }
+}

@@ -78,6 +78,55 @@ export function solveAutoLayout(frame, children) {
   return boxes;
 }
 
+/**
+ * The elements in each frame, in `doc.live()` order, without labels: they follow their hosts.
+ * @typedef {{ live: any[], structRev: number, rev: number, byFrame: Map<string, number[]>, frameOf: Map<number, string> }} FrameIndex
+ */
+/** @type {WeakMap<object, FrameIndex>} */
+const frameIndexes = new WeakMap();
+
+/** The frame `el` is laid out in, or null. */
+const memberOf = (el) => (el.frameId && !isLabel(el) ? el.frameId : null);
+
+/**
+ * Edits in place keep every element's position in `live()` and are logged by the Doc (doc.js); replay those. Anything
+ * else changed the order or the members, and starts a new index.
+ * @returns {FrameIndex}
+ */
+function frameIndex(doc) {
+  const live = doc.live(), edits = doc._edits ?? [];
+  const old = frameIndexes.get(doc);
+  const same = old && old.live === live && old.structRev === doc._structRev;
+  if (same && old.rev === doc.rev) return old;
+  if (same && edits.length && edits[0].rev <= old.rev + 1 && edits[edits.length - 1].rev === doc.rev) {
+    for (const { rev, idx, el } of edits) if (rev > old.rev) moveMember(old, idx, memberOf(el));
+    old.rev = doc.rev;
+    return old;
+  }
+  const byFrame = new Map(), frameOf = new Map();
+  for (let i = 0; i < live.length; i++) {
+    const frameId = memberOf(live[i]);
+    if (!frameId) continue;
+    frameOf.set(i, frameId);
+    const members = byFrame.get(frameId);
+    if (members) members.push(i);
+    else byFrame.set(frameId, [i]);
+  }
+  const index = { live, structRev: doc._structRev, rev: doc.rev, byFrame, frameOf };
+  frameIndexes.set(doc, index);
+  return index;
+}
+
+/** @param {FrameIndex} index @param {number} idx @param {string | null} frameId */
+function moveMember({ byFrame, frameOf }, idx, frameId) {
+  const from = frameOf.get(idx) ?? null;
+  if (from === frameId) return;
+  if (from) byFrame.set(from, byFrame.get(from).filter((i) => i !== idx));
+  if (!frameId) { frameOf.delete(idx); return; }
+  frameOf.set(idx, frameId);
+  byFrame.set(frameId, [...(byFrame.get(frameId) ?? []), idx].sort((a, b) => a - b));
+}
+
 /** Measure nested frames bottom-up. Resolve fill sizes top-down against the final parent boxes.
  * Drafts stay local until both passes finish, so intermediate positions never get versions.
  */
@@ -93,14 +142,16 @@ export function layoutChanges(doc, ids, before) {
     include(before?.get(id));
   }
   if (!affected.size) return [];
-  const children = new Map(),
-    drafts = new Map();
+  const { live, byFrame } = frameIndex(doc);
+  const childIds = (id) => (byFrame.get(id) ?? []).map((i) => live[i].id);
+  const drafts = new Map();
   const get = (id) => drafts.get(id) ?? doc.get(id);
-  for (const e of doc.live()) {
-    if (!e.frameId || isLabel(e)) continue;
-    if (!children.has(e.frameId)) children.set(e.frameId, []);
-    children.get(e.frameId).push(e.id);
-  }
+  // Each element is copied once, however often the two passes move it.
+  const draft = (id) => {
+    let el = drafts.get(id);
+    if (!el) drafts.set(id, (el = { ...doc.get(id) }));
+    return el;
+  };
   const frames = [];
   for (const id of affected) {
     const f = doc.get(id);
@@ -108,7 +159,7 @@ export function layoutChanges(doc, ids, before) {
     const parents = ancestorFrames(doc, f);
     if (f.frameId === id || parents.some((p) => p.frameId === id)) continue;
     frames.push({ id, depth: parents.length });
-    for (const kid of children.get(id) ?? []) if (config(get(kid))) affected.add(kid);
+    for (const kid of childIds(id)) if (config(get(kid))) affected.add(kid);
   }
   frames.sort((a, b) => b.depth - a.depth);
   const place = (id, box) => {
@@ -116,17 +167,18 @@ export function layoutChanges(doc, ids, before) {
       dx = box.x - el.x,
       dy = box.y - el.y;
     if (!dx && !dy && el.width === box.width && el.height === box.height) return;
-    drafts.set(id, { ...el, ...box });
+    Object.assign(draft(id), box);
     if (el.type !== "frame" || (!dx && !dy)) return;
-    const queue = new Set(children.get(id));
+    const queue = new Set(childIds(id));
     for (const key of queue) {
       if (key === id) continue;
-      const e = get(key);
-      drafts.set(key, { ...e, x: e.x + dx, y: e.y + dy });
-      for (const kid of children.get(key) ?? []) queue.add(kid);
+      const e = draft(key);
+      e.x += dx;
+      e.y += dy;
+      for (const kid of childIds(key)) queue.add(kid);
     }
   };
-  const solve = (id) => solveAutoLayout(get(id), (children.get(id) ?? []).map(get));
+  const solve = (id) => solveAutoLayout(get(id), childIds(id).map(get));
   for (const { id } of frames) place(id, solve(id).get(id));
   for (const { id } of frames.reverse()) for (const [key, box] of solve(id)) place(key, box);
   return [...drafts.values()].filter((e) => {

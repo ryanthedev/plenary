@@ -8,7 +8,7 @@
 // Colors arrive as #rrggbb or #rrggbbaa; the theme decides what "default ink" is.
 
 import { strokeWidthOf, sketchPad, roughnessOf, DEFAULT_STROKE, isShape, isLinear, isLabel, isMedia, textSize, MIN_PRESSURE, MAX_PRESSURE } from "./model.js";
-import { clippingAncestors } from "./frame-tree.js";
+import { clippingAncestors, clipResolver } from "./frame-tree.js";
 import { visibleFill, insideFrames, bbox, bounds, center, hits, hitTest, distToSeg, rotate, resolvedPoints, drawnPoints, inBox, toLocal, toWorld, angleOf, centerOf, outlineDistance, labelBox, labelAnchor, portsOf } from "./geometry.js";
 import { spatialIndex } from "./spatial.js";
 import { animState } from "./anim.js";
@@ -78,12 +78,36 @@ function cachedOutline(el, stats) {
   return pts;
 }
 
-function cachedLinear(doc, el, stats) {
-  // Bound arrows depend on their target shapes' positions, so never cache their routed points on `el` alone.
-  if (el.startBinding?.elementId || el.endBinding?.elementId) {
-    if (stats) stats.cacheMisses = (stats.cacheMisses ?? 0) + 1;
-    return el.type === "freedraw" ? resolvedPoints(doc, el) : drawnPoints(doc, el);
+/** Routes of elbows and bound lines. Apart from geoCache: a route also depends on the document it was worked out in. */
+const routeCache = new WeakMap();
+// Everything besides the document's revision that a route is worked out from, as the elements are now: a gesture or a
+// test may have changed one in place. Compared item by item.
+function routeKey(doc, el, out) {
+  hashPoints(el.points);
+  out.push(doc.rev, el.type, el.version, el.versionNonce, el.x, el.y, el.points?.length, _ptHash[0], _ptHash[1], !!el.roundness, !!el.elbowed);
+  for (const b of [el.startBinding, el.endBinding]) {
+    const end = b ? doc.get(b.elementId) : null, r = end?.customData?.style?.radii;
+    out.push(b?.elementId, b?.gap, b?.side, b?.fixedPoint?.[0], b?.fixedPoint?.[1], end);
+    if (end) out.push(end.type, end.version, end.versionNonce, end.x, end.y, end.width, end.height, end.angle, end.roundness?.value, r?.[0], r?.[1], r?.[2], r?.[3]);
   }
+  return out;
+}
+
+function cachedRoute(doc, el, stats) {
+  const key = routeKey(doc, el, []), hit = routeCache.get(el);
+  if (hit && hit.doc === doc && hit.key.length === key.length && hit.key.every((v, i) => Object.is(v, key[i]))) {
+    if (stats) stats.cacheHits = (stats.cacheHits ?? 0) + 1;
+    return hit.pts;
+  }
+  if (stats) stats.cacheMisses = (stats.cacheMisses ?? 0) + 1;
+  const pts = drawnPoints(doc, el);
+  routeCache.set(el, { doc, key, pts });
+  return pts;
+}
+
+function cachedLinear(doc, el, stats) {
+  // An elbow goes around other elements, even when neither of its ends is bound to one.
+  if (el.type !== "freedraw" && (el.elbowed || el.startBinding?.elementId || el.endBinding?.elementId)) return cachedRoute(doc, el, stats);
   const pLen = hashPoints(el.points);
   const h1 = _ptHash[0], h2 = _ptHash[1];
   const hit = geoCache.get(el);
@@ -209,20 +233,32 @@ function isPotentialBackdrop(cand) {
 }
 
 function backdropsBefore(doc, target, x0, y0, x1, y1) {
-  const cands = spatialIndex(doc).queryRect(x0, y0, x1, y1);
-  let stop = -1;
-  for (let i = 0; i < cands.length; i++) {
-    if (cands[i].id === target.id) { stop = i; break; }
+  // The grid is coarse: leave out what only shares a cell. A unit of slack is for rounding at the edges.
+  const out = spatialIndex(doc).querySurfacesBelow(target.id, x0, y0, x1, y1)?.filter(cand => {
+    if (!isPotentialBackdrop(cand)) return false;
+    const b = bounds(cand);
+    return b.x <= x1 + 1 && b.y <= y1 + 1 && b.x + b.w >= x0 - 1 && b.y + b.h >= y0 - 1;
+  });
+  return out?.length ? out : null;
+}
+
+const darkest = (p, q) => ({ r: Math.min(p.r, q.r), g: Math.min(p.g, q.g), b: Math.min(p.b, q.b) });
+
+// True when default ink stays dark over `behind`, wherever it is probed and whatever covers what: no mix of the
+// background and these fills can be near-black, because each channel of a mix is at least the lowest of its parts.
+// False means "find out", and it is the answer for a surface whose colors are not known here (a picture, a card).
+function staysReadable(baseBg, behind, theme) {
+  let low = baseBg;
+  for (const cand of behind ?? []) {
+    const gradient = linearFill(cand);
+    if (isMedia(cand) || (cand.type === "rectangle" && (parseLinkCardFromElement(cand) || parseEmbedFromElement(cand)))) return false;
+    for (const color of gradient ? gradient.stops.map(s => s.color) : [ink(cand.backgroundColor, theme)]) {
+      const fill = hexToRgba(color);
+      if (!fill) return false;
+      low = darkest(low, fill);
+    }
   }
-  if (stop <= 0) return null;
-  let out = null;
-  for (let i = 0; i < stop; i++) {
-    const cand = cands[i];
-    if (!isPotentialBackdrop(cand)) continue;
-    if (!out) out = [];
-    out.push(cand);
-  }
-  return out;
+  return relativeLuminance(low) > UNREADABLE_DARK_LUMINANCE;
 }
 
 export function ink(c, theme) {
@@ -254,6 +290,8 @@ function labelInk(box, doc, el, theme) {
   if (!baseBg) return rawDarkInk(raw);
   const c = centerOf(box);
   const behind = backdropsBefore(doc, box, c.x, c.y, c.x, c.y);
+  // Covered or not, the ink is the same: no need to look at what covers what.
+  if (rawDarkInk(raw) === darkInkFor(raw, theme) && staysReadable(boxFg ? darkest(baseBg, boxFg) : baseBg, behind, theme)) return rawDarkInk(raw);
   let surface = baseBg;
   let covered = false;
   if (behind) {
@@ -292,6 +330,7 @@ function standaloneTextInk(doc, el, theme) {
       ? lightInkFor(theme)
       : darkInkFor(raw, theme);
   }
+  if (rawDarkInk(raw) === darkInkFor(raw, theme) && staysReadable(baseBg, behind, theme)) return rawDarkInk(raw);
   const b = bbox(el);
   const ang = angleOf(el);
   const rawPts = [
@@ -912,14 +951,15 @@ export function shapeLinkOf(doc, el, p, view, time) {
 // Paint one element into `out`. `P` maps scene → screen. `opts.linkChips`: also the ↗ chip of a linked shape (the editor's).
 export function frameClip(frame, P) {
   const b = bbox(frame);
-  const cmds = mapCommands(roundedRect(b, radiiOf(frame, b) ?? [0, 0, 0, 0]), (x, y) => {
+  const cmds = mapCommands(roundedRect(b, radiiOf(frame, b) ?? [0, 0, 0, 0]), !angleOf(frame) ? P : (x, y) => {
     const p = toWorld(frame, { x, y });
     return P(p.x, p.y);
   });
   return { id: frame.id, cmds };
 }
 
-export function paintElement(doc, el, P, view, theme, out, opts = {}) {
+/** `clipsOf(el)`: the projected clips of the frames around `el`, when the caller paints many elements and shares them. */
+export function paintElement(doc, el, P, view, theme, out, opts = {}, clipsOf = null) {
   const a = opts.time == null ? null : animState(el, opts.time);
   if (a && a.opacity <= 0) return;
   if (a?.clip && (a.clip.w <= 0 || a.clip.h <= 0)) return;
@@ -1112,14 +1152,18 @@ export function paintElement(doc, el, P, view, theme, out, opts = {}) {
       paintEmbedCard(el, embed, Q, QNoRot, view, theme, out, { opacity, progress, aRot, aScale, glow, allText: opts.allText });
       return;
     }
-    const pts = cachedOutline(el, opts.stats).map(p => Q(p[0], p[1]));
+    const outline = cachedOutline(el, opts.stats);
+    /** @type {number[][] | null} */
+    let projected = null;
+    // Projected only when it is drawn: shapes with an exact path (round corners, icons) mostly don't need it.
+    const outlinePts = () => projected ??= outline.map(p => Q(p[0], p[1]));
     const frame = el.type === "frame";
     const wire = frame && el.strokeColor === DEFAULT_STROKE && el.strokeWidth === 1 && el.strokeStyle === "solid";
-    if (glow > 0 && pts.length >= 2) {
-      out.push({ t: "path", id: el.id + ":glow", cmds: pts.map((p, i) => [i ? "L" : "M", ...p]), stroke: theme.accent, width: width + 8 * s * glow, dash: null, opacity: opacity * 0.28 * glow });
+    if (glow > 0 && outlinePts().length >= 2) {
+      out.push({ t: "path", id: el.id + ":glow", cmds: outlinePts().map((p, i) => [i ? "L" : "M", ...p]), stroke: theme.accent, width: width + 8 * s * glow, dash: null, opacity: opacity * 0.28 * glow });
     }
     const box = bbox(el), style = el.customData?.style;
-    const projectLocal = (x, y) => {
+    const projectLocal = !angleOf(el) ? Q : (x, y) => {
       const p = toWorld(el, { x, y });
       return Q(p.x, p.y);
     };
@@ -1135,48 +1179,49 @@ export function paintElement(doc, el, P, view, theme, out, opts = {}) {
       const end = t => projectLocal(box.x + (box.w + t * len * u) / 2, box.y + (box.h + t * len * v) / 2);
       Object.assign(gradient, { from: end(-1), to: end(1) });
     }
-    for (const shadow of shadowsOf(el)) {
+    const shadows = shadowsOf(el), silhouette = shadows.length ? local || localOutline(el).map((p, j) => [j ? "L" : "M", ...p]) : null;
+    for (const shadow of shadows) {
       const count = shadow.blur ? 8 : 1;
       for (let i = count; i > 0; i--) {
         const pad = shadow.spread + shadow.blur * i / count;
         const expand = (x, y) => projectLocal(x + (2 * (x - box.x) / (box.w || 1) - 1) * pad + shadow.x,
           y + (2 * (y - box.y) / (box.h || 1) - 1) * pad + shadow.y);
-        const cmds = mapCommands(local || localOutline(el).map((p, j) => [j ? "L" : "M", ...p]), expand);
+        const cmds = mapCommands(silhouette, expand);
         out.push({ t: "path", id: el.id + ":shadow", cmds, fill: shadow.color, ...rule, opacity: opacity * shadow.alpha / count });
       }
     }
     if ((gradient || fill) && progress >= 1) {
-      const poly = pts.slice(0, -1);
-      if (gradient || icon || (exact && (!el.fillStyle || el.fillStyle === "solid"))) out.push({ t: "path", id: el.id, cmds: exact || poly.map((p, i) => [i ? "L" : "M", ...p]),
+      const poly = () => outlinePts().slice(0, -1);
+      if (gradient || icon || (exact && (!el.fillStyle || el.fillStyle === "solid"))) out.push({ t: "path", id: el.id, cmds: exact || poly().map((p, i) => [i ? "L" : "M", ...p]),
         fill: hexColor(fill) ? fill : gradient?.stops[0].color ?? "#888888", opacity, ...rule, ...(gradient ? { gradient } : {}) });
-      else if (!el.fillStyle || el.fillStyle === "solid") out.push({ t: "path", id: el.id, cmds: poly.map((p, i) => [i ? "L" : "M", ...p]), fill, opacity });
+      else if (!el.fillStyle || el.fillStyle === "solid") out.push({ t: "path", id: el.id, cmds: poly().map((p, i) => [i ? "L" : "M", ...p]), fill, opacity });
       else {   // hachure / cross-hatch / zigzag: lines in the fill color, slightly hand-drawn
         const cmds = [], jj = () => (r() - 0.5) * rough;
-        for (const [a, b] of fillLines(el.fillStyle, poly, width)) cmds.push(["M", a[0] + jj(), a[1] + jj()], ["L", b[0] + jj(), b[1] + jj()]);
+        for (const [a, b] of fillLines(el.fillStyle, poly(), width)) cmds.push(["M", a[0] + jj(), a[1] + jj()], ["L", b[0] + jj(), b[1] + jj()]);
         if (cmds.length) out.push({ t: "path", id: el.id, cmds, stroke: fill, width: Math.max(0.5, width / 2), dash: null, opacity });
       }
     }
     if (style?.borders && !icon) {
       const sides = ["top", "right", "bottom", "left"];
       // Split at each side's start, retaining its trailing corner arc.
-      const outline = roundedRect(box, radii || [0, 0, 0, 0]);
-      const starts = outline.flatMap((c, i) => c[0] === "L" ? [i] : []);
+      const edge = roundedRect(box, radii || [0, 0, 0, 0]);
+      const starts = edge.flatMap((c, i) => c[0] === "L" ? [i] : []);
       sides.forEach((side, i) => {
         const border = style.borders[side] ?? style.borders[i];
         if (!hexColor(border?.color) || !Number.isFinite(border.width) || border.width <= 0) return;
-        const start = starts[i], [, x, y] = outline[start - 1];
-        const cmds = mapCommands([["M", x, y], ...outline.slice(start, starts[i + 1] ?? -1)], projectLocal);
+        const start = starts[i], [, x, y] = edge[start - 1];
+        const cmds = mapCommands([["M", x, y], ...edge.slice(start, starts[i + 1] ?? -1)], projectLocal);
         out.push({ t: "path", id: el.id, cmds, stroke: border.color, width: Math.min(1e6, border.width) * s, opacity });
       });
     } else if (wire) {
       if (!opts.exportTarget) {
         const cmds = [];
-        if (rough && radii) sketch(cmds, pts, r, rough, true);
-        else cmds.push(...(exact || pts.map((p, i) => [i ? "L" : "M", ...p])));
+        if (rough && radii) sketch(cmds, outlinePts(), r, rough, true);
+        else cmds.push(...(exact || outlinePts().map((p, i) => [i ? "L" : "M", ...p])));
         out.push({ t: "path", id: el.id, cmds, stroke: theme.dim, width: 1, dash: null, opacity });
       }
     } else if (stroke && exact && progress >= 1) out.push({ t: "path", id: el.id, cmds: exact, stroke, width, dash, opacity });
-    else if (stroke) { const cmds = []; sketch(cmds, trim(pts, progress), r, rough, progress >= 1); if (cmds.length) out.push({ t: "path", id: el.id, cmds, stroke, width, dash, opacity }); }
+    else if (stroke) { const cmds = []; sketch(cmds, trim(outlinePts(), progress), r, rough, progress >= 1); if (cmds.length) out.push({ t: "path", id: el.id, cmds, stroke, width, dash, opacity }); }
     if (frame && !opts.exportTarget) {
       const [x, y] = projectLocal(box.x, box.y);
       out.push({ t: "text", id: el.id + ":name", x, y: y - 18 * Math.min(1, s), text: el.name || "Frame", size: 12 * Math.min(1, s) + 2, color: theme.dim, align: "left", lineHeight: 1.2, opacity });
@@ -1228,7 +1273,7 @@ export function paintElement(doc, el, P, view, theme, out, opts = {}) {
     // A linked shape that painted something, and not too faintly to be seen, gets its chip on top of it.
     const chipUrl = opts.linkChips && out.length > startIdx && opacity >= LINK_MIN_ALPHA ? shapeLinkTarget(el) : null;
     if (chipUrl) paintLinkChip(doc, el, chipUrl, Q, s, out, opts.stats);
-    const frameClips = (el.frameId || isLabel(el)) && clippingAncestors(doc, el).map(f => frameClip(f, P));
+    const frameClips = (el.frameId || isLabel(el)) && (clipsOf ? clipsOf(el) : clippingAncestors(doc, el).map(f => frameClip(f, P)));
     if (frameClips?.length || clipRect || itemBlendMode || itemClipShape || chipUrl) {
       for (let i = startIdx; i < out.length; i++) {
         if (frameClips?.length) out[i].frameClips = frameClips;
@@ -1252,7 +1297,11 @@ export function paintScene(doc, view, theme, opts = {}) {
     candidates = doc.visible();
   }
   if (opts.stats) opts.stats.visited = (opts.stats.visited ?? 0) + candidates.length;
-  for (const el of candidates) if (!seen || seen(el)) paintElement(doc, el, P, view, theme, out, opts);
+  const clipsOf = clipResolver(doc, f => {
+    if (opts.stats) opts.stats.frameClips = (opts.stats.frameClips ?? 0) + 1;
+    return frameClip(f, P);
+  });
+  for (const el of candidates) if (!seen || seen(el)) paintElement(doc, el, P, view, theme, out, opts, clipsOf);
   return opts.allText ? out : out.filter(it => it.t !== "text" || !(it.size < TEXT_MIN));
 }
 
@@ -1881,7 +1930,7 @@ export function paintSnapIndicator(doc, snap, view, theme, out) {
 
 // `opts.clip` ({ w, h }, screen px): leave out what can't reach the screen. Generous on purpose:
 // a rotated shape's corners pass its box (half its size each way), a label rides its container, and
-// arrows bound to shapes are routed when drawn, so they're always kept. Never while the timeline
+// the index has already left out the lines whose route is off screen. Never while the timeline
 // plays (animations move things). Null: draw everything.
 function clipTest(doc, view, opts) {
   const c = opts.clip;

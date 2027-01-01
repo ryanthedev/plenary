@@ -82,23 +82,8 @@ const CSS_ANGLE_RE = /^(?:to\s+(?:top|bottom|left|right)(?:\s+(?:top|bottom|left
 const FONT_FAMILY_RE = /^[A-Za-z0-9\s,'"-]+$/;
 const SVG_PATH_RE = /^[Mm][MmLlHhVvCcSsQqTtAaZz0-9.,+\-\s]*$/;
 const SVG_VIEWBOX_RE = /^-?\d+(?:\.\d+)?\s+-?\d+(?:\.\d+)?\s+\d+(?:\.\d+)?\s+\d+(?:\.\d+)?$/;
-const UNSAFE_CSS_SUBSTRINGS = [
-  "@import",
-  "url(",
-  "expression(",
-  "javascript:",
-  "vbscript:",
-  "behavior:",
-  "-moz-binding",
-  "/*",
-  "*/",
-  "<",
-  ">",
-  ";",
-  "{",
-  "}",
-  "\\",
-];
+// Control characters, and the tokens with which a value could leave its declaration or load something.
+const UNSAFE_CSS_RE = /[\x00-\x1f\x7f<>;{}\\]|@import|url\(|expression\(|javascript:|vbscript:|behavior:|-moz-binding|\/\*|\*\//i;
 
 const ALLOWED_COLOR_NAMES = new Set([
   "transparent",
@@ -482,15 +467,7 @@ function deepEqual(a, b) {
  * @returns {boolean}
  */
 function hasUnsafeCssToken(s) {
-  for (let i = 0; i < s.length; i++) {
-    const code = s.charCodeAt(i);
-    if (code < 0x20 || code === 0x7f) return true;
-  }
-  const lower = s.toLowerCase();
-  for (const bad of UNSAFE_CSS_SUBSTRINGS) {
-    if (lower.includes(bad)) return true;
-  }
-  return false;
+  return UNSAFE_CSS_RE.test(s);
 }
 
 /**
@@ -771,6 +748,27 @@ function isValidTokenValue(val) {
 // ---------------------------------------------------------------------------
 // Recursive prototype-pollution & event-handler scanner
 // ---------------------------------------------------------------------------
+
+/** @param {string} key */
+function isForbiddenKey(key) {
+  const c = key.charCodeAt(0) | 32;   // lower case: only the names that start with these letters need a closer look
+  return ((c === 111 || c === 99 || c === 112) && (/^on[a-z]/i.test(key) || FORBIDDEN_KEYS.has(key))) || key === "__proto__";
+}
+
+/**
+ * Would `scanForbiddenKeys` report anything? Nearly always not, and finding that out needs no paths.
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+function hasForbiddenKeys(value) {
+  if (value === null || typeof value !== "object") return false;
+  if (Array.isArray(value)) return value.some(hasForbiddenKeys);
+  if (!isPlainObject(value)) return true;
+  for (const key of Object.getOwnPropertyNames(value)) {
+    if (isForbiddenKey(key) || hasForbiddenKeys(value[key])) return true;
+  }
+  return false;
+}
 
 /**
  * Scan any value tree for prototype-polluting keys or `on*` event handler keys.
@@ -1274,6 +1272,104 @@ function validateProvenance(prov, path, errors) {
 }
 
 /**
+ * Validate one node of a node map: everything but its place in the tree as a whole (cycles and depth).
+ * @param {string} key
+ * @param {Record<string, any>} nodes
+ * @param {string} rootId
+ * @param {string} scopePath
+ * @param {Record<string, any>} components
+ * @param {string[]} errors
+ * @param {ValidationOptions} options
+ */
+function validateNode(key, nodes, rootId, scopePath, components, errors, options) {
+  const node = nodes[key];
+  const npath = scopePath + "." + key;
+  if (!SAFE_ID_RE.test(key)) {
+    errors.push(npath + ": invalid node ID");
+  }
+  if (!isPlainObject(node)) {
+    errors.push(npath + ": node must be an object");
+    return;
+  }
+  for (const nk of Object.getOwnPropertyNames(node)) {
+    if (!ALLOWED_NODE_KEYS.has(nk)) {
+      errors.push(npath + "." + nk + ": disallowed node property");
+    }
+  }
+  if (node.id !== key) {
+    errors.push(npath + ": node.id must match its map key");
+  }
+  if (typeof node.type !== "string" || !NODE_TYPE_SET.has(node.type)) {
+    errors.push(npath + ".type: unsupported node type " + JSON.stringify(node.type));
+  }
+  if (key === rootId) {
+    if (node.parentId !== null) {
+      errors.push(npath + ".parentId: root node must have parentId === null");
+    }
+  } else {
+    if (typeof node.parentId !== "string" || !Object.prototype.hasOwnProperty.call(nodes, node.parentId)) {
+      errors.push(npath + ".parentId: must reference an existing parent node");
+    } else {
+      const parent = nodes[node.parentId];
+      if (isPlainObject(parent) && parent.type === "instance") {
+        errors.push(npath + ".parentId: instance nodes cannot have direct children");
+      } else if (isPlainObject(parent) && typeof parent.type === "string" && NODE_TYPE_SET.has(parent.type) && !CONTAINER_TYPE_SET.has(parent.type)) {
+        errors.push(npath + ".parentId: parent type " + parent.type + " cannot contain children");
+      }
+    }
+  }
+  if (!isValidOrderKey(node.orderKey)) {
+    errors.push(npath + ".orderKey: invalid fractional orderKey " + JSON.stringify(node.orderKey));
+  }
+  if (node.name !== undefined && typeof node.name !== "string") errors.push(npath + ".name: must be string");
+  if (node.slot !== undefined && (typeof node.slot !== "string" || !SAFE_ID_RE.test(node.slot))) {
+    errors.push(npath + ".slot: invalid slot identifier");
+  }
+  if (Object.hasOwn(node, "isDeleted") && (key === rootId || typeof node.isDeleted !== "boolean"))
+    errors.push(npath + ".isDeleted: only a boolean on non-root nodes is allowed");
+  if (node.visible !== undefined && typeof node.visible !== "boolean") errors.push(npath + ".visible: must be boolean");
+  if (node.text !== undefined && typeof node.text !== "string") errors.push(npath + ".text: must be string");
+  if (node.layout !== undefined) validateLayout(node.layout, npath + ".layout", errors);
+  if (node.style !== undefined) validateStyle(node.style, npath + ".style", errors);
+  if (node.props !== undefined && typeof node.type === "string" && NODE_TYPE_SET.has(node.type)) {
+    validateProps(node.type, node.props, npath + ".props", errors, options);
+  }
+  if (node.link !== undefined && !isValidLink(node.link)) {
+    errors.push(npath + ".link: disallowed link target");
+  }
+  if (node.provenance !== undefined) validateProvenance(node.provenance, npath + ".provenance", errors);
+  if (node.commentAnchors !== undefined) {
+    if (!Array.isArray(node.commentAnchors) || !node.commentAnchors.every(c => typeof c === "string" && c.length > 0)) {
+      errors.push(npath + ".commentAnchors: must be non-empty string[]");
+    }
+  }
+
+  if (node.type === "instance") {
+    if (typeof node.componentId !== "string" || !Object.prototype.hasOwnProperty.call(components, node.componentId)) {
+      errors.push(npath + ".componentId: missing component reference " + JSON.stringify(node.componentId));
+    } else {
+      const comp = components[node.componentId];
+      if (node.variant !== undefined) {
+        if (typeof node.variant !== "string") {
+          errors.push(npath + ".variant: must be string");
+        } else if (!isPlainObject(comp?.variants) || !Object.prototype.hasOwnProperty.call(comp.variants, node.variant)) {
+          errors.push(npath + ".variant: unknown variant " + JSON.stringify(node.variant) + " for component " + node.componentId);
+        }
+      }
+    }
+    if (node.overrides !== undefined) {
+      if (!isPlainObject(node.overrides)) {
+        errors.push(npath + ".overrides: must be an object");
+      } else {
+        for (const targetKey of Object.getOwnPropertyNames(node.overrides)) {
+          validateOverride(node.overrides[targetKey], npath + ".overrides." + targetKey, errors, options);
+        }
+      }
+    }
+  }
+}
+
+/**
  * Validate a node map (used for both document.nodes and component.nodes).
  * @param {Record<string, any>} nodes
  * @param {string} rootId
@@ -1293,96 +1389,29 @@ function validateNodeMap(nodes, rootId, scopePath, components, errors, options) 
     return;
   }
 
-  for (const key of nodeKeys) {
-    const node = nodes[key];
-    const npath = scopePath + "." + key;
-    if (!SAFE_ID_RE.test(key)) {
-      errors.push(npath + ": invalid node ID");
-    }
-    if (!isPlainObject(node)) {
-      errors.push(npath + ": node must be an object");
-      continue;
-    }
-    for (const nk of Object.getOwnPropertyNames(node)) {
-      if (!ALLOWED_NODE_KEYS.has(nk)) {
-        errors.push(npath + "." + nk + ": disallowed node property");
-      }
-    }
-    if (node.id !== key) {
-      errors.push(npath + ": node.id must match its map key");
-    }
-    if (typeof node.type !== "string" || !NODE_TYPE_SET.has(node.type)) {
-      errors.push(npath + ".type: unsupported node type " + JSON.stringify(node.type));
-    }
-    if (key === rootId) {
-      if (node.parentId !== null) {
-        errors.push(npath + ".parentId: root node must have parentId === null");
-      }
-    } else {
-      if (typeof node.parentId !== "string" || !Object.prototype.hasOwnProperty.call(nodes, node.parentId)) {
-        errors.push(npath + ".parentId: must reference an existing parent node");
-      } else {
-        const parent = nodes[node.parentId];
-        if (isPlainObject(parent) && parent.type === "instance") {
-          errors.push(npath + ".parentId: instance nodes cannot have direct children");
-        } else if (isPlainObject(parent) && typeof parent.type === "string" && NODE_TYPE_SET.has(parent.type) && !CONTAINER_TYPE_SET.has(parent.type)) {
-          errors.push(npath + ".parentId: parent type " + parent.type + " cannot contain children");
-        }
-      }
-    }
-    if (!isValidOrderKey(node.orderKey)) {
-      errors.push(npath + ".orderKey: invalid fractional orderKey " + JSON.stringify(node.orderKey));
-    }
-    if (node.name !== undefined && typeof node.name !== "string") errors.push(npath + ".name: must be string");
-    if (node.slot !== undefined && (typeof node.slot !== "string" || !SAFE_ID_RE.test(node.slot))) {
-      errors.push(npath + ".slot: invalid slot identifier");
-    }
-    if (Object.hasOwn(node, "isDeleted") && (key === rootId || typeof node.isDeleted !== "boolean"))
-      errors.push(npath + ".isDeleted: only a boolean on non-root nodes is allowed");
-    if (node.visible !== undefined && typeof node.visible !== "boolean") errors.push(npath + ".visible: must be boolean");
-    if (node.text !== undefined && typeof node.text !== "string") errors.push(npath + ".text: must be string");
-    if (node.layout !== undefined) validateLayout(node.layout, npath + ".layout", errors);
-    if (node.style !== undefined) validateStyle(node.style, npath + ".style", errors);
-    if (node.props !== undefined && typeof node.type === "string" && NODE_TYPE_SET.has(node.type)) {
-      validateProps(node.type, node.props, npath + ".props", errors, options);
-    }
-    if (node.link !== undefined && !isValidLink(node.link)) {
-      errors.push(npath + ".link: disallowed link target");
-    }
-    if (node.provenance !== undefined) validateProvenance(node.provenance, npath + ".provenance", errors);
-    if (node.commentAnchors !== undefined) {
-      if (!Array.isArray(node.commentAnchors) || !node.commentAnchors.every(c => typeof c === "string" && c.length > 0)) {
-        errors.push(npath + ".commentAnchors: must be non-empty string[]");
-      }
-    }
-
-    if (node.type === "instance") {
-      if (typeof node.componentId !== "string" || !Object.prototype.hasOwnProperty.call(components, node.componentId)) {
-        errors.push(npath + ".componentId: missing component reference " + JSON.stringify(node.componentId));
-      } else {
-        const comp = components[node.componentId];
-        if (node.variant !== undefined) {
-          if (typeof node.variant !== "string") {
-            errors.push(npath + ".variant: must be string");
-          } else if (!isPlainObject(comp?.variants) || !Object.prototype.hasOwnProperty.call(comp.variants, node.variant)) {
-            errors.push(npath + ".variant: unknown variant " + JSON.stringify(node.variant) + " for component " + node.componentId);
-          }
-        }
-      }
-      if (node.overrides !== undefined) {
-        if (!isPlainObject(node.overrides)) {
-          errors.push(npath + ".overrides: must be an object");
-        } else {
-          for (const targetKey of Object.getOwnPropertyNames(node.overrides)) {
-            validateOverride(node.overrides[targetKey], npath + ".overrides." + targetKey, errors, options);
-          }
-        }
-      }
-    }
-  }
+  for (const key of nodeKeys) validateNode(key, nodes, rootId, scopePath, components, errors, options);
 
   // Cycle detection, root membership, and depth <= MAX_TREE_DEPTH
+  /** @type {Map<string, number>} depth of every node known to hang from the root */
+  const depths = new Map([[rootId, 0]]);
+  /**
+   * Depth of a node, or Infinity when its parents don't lead to the root within `left` steps.
+   * @param {string} key
+   * @param {number} left
+   * @returns {number}
+   */
+  const depthOf = (key, left) => {
+    const known = depths.get(key);
+    if (known !== undefined) return known;
+    const parentId = nodes[key]?.parentId;
+    if (left === 0 || typeof parentId !== "string" || !Object.hasOwn(nodes, parentId)) return Infinity;
+    const depth = depthOf(parentId, left - 1) + 1;
+    if (depth <= MAX_TREE_DEPTH) depths.set(key, depth);
+    return depth;
+  };
   for (const key of nodeKeys) {
+    if (depthOf(key, MAX_TREE_DEPTH) <= MAX_TREE_DEPTH) continue;
+    // Walk it again, alone, to name what is wrong.
     let curr = key;
     const seen = new Set();
     let depth = 0;
@@ -1468,7 +1497,7 @@ export function validateUiAst(doc, options = {}) {
     return { ok: false, errors: ["UI-AST must be a plain object"] };
   }
 
-  scanForbiddenKeys(doc, "doc", errors);
+  if (hasForbiddenKeys(doc)) scanForbiddenKeys(doc, "doc", errors);
   if (errors.length > 0) {
     return { ok: false, errors };
   }
@@ -1554,10 +1583,12 @@ export function validateUiAst(doc, options = {}) {
  * @returns {asserts doc is UiAstDocument}
  */
 export function assertValidUiAst(doc, options = {}) {
-  const res = validateUiAst(doc, options);
-  if (!res.ok) {
-    throw new Error("Invalid UI-AST:\n- " + res.errors.join("\n- "));
-  }
+  throwIfInvalid(validateUiAst(doc, options).errors);
+}
+
+/** @param {string[]} errors */
+function throwIfInvalid(errors) {
+  if (errors.length > 0) throw new Error("Invalid UI-AST:\n- " + errors.join("\n- "));
 }
 
 // ---------------------------------------------------------------------------
@@ -1580,6 +1611,26 @@ export function getOrderedChildren(nodes, parentId) {
     }
   }
   children.sort(compareSiblings);
+  return children;
+}
+
+/**
+ * Group nodes by `parentId` in one pass, every group sorted once as `getOrderedChildren` sorts it (deleted nodes
+ * included). For code that visits a whole tree; `getOrderedChildren` scans all the nodes for each parent.
+ * @param {Record<string, UINode>} nodes
+ * @returns {Map<string | null, UINode[]>}
+ */
+export function buildChildrenMap(nodes) {
+  /** @type {Map<string | null, UINode[]>} */
+  const children = new Map();
+  for (const id of Object.keys(nodes)) {
+    const node = nodes[id];
+    if (!node) continue;
+    const siblings = children.get(node.parentId);
+    if (siblings) siblings.push(node);
+    else children.set(node.parentId, [node]);
+  }
+  for (const siblings of children.values()) if (siblings.length > 1) siblings.sort(compareSiblings);
   return children;
 }
 
@@ -1670,15 +1721,46 @@ function allocateNodeId(baseId, usedIds) {
 }
 
 /**
- * Expand a single `instance` node into concrete primitive nodes inside `outNodes`.
+ * What one call that expands instances works with.
+ * @typedef {Object} Expansion
+ * @property {Record<string, ComponentDef>} components
+ * @property {Record<string, UINode>} outNodes
+ * @property {Set<string>} usedIds
+ * @property {string[]} expandedIds nodes made from a component: new combinations of values that were only valid apart
+ * @property {Map<string, Map<string | null, UINode[]>>} childMaps children per component, for all its instances
+ */
+
+/**
+ * @param {UiAstDocument} doc
+ * @returns {Expansion}
+ */
+function startExpansion(doc) {
+  return { components: doc.components, outNodes: {}, usedIds: new Set(Object.keys(doc.nodes)), expandedIds: [], childMaps: new Map() };
+}
+
+/**
+ * Throw as `assertValidUiAst` would if an expanded node is invalid (an override may set a prop that its target's type
+ * lacks). The rest was copied from a valid document, and expansion itself keeps the tree sound and its depth in bounds.
+ * @param {Expansion} ex
+ * @param {string} rootId
+ * @param {ValidationOptions} options
+ */
+function assertValidExpansion(ex, rootId, options) {
+  /** @type {string[]} */
+  const errors = [];
+  for (const id of ex.expandedIds.sort()) validateNode(id, ex.outNodes, rootId, "doc.nodes", ex.components, errors, options);
+  throwIfInvalid(errors);
+}
+
+/**
+ * Expand a single `instance` node into concrete primitive nodes inside `ex.outNodes`.
  * @param {UINode} instNode
- * @param {Record<string, ComponentDef>} components
- * @param {Record<string, UINode>} outNodes
- * @param {Set<string>} usedIds
+ * @param {Expansion} ex
  * @param {string[]} activeStack
  * @param {number} baseDepth
  */
-function expandInstanceNode(instNode, components, outNodes, usedIds, activeStack, baseDepth) {
+function expandInstanceNode(instNode, ex, activeStack, baseDepth) {
+  const { components, outNodes, usedIds } = ex;
   const compId = instNode.componentId;
   if (!compId || !Object.prototype.hasOwnProperty.call(components, compId)) {
     throw new Error("Missing component reference: " + String(compId));
@@ -1687,6 +1769,8 @@ function expandInstanceNode(instNode, components, outNodes, usedIds, activeStack
     throw new Error("Recursive component reference: " + [...activeStack, compId].join(" -> "));
   }
   const comp = components[compId];
+  let childrenOf = ex.childMaps.get(compId);
+  if (!childrenOf) ex.childMaps.set(compId, childrenOf = buildChildrenMap(comp.nodes));
   const variantName = instNode.variant ?? comp.defaultVariant;
   const variantOverrides = variantName && comp.variants ? comp.variants[variantName] : undefined;
   const instOverrides = instNode.overrides;
@@ -1753,11 +1837,11 @@ function expandInstanceNode(instNode, components, outNodes, usedIds, activeStack
     }
 
     if (resolved.type === "instance") {
-      expandInstanceNode(resolved, components, outNodes, usedIds, [...activeStack, compId], depth);
+      expandInstanceNode(resolved, ex, [...activeStack, compId], depth);
     } else {
       outNodes[expandedId] = resolved;
-      const children = getOrderedChildren(comp.nodes, compNodeId);
-      for (const child of children) {
+      ex.expandedIds.push(expandedId);
+      for (const child of childrenOf.get(compNodeId) ?? []) {
         visit(child.id, expandedId, depth + 1);
       }
     }
@@ -1768,7 +1852,7 @@ function expandInstanceNode(instNode, components, outNodes, usedIds, activeStack
 
 /**
  * Validate a UI-AST document and expand all `instance` nodes into concrete primitives.
- * Validates both the input document and the expanded result (including depth <= 32).
+ * Validates both the input document and what the expansion made (including depth <= 32).
  * Pure and non-mutating.
  * @param {UiAstDocument} doc
  * @param {ValidationOptions} [options]
@@ -1777,9 +1861,8 @@ function expandInstanceNode(instNode, components, outNodes, usedIds, activeStack
 export function resolveUiAst(doc, options = {}) {
   assertValidUiAst(doc, options);
 
-  /** @type {Record<string, UINode>} */
-  const outNodes = {};
-  const usedIds = new Set(Object.keys(doc.nodes));
+  const ex = startExpansion(doc);
+  const childrenOf = buildChildrenMap(doc.nodes);
 
   /**
    * @param {string} nodeId
@@ -1791,20 +1874,19 @@ export function resolveUiAst(doc, options = {}) {
     }
     const node = doc.nodes[nodeId];
     if (node.type === "instance") {
-      expandInstanceNode(node, doc.components, outNodes, usedIds, [], depth);
+      expandInstanceNode(node, ex, [], depth);
       return;
     }
-    outNodes[nodeId] = deepClone(node);
-    const children = getOrderedChildren(doc.nodes, nodeId);
-    for (const child of children) {
+    ex.outNodes[nodeId] = deepClone(node);
+    for (const child of childrenOf.get(nodeId) ?? []) {
       walk(child.id, depth + 1);
     }
   }
 
   walk(doc.rootId, 0);
+  assertValidExpansion(ex, doc.rootId, options);
 
-  /** @type {UiAstDocument} */
-  const resolvedDoc = {
+  return {
     schema: UI_AST_SCHEMA,
     rootId: doc.rootId,
     width: doc.width,
@@ -1812,11 +1894,8 @@ export function resolveUiAst(doc, options = {}) {
     ...(doc.tokensRef !== undefined ? { tokensRef: doc.tokensRef } : {}),
     ...(doc.tokens !== undefined ? { tokens: deepClone(doc.tokens) } : {}),
     components: {},
-    nodes: sortObjectKeys(outNodes),
+    nodes: sortObjectKeys(ex.outNodes),
   };
-
-  assertValidUiAst(resolvedDoc, options);
-  return resolvedDoc;
 }
 
 /**
@@ -1847,16 +1926,14 @@ export function detachInstance(doc, instanceId, options = {}) {
     depth++;
   }
 
-  /** @type {Record<string, UINode>} */
-  const nextNodes = {};
+  const ex = startExpansion(doc);
   for (const id of Object.keys(doc.nodes)) {
-    if (id !== instanceId) nextNodes[id] = deepClone(doc.nodes[id]);
+    if (id !== instanceId) ex.outNodes[id] = deepClone(doc.nodes[id]);
   }
-  const usedIds = new Set(Object.keys(doc.nodes));
-  expandInstanceNode(instNode, doc.components, nextNodes, usedIds, [], depth);
+  expandInstanceNode(instNode, ex, [], depth);
+  assertValidExpansion(ex, doc.rootId, options);
 
-  /** @type {UiAstDocument} */
-  const result = {
+  return {
     schema: UI_AST_SCHEMA,
     rootId: doc.rootId,
     width: doc.width,
@@ -1864,11 +1941,8 @@ export function detachInstance(doc, instanceId, options = {}) {
     ...(doc.tokensRef !== undefined ? { tokensRef: doc.tokensRef } : {}),
     ...(doc.tokens !== undefined ? { tokens: deepClone(doc.tokens) } : {}),
     components: deepClone(doc.components),
-    nodes: sortObjectKeys(nextNodes),
+    nodes: sortObjectKeys(ex.outNodes),
   };
-
-  assertValidUiAst(result, options);
-  return result;
 }
 
 // Component authoring
@@ -2342,6 +2416,39 @@ function mergeNestedValue(bObj, lObj, rObj, segments, ctx) {
 }
 
 /**
+ * What `mergeNestedValue` returns when all three sides equal `v`: a copy, with the keys of every merged object sorted.
+ * @param {unknown} v
+ * @param {readonly string[]} segments
+ * @returns {unknown}
+ */
+function copyUnchanged(v, segments) {
+  if (!isPlainObject(v) || isAtomicObjectPath(segments)) return deepClone(v);
+  /** @type {Record<string, any>} */
+  const out = {};
+  for (const k of Object.keys(v).sort()) out[k] = copyUnchanged(v[k], [...segments, k]);
+  return out;
+}
+
+/**
+ * What `mergeNode` returns for a node without provenance that neither side changed.
+ * @param {UINode} node
+ * @returns {UINode}
+ */
+function copyUnchangedNode(node) {
+  /** @type {Record<string, unknown>} */
+  const fields = { ...node };
+  /** @type {Record<string, any>} */
+  const out = { id: node.id };
+  for (const k of Object.keys(fields).sort()) {
+    if (k === "id" || k === "provenance" || k === "commentAnchors") continue;
+    out[k] = copyUnchanged(fields[k], [k]);
+  }
+  const anchors = mergeStringSet(node.commentAnchors, node.commentAnchors, node.commentAnchors);
+  if (anchors !== undefined) out.commentAnchors = anchors;
+  return /** @type {UINode} */ (out);
+}
+
+/**
  * 3-way set merge for string arrays such as `commentAnchors` (sorted, deduplicated, commutative).
  * @param {string[] | undefined} baseArr
  * @param {string[] | undefined} localArr
@@ -2384,6 +2491,11 @@ function mergeNode(baseNode, localNode, remoteNode) {
   const bProv = baseNode?.provenance;
   const lProv = localNode.provenance;
   const rProv = remoteNode.provenance;
+
+  // Most nodes of a merge were touched by neither side.
+  if (baseNode && !bProv && !lProv && !rProv && deepEqual(baseNode, localNode) && deepEqual(baseNode, remoteNode)) {
+    return copyUnchangedNode(baseNode);
+  }
 
   const lHuman = isHumanActor(lProv?.lastEditedBy);
   const rHuman = isHumanActor(rProv?.lastEditedBy);
@@ -2460,7 +2572,8 @@ function mergeNode(baseNode, localNode, remoteNode) {
     const bv = baseNode && Object.prototype.hasOwnProperty.call(baseNode, k) ? /** @type {any} */ (baseNode)[k] : MISSING;
     const lv = Object.prototype.hasOwnProperty.call(localNode, k) ? /** @type {any} */ (localNode)[k] : MISSING;
     const rv = Object.prototype.hasOwnProperty.call(remoteNode, k) ? /** @type {any} */ (remoteNode)[k] : MISSING;
-    const merged = mergeNestedValue(bv, lv, rv, [k], ctx);
+    const unchanged = bv !== MISSING && deepEqual(bv, lv) && deepEqual(bv, rv);
+    const merged = unchanged ? copyUnchanged(bv, [k]) : mergeNestedValue(bv, lv, rv, [k], ctx);
     if (merged !== MISSING) {
       out[k] = merged;
     }
@@ -2737,9 +2850,8 @@ function mergeComponent(baseComp, localComp, remoteComp) {
  * @returns {UiAstDocument}
  */
 export function mergeUiAst(base, local, remote, options = {}) {
-  assertValidUiAst(base, options);
-  assertValidUiAst(local, options);
-  assertValidUiAst(remote, options);
+  // A side that did not change is often the base itself: check each document once.
+  for (const doc of new Set([base, local, remote])) assertValidUiAst(doc, options);
 
   const docCtx = {
     isLocked: false,

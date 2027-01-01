@@ -19,6 +19,8 @@ function assertStats(stats) {
   expect(stats.p99).toBeLessThanOrEqual(stats.max);
 }
 
+// Above the 10 s that a quick run may take (asserted below), so that on a busy machine that limit decides, not the 5 s default.
+const RUN_TIMEOUT_MS = 20_000;
 const UI_AST_OPERATIONS = ["validateUiAst", "resolveUiAst", "mergeUiAst", "emitHtmlCss", "emitReactTailwind", "buildChildrenMap"];
 
 function assertReportShape(report) {
@@ -167,7 +169,7 @@ describe("scripts/bench.js", () => {
     const slowMd = formatMarkdown(slow, null);
     expect(slowMd).toContain("- Styled cold paint: p95 9.000 ms > 8.33 ms");
     expect(slowMd).toContain("- `emitHtmlCss`, 500 nodes: p50 6.000 ms > 5 ms");
-  });
+  }, RUN_TIMEOUT_MS);
 
   test("CLI --quick --json --out exits 0 with valid JSON and markdown file", () => {
     const dir = mkdtempSync(join(tmpdir(), "plenary-bench-"));
@@ -189,7 +191,7 @@ describe("scripts/bench.js", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  });
+  }, RUN_TIMEOUT_MS);
 
   test("CLI exits 2 on usage errors without raw stack trace", () => {
     const badFlag = spawnSync(process.execPath, ["scripts/bench.js", "--bogus"], { encoding: "utf8" });

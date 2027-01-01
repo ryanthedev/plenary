@@ -9,6 +9,7 @@
 //
 // No DOM, no host globals: runs identically in browsers, servers, and headless tests.
 
+import { artboardOf } from "./artboard.js";
 import { layerOf, newId } from "./model.js";
 
 export const MAX_VIEWS = 100;
@@ -87,26 +88,49 @@ export function normalizeView(raw, { fallbackName = "Untitled view", generateId 
  * @returns {NamedFrame[]}
  */
 export function listNamedFrames(doc) {
+  return orderedTargets(doc, false).map((element, index) => targetInfo(element, index, element.name, "Untitled frame"));
+}
+
+/** @param {Parameters<typeof listNamedFrames>[0]} doc @param {boolean} includeArtboards */
+function orderedTargets(doc, includeArtboards) {
   const live = typeof doc?.live === "function" ? doc.live() : [];
-  const frames = live
-    .filter(e => e && !e.isDeleted && e.type === "frame")
+  return live
+    .filter(e => e && !e.isDeleted && (e.type === "frame" || (includeArtboards && artboardOf(e) !== null)))
     .sort((a, b) => (Math.abs((a.y ?? 0) - (b.y ?? 0)) < 40 ? (a.x ?? 0) - (b.x ?? 0) : (a.y ?? 0) - (b.y ?? 0)));
-  return frames.map((f, index) => {
-    const rawName = cleanText(f.name, MAX_VIEW_NAME);
-    return {
-      id: f.id,
-      name: rawName || "Untitled frame",
-      rawName,
-      index,
-      layerId: layerOf(f),
-      bounds: {
-        x: Number.isFinite(f.x) ? f.x : 0,
-        y: Number.isFinite(f.y) ? f.y : 0,
-        w: Number.isFinite(f.width) ? f.width : 0,
-        h: Number.isFinite(f.height) ? f.height : 0,
-      },
-    };
+}
+
+function targetInfo(element, index, title, fallback) {
+  const rawName = cleanText(title);
+  return {
+    id: element.id, name: rawName || fallback, rawName, index, layerId: layerOf(element),
+    bounds: {
+      x: Number.isFinite(element.x) ? element.x : 0,
+      y: Number.isFinite(element.y) ? element.y : 0,
+      w: Number.isFinite(element.width) ? element.width : 0,
+      h: Number.isFinite(element.height) ? element.height : 0,
+    },
+  };
+}
+
+/**
+ * @param {Parameters<typeof listNamedFrames>[0]} doc
+ * @returns {Array<NamedFrame & {kind: "artboard" | "frame"}>}
+ */
+export function listPrototypeTargets(doc) {
+  return orderedTargets(doc, true).map((element, index) => {
+    const artboard = artboardOf(element);
+    return artboard
+      ? { ...targetInfo(element, index, artboard.title, "Untitled artboard"), kind: "artboard" }
+      : { ...targetInfo(element, index, element.name, "Untitled frame"), kind: "frame" };
   });
+}
+
+/** @param {Parameters<typeof listNamedFrames>[0]} doc @param {unknown} ref */
+export function findPrototypeTarget(doc, ref) {
+  if (typeof ref !== "string" || !ref.trim()) return null;
+  const targets = listPrototypeTargets(doc);
+  const name = ref.trim().toLowerCase();
+  return targets.find(t => t.id === ref) ?? targets.find(t => t.name.toLowerCase() === name) ?? null;
 }
 
 /**

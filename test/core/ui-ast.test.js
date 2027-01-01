@@ -13,7 +13,9 @@ import {
   mergeUiAst,
   getOrderedChildren,
 } from "../../packages/core/ui-ast.js";
-import { emitHtmlCss, emitReactTailwind } from "../../packages/core/ui-ast-emit.js";
+import { ICONS } from "../../packages/core/vector-path.js";
+import { isValidSvgPath } from "../../packages/core/ui-ast.js";
+import { emitHtmlCss, emitReactTailwind, validateToken, isValidCssShadow } from "../../packages/core/ui-ast-emit.js";
 
 const VALID_PNG_DATA = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 const VALID_BLOB_URI = "blob:https://app.plenary.example/550e8400-e29b-41d4-a716-446655440000";
@@ -1137,6 +1139,11 @@ describe("UI-AST v1: deterministic emission & end-to-end production workflow", (
       },
     });
 
+    for (const doc of [docA, docB]) {
+      doc.tokens["--card"] = "0 4px 12px rgba(0, 0, 0, 0.15)";
+      doc.nodes.icon = { id: "icon", type: "icon", parentId: "root", orderKey: "a5", props: { name: "search" } };
+      doc.nodes.table = { id: "table", type: "table", parentId: "root", orderKey: "a6", props: { striped: true, rows: [["A"], ["B"]] } };
+    }
     expect(emitHtmlCss(docA)).toEqual(emitHtmlCss(docB));
     expect(emitReactTailwind(docA)).toEqual(emitReactTailwind(docB));
 
@@ -1241,8 +1248,9 @@ describe("UI-AST v1: deterministic emission & end-to-end production workflow", (
     expect(jsCode).toContain("LaunchDashboard");
   });
 
-  test("purity: all three new core modules have no external/Node imports and no QuickJS-incompatible globals", () => {
+  test("purity: UI-AST modules have no external/Node imports and no QuickJS-incompatible globals", () => {
     const files = [
+      "../../packages/core/icon-registry.js",
       "../../packages/core/fractional-index.js",
       "../../packages/core/ui-ast.js",
       "../../packages/core/ui-ast-emit.js",
@@ -1252,7 +1260,7 @@ describe("UI-AST v1: deterministic emission & end-to-end production workflow", (
       const raw = readFileSync(path, "utf8");
       const noComments = raw.replace(/\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "");
       for (const [, spec] of noComments.matchAll(/(?:import|export)[^"']*from\s*["']([^"']+)["']/g)) {
-        expect([rel, spec].join(" ")).toMatch(/ \.\/(fractional-index|ui-ast)\.js$/);
+        expect([rel, spec].join(" ")).toMatch(/ \.\/(fractional-index|ui-ast|icon-registry)\.js$/);
       }
       // Strip string literals and check for any forbidden host global identifier or call
       const codeOnly = noComments.replace(/(["'`])(?:\\.|(?!\1)[^\\])*\1/g, '""');
@@ -1280,4 +1288,96 @@ describe("UI-AST v1: deterministic emission & end-to-end production workflow", (
       }
     }
   });
+});
+
+test("production resets precede higher-specificity authored rules and match React behavior", () => {
+  const doc = makeBaseDoc();
+  doc.nodes.save = { id: "save", type: "button", parentId: "root", orderKey: "a1",
+    layout: { padding: 9 }, style: { fill: "#123", border: { width: 2, style: "solid", color: "#456" } } };
+  doc.nodes.go = { id: "go", type: "button", parentId: "root", orderKey: "a2", link: "#back" };
+  doc.nodes.find = { id: "find", type: "icon", parentId: "root", orderKey: "a3", props: { name: "search" } };
+  doc.nodes.data = { id: "data", type: "table", parentId: "root", orderKey: "a4",
+    layout: { width: { mode: "fixed", value: 180 } }, props: { rows: [["A"], ["B"]] } };
+  expect(emitHtmlCss(doc).html).toMatch(/<a href="#back" role="button" [^>]*ui-button/);
+  expect(emitReactTailwind(doc).jsx).toContain("no-underline");
+  for (const striped of [undefined, false]) {
+    doc.nodes.data.props.striped = striped;
+    expect(emitHtmlCss(doc).html).not.toContain("data-striped");
+    expect(emitReactTailwind(doc).jsx).not.toContain("even:bg-");
+  }
+  doc.nodes.data.props.striped = true;
+  doc.nodes.go.style = { color: "#abc", typography: { decoration: "underline" } };
+  doc.nodes.find.visible = false;
+  const { css, html } = emitHtmlCss(doc);
+  const { jsx } = emitReactTailwind(doc);
+  let last = -1;
+  for (const fragment of [
+    "*, *::before, *::after { box-sizing: border-box; }",
+    'html, body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif; line-height: 1.4; -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale;',
+    '.ui-artboard { font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif; line-height: 1.4;',
+    "p, h1, h2, h3, h4, h5, h6, hr { margin: 0; }",
+    "button, input, textarea, select { font: inherit; color: inherit; margin: 0; }",
+    "button.ui-button { border: none; background: transparent; padding: 0; appearance: none; cursor: pointer; }",
+    "a.ui-button, .ui-link { color: inherit; text-decoration: none; }",
+    "svg.ui-icon { display: block; flex-shrink: 0; }",
+    "table.ui-table { border-collapse: collapse; width: 100%; }",
+    "table.ui-table th, table.ui-table td { padding: 8px 12px; text-align: left; }",
+    'table.ui-table[data-striped="true"] tbody tr:nth-child(even) { background: rgba(127,127,127,0.06); }',
+    ".ui-node.ui-n-root {",
+  ]) {
+    expect(css.indexOf(fragment)).toBeGreaterThan(last);
+    last = css.indexOf(fragment);
+  }
+  const rule = id => css.split(".ui-node.ui-n-" + id + " {")[1].split("}")[0];
+  expect(rule("save")).toContain("padding: 9px;");
+  expect(rule("save")).toContain("background: #123;");
+  expect(rule("save")).toContain("border: 2px solid #456;");
+  expect(rule("go")).toContain("color: #abc;");
+  expect(rule("go")).toContain("text-decoration: underline;");
+  expect(rule("data")).toContain("width: 180px;");
+  expect(rule("find")).toContain("display: none;");
+  expect(html).toMatch(/<table [^>]*data-striped="true"/);
+  expect(jsx.split("even:bg-[rgba(127,127,127,0.06)]")).toHaveLength(3);
+  expect(jsx).toContain("underline");
+  expect(jsx).not.toContain("no-underline");
+  expect(jsx).toMatch(/<svg [^>]*className="hidden shrink-0"/);
+});
+
+test("named icon catalog and path precedence in both emitters", () => {
+  expect(Object.keys(ICONS)).toHaveLength(76);
+  for (const d of Object.values(ICONS)) expect(isValidSvgPath(d)).toBe(true);
+  const doc = makeBaseDoc();
+  doc.nodes.i = { id: "i", type: "icon", parentId: "root", orderKey: "a1", props: { name: "search" } };
+  for (const d of [ICONS.search, "M1 1", "M2 2"]) {
+    if (d === "M1 1") doc.nodes.i.props.path = d;
+    if (d === "M2 2") doc.nodes.i.props.paths = [d];
+    const { html } = emitHtmlCss(doc);
+    const { jsx } = emitReactTailwind(doc);
+    for (const output of [html, jsx]) expect(output).toContain('<path d="' + d + '"');
+    expect(html).toContain('stroke-linecap="round" stroke-linejoin="round"');
+    expect(jsx).toContain('strokeLinecap="round" strokeLinejoin="round"');
+    expect(jsx).toContain("block shrink-0");
+  }
+  for (const name of ["missing", "constructor", "__proto__", 42, null]) {
+    doc.nodes.i.props.name = name;
+    expect(validateUiAst(doc).ok).toBe(false);
+  }
+});
+
+test("shadow lists preserve functional colors and reject malformed or unsafe tokens", () => {
+  const card = "0 4px 12px rgba(0, 0, 0, 0.15)";
+  expect(isValidCssShadow(card + ", inset -1px 0 2px -1px var(--ink, #fff), 0 0 hsla(20, 30%, 40%, .5)")).toBe(true);
+  const doc = makeBaseDoc({ tokens: { "--card": card } });
+  assertValidUiAst(doc);
+  for (const { css } of [emitHtmlCss(doc), emitReactTailwind(doc)]) {
+    expect(css).toContain(":root {");
+    expect(css).toContain("--card: " + card + ";");
+  }
+  for (const bad of ["0 #fff", "0 0", "0 0 -1px #fff", "0 0 0 0 0 #fff", "0 0 #fff,", "0 0 rgb(0,0,0", 1]) {
+    expect(isValidCssShadow(bad)).toBe(false);
+  }
+  for (const suffix of ["url(x)", ";", "expression(x)", "@import", "javascript:", "{", "}", "<", ">", "\\", "\n"]) {
+    expect(isValidCssShadow(card + suffix)).toBe(false);
+    expect(() => validateToken("--card", card + suffix)).toThrow();
+  }
 });

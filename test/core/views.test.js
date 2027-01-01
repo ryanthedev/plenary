@@ -7,6 +7,8 @@ import {
   MAX_VIEWS,
   normalizeView,
   listNamedFrames,
+  listPrototypeTargets,
+  findPrototypeTarget,
   filterFramesAndViews,
   viewsOf,
   addView,
@@ -228,4 +230,32 @@ describe("captureCurrentView & stepViewIndex", () => {
     expect(stepViewIndex(views, "v1", -1)?.id).toBe("v3");
     expect(stepViewIndex([], null, 1)).toBeNull();
   });
+});
+
+test("prototype targets mix frames and artboards in reading order with global ID precedence", () => {
+  const image = (id, title, x, y) => ({
+    type: "image", id, x, y, width: 120, height: 80,
+    customData: { layer: "design", artboard: {
+      kind: "ui-ast-v1", astSha256: "a".repeat(64), width: 320, height: 200, rev: 1, title,
+    } },
+  });
+  const doc = { live: () => [
+    { type: "frame", id: "detail", name: "Entry", x: 300, y: 0 },
+    image("first", " detail ", 0, 39), image("second", "ENTRY", 5, 80), image("blank", " ", 10, 140),
+    { ...image("gone", "Gone", 1, 1), isDeleted: true },
+    { type: "frame", id: "old", isDeleted: true }, { type: "image", id: "ordinary" },
+  ] };
+  const targets = listPrototypeTargets(doc);
+  expect(targets.map(t => [t.id, t.kind, t.name, t.index])).toEqual([
+    ["first", "artboard", "detail", 0], ["detail", "frame", "Entry", 1],
+    ["second", "artboard", "ENTRY", 2], ["blank", "artboard", "Untitled artboard", 3],
+  ]);
+  expect(targets[0]).toMatchObject({ rawName: "detail", layerId: "design", bounds: { x: 0, y: 39, w: 120, h: 80 } });
+  expect(findPrototypeTarget(doc, "detail")).toEqual(targets[1]);
+  expect(findPrototypeTarget(doc, "DETAIL")).toEqual(targets[0]);
+  expect(findPrototypeTarget(doc, "entry")).toEqual(targets[1]);
+  expect(findPrototypeTarget(doc, "second")).toEqual(targets[2]);
+  for (const ref of [null, 1, "", " ", "old", "gone", "ordinary"]) expect(findPrototypeTarget(doc, ref)).toBeNull();
+  const { kind, ...frame } = targets[1];
+  expect(listNamedFrames(doc)).toEqual([{ ...frame, index: 0 }]);
 });

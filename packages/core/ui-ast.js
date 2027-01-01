@@ -3,7 +3,8 @@
 // component/variant resolution, instance detachment, and deterministic 3-way merge.
 // Zero external dependencies, no Node imports, QuickJS-clean.
 
-import { isValidOrderKey, compareSiblings } from "./fractional-index.js";
+import { ICONS } from "./icon-registry.js";
+import { keyBetween, isValidOrderKey, compareSiblings } from "./fractional-index.js";
 
 export const UI_AST_SCHEMA = "ui-ast-v1";
 export const MAX_TREE_DEPTH = 32;
@@ -242,7 +243,7 @@ const ALLOWED_PROPS_BY_TYPE = {
   input: new Set(["placeholder", "value", "inputType", "disabled", "label"]),
   image: new Set(["src", "alt", "objectFit"]),
   avatar: new Set(["src", "alt", "initials", "size"]),
-  icon: new Set(["path", "paths", "viewBox", "size", "strokeWidth", "fill", "stroke"]),
+  icon: new Set(["name", "path", "paths", "viewBox", "size", "strokeWidth", "fill", "stroke"]),
   badge: new Set(["variant"]),
   divider: new Set(["orientation"]),
   table: new Set(["columns", "rows", "caption", "striped"]),
@@ -564,6 +565,27 @@ export function isValidCssColor(val) {
   return false;
 }
 
+/** @param {unknown} val */
+export function isValidCssShadow(val) {
+  if (typeof val !== "string" || hasUnsafeCssToken(val)) return false;
+  const items = splitTopLevelCommas(val);
+  return items !== null && items.every(item => {
+    const parts = item.split(/ +/);
+    const start = parts[0] === "inset" ? 1 : 0;
+    let end = start;
+    while (end < parts.length && CSS_LENGTH_RE.test(parts[end])) {
+      if (/(%|fr)$/.test(parts[end]) || (end === start + 2 && parseFloat(parts[end]) < 0)) return false;
+      end++;
+    }
+    return end - start >= 2 && end - start <= 4 && isValidCssColor(parts.slice(end).join(" "));
+  });
+}
+
+/** @param {unknown} name @returns {name is keyof typeof ICONS} */
+export function isIconName(name) {
+  return typeof name === "string" && Object.hasOwn(ICONS, name);
+}
+
 /**
  * Validate a CSS length value (finite number, CSS length string, or var(--...)).
  * @param {unknown} val
@@ -728,7 +750,7 @@ export function isValidSvgPath(path) {
 }
 
 /**
- * Validate a token value string (color, length, fill, font-family, or numeric).
+ * Validate a token value string (color, shadow, length, fill, font-family, or numeric).
  * @param {unknown} val
  * @returns {boolean}
  */
@@ -737,6 +759,7 @@ function isValidTokenValue(val) {
   const s = val.trim();
   if (!s || hasUnsafeCssToken(s)) return false;
   return (
+    isValidCssShadow(val) ||
     isValidCssColor(s) ||
     isValidCssLength(s) ||
     isValidCssFill(s) ||
@@ -1107,6 +1130,7 @@ function validateProps(nodeType, props, path, errors, options) {
       continue;
     }
     const v = props[k];
+    if (k === "name" && !isIconName(v)) errors.push(path + ".name: invalid icon name");
     if (v === undefined) continue;
     if (k === "tag") {
       if (nodeType === "text") {
@@ -1205,6 +1229,7 @@ function validateOverride(ov, path, errors, options) {
         if (v.src !== undefined && !isValidImageSrc(v.src, options)) {
           errors.push(path + ".props.src: disallowed image URI");
         }
+        if (Object.hasOwn(v, "name") && !isIconName(v.name)) errors.push(path + ".props.name: invalid icon name");
         if (v.path !== undefined && !isValidSvgPath(v.path)) {
           errors.push(path + ".props.path: invalid SVG path");
         }
@@ -1844,6 +1869,157 @@ export function detachInstance(doc, instanceId, options = {}) {
 
   assertValidUiAst(result, options);
   return result;
+}
+
+// Component authoring
+
+/** @param {UiAstDocument} doc @param {string} id */
+function requireComponent(doc, id) {
+  if (typeof id !== "string" || !Object.hasOwn(doc.components, id)) throw new Error("Unknown component: " + id);
+  return doc.components[id];
+}
+
+/** @param {string} key */
+function checkComponentKey(key) {
+  if (typeof key !== "string" || !SAFE_ID_RE.test(key) || FORBIDDEN_KEYS.has(key) || /^on[a-z]/i.test(key)) {
+    throw new Error("Invalid component ID or variant name: " + key);
+  }
+}
+
+/**
+ * @param {UiAstDocument} doc
+ * @param {string} nodeId
+ * @param {{name: string, componentId?: string, variantName?: string}} options
+ */
+export function createComponentFromNode(doc, nodeId, { name, componentId, variantName = "default" }) {
+  assertValidUiAst(doc);
+  if (typeof nodeId !== "string" || nodeId === doc.rootId || !Object.hasOwn(doc.nodes, nodeId) || doc.nodes[nodeId].isDeleted) {
+    throw new Error("Expected a live non-root node: " + nodeId);
+  }
+  if (typeof name !== "string" || !name.trim() || /\p{Cc}/u.test(name)) throw new Error("Invalid component name");
+  if (componentId === undefined) {
+    const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "component";
+    const base = /^on[a-z]/.test(slug) ? "component-" + slug : slug;
+    componentId = allocateNodeId(base, new Set([...Object.keys(doc.components), ...FORBIDDEN_KEYS]));
+  }
+  checkComponentKey(componentId);
+  checkComponentKey(variantName);
+  if (Object.hasOwn(doc.components, componentId)) throw new Error("Component ID already in use: " + componentId);
+
+  const next = deepClone(doc);
+  /** @type {Record<string, UINode>} */
+  const nodes = {};
+  // Index once so extracting a large subtree does not rescan the document for each child.
+  /** @type {Map<string, UINode[]>} */
+  const children = new Map();
+  for (const node of Object.values(next.nodes)) {
+    if (node.parentId === null) continue;
+    const siblings = children.get(node.parentId);
+    if (siblings) siblings.push(node);
+    else children.set(node.parentId, [node]);
+  }
+  /** @param {string} id @param {boolean} live */
+  function move(id, live) {
+    const node = next.nodes[id];
+    delete next.nodes[id];
+    if (live) nodes[id] = node;
+    for (const child of children.get(id) ?? []) move(child.id, live && !child.isDeleted);
+  }
+  move(nodeId, true);
+  const root = nodes[nodeId];
+  const { parentId, orderKey, layout, provenance, commentAnchors } = root;
+  root.parentId = null;
+  delete root.isDeleted;
+  delete root.provenance;
+  delete root.commentAnchors;
+  next.components[componentId] = {
+    id: componentId, name, rootId: nodeId, nodes, variants: { [variantName]: {} }, defaultVariant: variantName,
+  };
+  next.nodes[nodeId] = {
+    id: nodeId, type: "instance", componentId, parentId, orderKey,
+    ...(layout && { layout }), ...(provenance && { provenance }), ...(commentAnchors && { commentAnchors }),
+  };
+  assertValidUiAst(next);
+  return { doc: next, componentId, instanceId: nodeId };
+}
+
+/**
+ * @param {UiAstDocument} doc
+ * @param {string} componentId
+ * @param {string} parentId
+ * @param {{variant?: string, order?: string, layout?: NodeLayout, overrides?: Record<string, NodeOverride>, nodeId?: string}} [options]
+ */
+export function instantiateComponent(doc, componentId, parentId, { variant, order, layout, overrides, nodeId } = {}) {
+  requireComponent(doc, componentId);
+  const parent = doc.nodes[parentId];
+  if (!Object.hasOwn(doc.nodes, parentId) || parent.isDeleted || !CONTAINER_TYPE_SET.has(parent.type)) {
+    throw new Error("Expected a live container: " + parentId);
+  }
+  const id = nodeId === undefined ? allocateNodeId(componentId + "-instance", new Set(Object.keys(doc.nodes))) : nodeId;
+  if (typeof id !== "string" || !SAFE_ID_RE.test(id)) throw new Error("Invalid node ID");
+  if (Object.hasOwn(doc.nodes, id)) throw new Error("Node ID already in use: " + id);
+  const orderKey = order === undefined ? keyBetween(getOrderedChildren(doc.nodes, parentId).at(-1)?.orderKey ?? null, null) : order;
+  /** @type {UINode} */
+  const node = { id, type: "instance", parentId, componentId, orderKey };
+  if (variant !== undefined) node.variant = variant;
+  if (layout !== undefined) node.layout = layout;
+  if (overrides !== undefined) node.overrides = overrides;
+  const next = { ...doc, nodes: { ...doc.nodes, [id]: node } };
+  assertValidUiAst(next);
+  return next;
+}
+
+/**
+ * @param {UiAstDocument} doc
+ * @param {string} componentId
+ * @param {string} variantName
+ * @param {Record<string, NodeOverride>} patch
+ */
+export function upsertComponentVariant(doc, componentId, variantName, patch) {
+  const comp = requireComponent(doc, componentId);
+  checkComponentKey(variantName);
+  if (!isPlainObject(patch)) throw new Error("Invalid variant patch");
+  const targets = new Set(Object.keys(comp.nodes));
+  for (const node of Object.values(comp.nodes)) if (node.slot) targets.add(node.slot);
+  const variants = { ...comp.variants };
+  const updated = Object.hasOwn(variants, variantName) ? { ...variants[variantName] } : {};
+  /** @type {string[]} */
+  const errors = [];
+  scanForbiddenKeys(patch, "patch", errors);
+  if (errors.length) throw new Error(errors.join("\n"));
+  for (const [key, override] of Object.entries(patch)) {
+    if (!targets.has(key)) throw new Error("Unknown variant target: " + key);
+    if (!isPlainObject(override)) throw new Error("Invalid override: " + key);
+    updated[key] = mergePatchObject(Object.hasOwn(updated, key) ? updated[key] : {}, override);
+  }
+  for (const node of Object.values(comp.nodes)) {
+    for (const key of [node.id, node.slot]) {
+      if (key && Object.hasOwn(patch, key) && updated[key].props !== undefined) {
+        validateProps(node.type, updated[key].props, "patch." + key + ".props", errors, {});
+      }
+    }
+  }
+  if (errors.length) throw new Error(errors.join("\n"));
+  variants[variantName] = updated;
+  const next = { ...doc, components: { ...doc.components, [componentId]: { ...comp, variants } } };
+  assertValidUiAst(next);
+  return next;
+}
+
+/** @param {UiAstDocument} doc @param {string} componentId @param {string} variantName */
+export function deleteComponentVariant(doc, componentId, variantName) {
+  const comp = requireComponent(doc, componentId);
+  if (typeof variantName !== "string" || !Object.hasOwn(comp.variants ?? {}, variantName)) throw new Error("Unknown variant: " + variantName);
+  if (variantName === comp.defaultVariant) throw new Error("Cannot delete the default variant");
+  const next = deepClone(doc);
+  delete next.components[componentId].variants[variantName];
+  for (const nodes of [next.nodes, ...Object.values(next.components).map(c => c.nodes)]) {
+    for (const node of Object.values(nodes)) {
+      if (node.type === "instance" && node.componentId === componentId && node.variant === variantName) delete node.variant;
+    }
+  }
+  assertValidUiAst(next);
+  return next;
 }
 
 // ---------------------------------------------------------------------------

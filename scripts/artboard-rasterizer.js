@@ -11,6 +11,7 @@ import { spawn } from "node:child_process";
 import { exportSvg } from "../packages/core/svg-export.js";
 import {
   assertValidUiAst,
+  isValidCssShadow,
   isValidCssColor,
   isValidCssFill,
   isValidCssLength,
@@ -148,7 +149,7 @@ const UNSAFE_CSS_TOKEN_RE = /@import|url\(|expression\(|javascript:|vbscript:|be
 
 /**
  * Mirror `packages/core/ui-ast-emit.js:resolveTokens` value validation so board tokens that hold
- * non-CSS metadata or unsupported CSS values (e.g. box-shadows) are skipped rather than causing
+ * non-CSS metadata or unsupported CSS values are skipped rather than causing
  * every artboard render and code export to throw.
  * @param {string} val
  * @returns {boolean}
@@ -162,6 +163,7 @@ function isSafeEmitCssTokenValue(val) {
   }
   if (UNSAFE_CSS_TOKEN_RE.test(trimmed)) return false;
   return (
+    isValidCssShadow(val) ||
     isValidCssColor(trimmed) ||
     isValidCssLength(trimmed) ||
     isValidCssFill(trimmed) ||
@@ -464,6 +466,7 @@ async function defaultChromiumRunner({ binary, args, outputPath, timeoutMs, sign
  *   height: number,
  *   format?: "png" | "webp",
  *   scale?: number,
+ *   deviceScaleFactor?: number,
  *   timeoutMs?: number,
  *   signal?: AbortSignal,
  *   env?: Record<string, string | undefined>,
@@ -490,6 +493,7 @@ export async function rasterizeHtml({
   height,
   format = "png",
   scale = 1,
+  deviceScaleFactor = scale,
   timeoutMs = DEFAULT_RASTER_TIMEOUT_MS,
   signal,
   env = process.env,
@@ -504,7 +508,8 @@ export async function rasterizeHtml({
   }
   const w = assertDimension(width, "width");
   const h = assertDimension(height, "height");
-  const s = typeof scale === "number" && Number.isFinite(scale) && scale > 0 && scale <= 4 ? scale : 1;
+  const factor = deviceScaleFactor;
+  const s = typeof factor === "number" && Number.isFinite(factor) && factor > 0 && factor <= 4 ? factor : 1;
   if (typeof timeoutMs !== "number" || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
     throw new PlenaryError("timeoutMs must be a positive number", { code: "bad-request" });
   }
@@ -561,6 +566,7 @@ export async function rasterizeHtml({
  *   height?: number,
  *   format?: "png" | "webp",
  *   scale?: number,
+ *   deviceScaleFactor?: number,
  *   timeoutMs?: number,
  *   signal?: AbortSignal,
  *   env?: Record<string, string | undefined>,
@@ -576,6 +582,7 @@ export async function rasterizeArtboard({
   height,
   format = "png",
   scale = 1,
+  deviceScaleFactor = scale,
   timeoutMs = DEFAULT_RASTER_TIMEOUT_MS,
   signal,
   env = process.env,
@@ -605,7 +612,7 @@ export async function rasterizeArtboard({
     width: w,
     height: h,
     format,
-    scale,
+    deviceScaleFactor,
     timeoutMs,
     signal,
     env,
@@ -628,6 +635,7 @@ export async function rasterizeArtboard({
  *   padding?: number,
  *   format?: "png" | "webp",
  *   scale?: number,
+ *   deviceScaleFactor?: number,
  *   timeoutMs?: number,
  *   signal?: AbortSignal,
  *   env?: Record<string, string | undefined>,
@@ -647,6 +655,7 @@ export async function rasterizeFrame({
   padding,
   format = "png",
   scale = 1,
+  deviceScaleFactor = scale,
   timeoutMs = DEFAULT_RASTER_TIMEOUT_MS,
   signal,
   env = process.env,
@@ -696,7 +705,7 @@ export async function rasterizeFrame({
     width: w,
     height: h,
     format,
-    scale,
+    deviceScaleFactor,
     timeoutMs,
     signal,
     env,

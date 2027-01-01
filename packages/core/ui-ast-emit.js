@@ -4,7 +4,10 @@
 // 2. Idiomatic React JSX + Tailwind CSS classes for code handoff.
 // Zero external dependencies, no Node imports, QuickJS-clean.
 
+import { ICONS } from "./icon-registry.js";
 import {
+  isValidCssShadow,
+  isIconName,
   resolveUiAst,
   getOrderedChildren,
   isValidTokenName,
@@ -12,6 +15,15 @@ import {
   isValidCssLength,
   isValidCssFill,
 } from "./ui-ast.js";
+
+export { isValidCssShadow };
+
+/** @param {Record<string, unknown>} props @returns {string[]} */
+function iconPaths(props) {
+  if (Array.isArray(props.paths)) return props.paths;
+  if (typeof props.path === "string") return [props.path];
+  return isIconName(props.name) ? [ICONS[props.name]] : [];
+}
 
 /**
  * @typedef {import("./ui-ast.js").UiAstDocument} UiAstDocument
@@ -188,6 +200,7 @@ export function validateToken(k, val) {
     throw new Error("Invalid CSS token value for " + k);
   }
   if (
+    !isValidCssShadow(val) &&
     !isValidCssColor(val) &&
     !isValidCssLength(val) &&
     !isValidCssFill(val) &&
@@ -502,7 +515,18 @@ export function emitHtmlCss(doc, options = {}) {
   const cssBlocks = [];
   const tokenBlock = emitTokensCss(tokens);
   if (tokenBlock) cssBlocks.push(tokenBlock.trimEnd());
-  cssBlocks.push("*, *::before, *::after { box-sizing: border-box; }\n.ui-link { color: inherit; text-decoration: none; }");
+  const sans = '-apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif';
+  cssBlocks.push(`*, *::before, *::after { box-sizing: border-box; }
+html, body { margin: 0; font-family: ${sans}; line-height: 1.4; -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }
+.ui-artboard { font-family: ${sans}; line-height: 1.4; }
+p, h1, h2, h3, h4, h5, h6, hr { margin: 0; }
+button, input, textarea, select { font: inherit; color: inherit; margin: 0; }
+button.ui-button { border: none; background: transparent; padding: 0; appearance: none; cursor: pointer; }
+a.ui-button, .ui-link { color: inherit; text-decoration: none; }
+svg.ui-icon { display: block; flex-shrink: 0; }
+table.ui-table { border-collapse: collapse; width: 100%; }
+table.ui-table th, table.ui-table td { padding: 8px 12px; text-align: left; }
+table.ui-table[data-striped="true"] tbody tr:nth-child(even) { background: rgba(127,127,127,0.06); }`);
 
   /**
    * @param {string} nodeId
@@ -516,7 +540,7 @@ export function emitHtmlCss(doc, options = {}) {
     const decls = computeNodeCssDecls(node, resolved);
     if (decls.length > 0) {
       const ruleLines = decls.map(([p, v]) => "  " + p + ": " + v + ";");
-      cssBlocks.push("." + cls + " {\n" + ruleLines.join("\n") + "\n}");
+      cssBlocks.push(".ui-node." + cls + " {\n" + ruleLines.join("\n") + "\n}");
     }
 
     const props = node.props ?? {};
@@ -594,13 +618,13 @@ export function emitHtmlCss(doc, options = {}) {
         const fill = escapeHtmlAttr(props.fill ?? "none");
         const stroke = escapeHtmlAttr(props.stroke ?? "currentColor");
         const strokeWidth = props.strokeWidth ?? 2;
-        const paths = props.paths ?? (props.path ? [props.path] : []);
+        const paths = iconPaths(props);
         const pathEls = paths.map((/** @type {string} */ d) => '<path d="' + escapeHtmlAttr(d) + '" />').join("");
         markup =
           pad +
           '<svg viewBox="' + viewBox + '" width="' + size + '" height="' + size +
           '" fill="' + fill + '" stroke="' + stroke + '" stroke-width="' + strokeWidth +
-          '" aria-hidden="true" ' + commonAttrs + ">" + pathEls + "</svg>";
+          '" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ' + commonAttrs + ">" + pathEls + "</svg>";
         break;
       }
       case "badge": {
@@ -637,7 +661,7 @@ export function emitHtmlCss(doc, options = {}) {
         }
         const childInner = children.map(c => renderNode(c.id, indent + 1)).join("\n");
         if (childInner) parts.push(childInner);
-        markup = pad + "<table " + commonAttrs + ">\n" + parts.join("\n") + "\n" + pad + "</table>";
+        markup = pad + "<table " + commonAttrs + (props.striped === true ? ' data-striped="true"' : "") + ">\n" + parts.join("\n") + "\n" + pad + "</table>";
         break;
       }
     }
@@ -695,6 +719,8 @@ function computeTailwindClasses(node, doc) {
   // Visibility & Display
   if (node.visible === false) {
     classes.push("hidden");
+  } else if (node.type === "icon" && !layout.display) {
+    classes.push("block");
   } else if (layout.display === "grid" || node.type === "grid") {
     classes.push("grid");
   } else if (layout.display === "block") {
@@ -703,6 +729,11 @@ function computeTailwindClasses(node, doc) {
     classes.push("inline-flex");
   } else if (layout.display === "flex" || node.type === "artboard" || node.type === "box") {
     classes.push("flex");
+  }
+
+  if (node.type === "icon") classes.push("shrink-0");
+  if (node.type === "button" && getLinkHref(node) && style.typography?.decoration === undefined) {
+    classes.push("no-underline");
   }
 
   // Flex direction & wrap
@@ -1010,12 +1041,12 @@ export function emitReactTailwind(doc, options = {}) {
         const fill = props.fill ?? "none";
         const stroke = props.stroke ?? "currentColor";
         const strokeWidth = props.strokeWidth ?? 2;
-        const paths = props.paths ?? (props.path ? [props.path] : []);
+        const paths = iconPaths(props);
         const pathEls = paths.map((/** @type {string} */ d) => "<path " + formatJsxAttr("d", d) + " />").join("");
         el =
           pad +
           "<svg " + formatJsxAttr("viewBox", viewBox) + " width={" + size + "} height={" + size + "} " +
-          formatJsxAttr("fill", fill) + " " + formatJsxAttr("stroke", stroke) + " strokeWidth={" + strokeWidth + '} aria-hidden="true" ' +
+          formatJsxAttr("fill", fill) + " " + formatJsxAttr("stroke", stroke) + " strokeWidth={" + strokeWidth + '} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" ' +
           attrStr + ">" + pathEls + "</svg>";
         break;
       }
@@ -1046,7 +1077,8 @@ export function emitReactTailwind(doc, options = {}) {
           parts.push(
             pad + "  <tbody>" +
             rows.map((/** @type {string[]} */ r) =>
-              "<tr>" + r.map((/** @type {string} */ cell) => "<td>" + escapeJsxText(cell) + "</td>").join("") + "</tr>"
+              (props.striped === true ? '<tr className="even:bg-[rgba(127,127,127,0.06)]">' : "<tr>") +
+              r.map((/** @type {string} */ cell) => "<td>" + escapeJsxText(cell) + "</td>").join("") + "</tr>"
             ).join("") +
             "</tbody>"
           );

@@ -2,6 +2,7 @@
 // Covers Slice A (rasterizer), Slice B (client methods), Slice C (MCP/CLI/docs),
 // real-server integration, spawned stdio MCP & CLI subprocesses, and real-Chromium SSRF + PNG proof.
 
+import { emitHtmlCss } from "../../packages/core/ui-ast-emit.js";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -275,6 +276,7 @@ describe("Slice A: artboard-rasterizer unit tests", () => {
     expect(ctx.args).toContain("--proxy-bypass-list=<-loopback>");
     expect(ctx.args).toContain("--host-resolver-rules=MAP * ~NOTFOUND");
     expect(ctx.args).toContain("--window-size=640,360");
+    expect(ctx.args).toContain("--force-device-scale-factor=1");
     expect(ctx.args.some(a => a.startsWith("--user-data-dir="))).toBe(true);
     expect(ctx.args.some(a => a.startsWith("--screenshot="))).toBe(true);
 
@@ -296,6 +298,31 @@ describe("Slice A: artboard-rasterizer unit tests", () => {
     expect(webpRes.mimeType).toBe("image/webp");
     expect(webpRes.width).toBe(320);
     expect(webpRes.height).toBe(200);
+  });
+
+  test("artboard CSS is verbatim after base style and explicit device scale wins", async () => {
+    const ast = makeSampleAst({ width: 320, height: 200 });
+    ast.tokens = { "--card": "0 4px 12px rgba(0, 0, 0, 0.15)" };
+    await rasterizeArtboard({
+      ast, scale: 3, deviceScaleFactor: 2,
+      runner: async ctx => {
+        expect(ctx.args).toContain("--force-device-scale-factor=2");
+        const baseEnd = ctx.html.indexOf("</style>");
+        expect(baseEnd).toBeGreaterThan(0);
+        expect(ctx.html.slice(0, baseEnd)).not.toMatch(/font-family|line-height|p, h1/);
+        expect(ctx.html.indexOf(emitHtmlCss(ast).css)).toBeGreaterThan(baseEnd);
+        return makeFakePng(640, 400);
+      },
+    });
+    for (const [opts, factor] of [[{ scale: 3 }, 3], [{ deviceScaleFactor: 2, scale: 3 }, 2]]) {
+      await rasterizeHtml({
+        ...opts, html: "<p>Scale</p>", width: 100, height: 100,
+        runner: async ctx => {
+          expect(ctx.args).toContain("--force-device-scale-factor=" + factor);
+          return makeFakePng(100 * factor, 100 * factor);
+        },
+      });
+    }
   });
 
   test("rasterizeFrame renders native vector frame via exportSvg and inlines PNG, JPEG, and GIF board media as data: URIs", async () => {
@@ -322,6 +349,7 @@ describe("Slice A: artboard-rasterizer unit tests", () => {
       width: 400,
       height: 300,
       runner: async ctx => {
+        expect(ctx.args).toContain("--force-device-scale-factor=1");
         capturedHtml = ctx.html;
         return makeFakePng(ctx.width, ctx.height);
       },
@@ -335,6 +363,15 @@ describe("Slice A: artboard-rasterizer unit tests", () => {
     expect(capturedHtml).toContain("data:image/png;base64,");
     expect(capturedHtml).toContain("data:image/jpeg;base64,");
     expect(capturedHtml).toContain("data:image/gif;base64,");
+    const scaled = await rasterizeFrame({
+      doc, frameId: "frame-1", width: 400, height: 300, scale: 3, deviceScaleFactor: 2,
+      files: { [pngId]: TINY_PNG, [jpgId]: TINY_JPEG, [gifId]: TINY_GIF },
+      runner: async ctx => {
+        expect(ctx.args).toContain("--force-device-scale-factor=2");
+        return makeFakePng(800, 600);
+      },
+    });
+    expect([scaled.width, scaled.height]).toEqual([800, 600]);
   });
 
   test("rasterizer cleans up temp dir and terminates spawned process on timeout and abort", async () => {
@@ -388,7 +425,7 @@ describe("Slice A: artboard-rasterizer unit tests", () => {
     }
   });
 
-  test("extractCssTokens skips designMd and non-emittable values (e.g. box-shadows) while preserving valid CSS tokens", () => {
+  test("extractCssTokens skips designMd and non-emittable values while preserving valid CSS tokens", () => {
     const css = extractCssTokens({
       designMd: "# Do not emit as CSS",
       "--primary": "#2563eb",
@@ -399,6 +436,7 @@ describe("Slice A: artboard-rasterizer unit tests", () => {
     expect(css).toEqual({
       "--primary": "#2563eb",
       "--colors-surface": "#ffffff",
+      "--shadows-card": "0 4px 12px rgba(0, 0, 0, 0.15)",
     });
   });
 
@@ -651,7 +689,7 @@ describe("Slice B & C: real-server integration, MCP stdio, CLI subprocess, and d
         tokens: /** @type {any} */ ({ designMd: 12345 }),
       })).rejects.toMatchObject({ code: "bad-request" });
 
-      // Set then get tokens + designMd (including ordinary shadow tokens that emitHtmlCss does not accept as CSS vars)
+      // Set then get tokens + designMd (including ordinary shadow tokens)
       const setRes = await client.manageTokens({
         board: boardId,
         action: "set",
@@ -750,10 +788,11 @@ describe("Slice B & C: real-server integration, MCP stdio, CLI subprocess, and d
       clientWithKey.close();
     }
 
-    // 2. Without valid API token (dev token only): board write succeeds, recording fails explicitly
-    const clientNoKey = createPlenaryClient({ url: baseUrl, token: OWNER_TOKEN });
+    // The owner dev token also authorizes journaling. Override only the journal
+    // credential so the board write succeeds and recording fails explicitly.
+    const clientBadKey = createPlenaryClient({ url: baseUrl, token: OWNER_TOKEN, apiToken: "invalid-journal-token" });
     try {
-      const txRes = await clientNoKey.applyBoardTransaction({
+      const txRes = await clientBadKey.applyBoardTransaction({
         board: boardId,
         add: [{ id: "ai-tx-unrecorded", type: "rectangle", x: 750, y: 100, width: 100, height: 50 }],
         recordAiRun: true,
@@ -763,11 +802,12 @@ describe("Slice B & C: real-server integration, MCP stdio, CLI subprocess, and d
       expect(txRes.aiRunRecorded).toBe(false);
       expect(txRes.aiRunId).toBeNull();
       expect(txRes.aiRunError).toBeDefined();
+      expect(txRes.aiRunError.status).toBe(401);
 
-      const boardAfter = await clientNoKey.readBoard({ board: boardId });
+      const boardAfter = await clientBadKey.readBoard({ board: boardId });
       expect(boardAfter.elements.some(e => e.id === "ai-tx-unrecorded")).toBe(true);
     } finally {
-      clientNoKey.close();
+      clientBadKey.close();
     }
   });
 

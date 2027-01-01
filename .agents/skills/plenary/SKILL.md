@@ -3,7 +3,7 @@ name: plenary
 description: >-
   Design, edit, inspect, comment on, and export live UI mockups (UIArtboards),
   design systems (tokens, DESIGN.md, reusable components/variants), clickable
-  prototypes, and vector diagrams on a Plenary board via the 42-tool MCP v4
+  prototypes, and vector diagrams on a Plenary board via the 43-tool MCP v4
   server or Agent CLI. Use when asked to create or update UI designs, app
   screens, Figma-like mockups, component libraries, interactive flows, spatial
   review comments, or diagrams in Plenary (p5y.omni.ooo or self-hosted). Not
@@ -21,7 +21,7 @@ when_to_use: >-
 
 Use Plenary's **MCP v4 server** (`scripts/plenary-mcp.js`) or **Agent CLI** (`scripts/plenary-cli.js`) to build production-fidelity UI mockups (`ui-ast-v1` live HTML/CSS **UIArtboards**), shared design tokens, `DESIGN.md` guidelines, reusable components with variants, `#frame=` interactive prototypes, spatial sub-node comments, and vector diagrams.
 
-For exact `ui-ast-v1` node/style/icon schemas, read [references/ui-ast-schema.md](references/ui-ast-schema.md). For all 42 MCP tools and 45 CLI commands, read [references/tool-catalog.md](references/tool-catalog.md).
+For exact `ui-ast-v1` node/style/icon schemas, read [references/ui-ast-schema.md](references/ui-ast-schema.md). For all 43 MCP tools and 46 CLI commands, read [references/tool-catalog.md](references/tool-catalog.md).
 
 ## 1. Connect & Authenticate
 
@@ -43,9 +43,10 @@ Follow this sequence whenever creating or updating UI designs on a board:
    - Use built-in Lucide icon names (`type: "icon", props: { name: "search", size: 16 }`) from [references/ui-ast-schema.md](references/ui-ast-schema.md) instead of raw emoji placeholders.
 4. **Extract reusable components & variants.** Define shared UI primitives (nav rails, cards, status pills, buttons, chat bubbles) in the AST's `components` map or promote them with `manage_components` (`component --action create_from_node | instantiate | upsert_variant | delete_variant`).
 5. **Wire interactive prototype flows.** Set `link: "#frame=<targetArtboardId>"` (or `#view=<id>`, `#back`) on buttons, tabs, nav items, or cards so clicking in Present or Preview mode navigates smoothly across screens.
-6. **Run the Visual QA Loop (mandatory before finishing).**
+6. **Run the Visual QA & 1:1 Diff Loop (mandatory before finishing).**
    - Run `lint_design` (`lint-design --board <id> --mode ui-mock`) to catch overlapping frames, clipped bounds, or collisions.
    - Run `render_frame_preview` (`render-frame-preview --board <id> --artboard-id <id> --output preview.png`) and **visually inspect the PNG** with your image reader.
+   - When recreating a real screenshot or app 1:1, run `compare_artboard_to_reference` (`diff-artboard --board <id> --artboard-id <id> --reference-element-id <imgId> --output diff.png` or `--reference-file <path>`). Inspect the returned `matchScore`, `quadrants` error hotspots, `palette` color delta, and the 3-panel diff heatmap PNG; iterate until matched.
    - Check for truncated text, cramped padding, low-contrast text, unintended scroll clipping, or misaligned icons. Fix via `patch_artboard_nodes` or `upsert_artboard` and re-render until clean.
 7. **Export production code (when requested).** Call `export_artboard_code` (`export-artboard-code --board <id> --artboard-id <id> --format react-tailwind|html-css`).
 
@@ -66,7 +67,8 @@ Follow this sequence whenever creating or updating UI designs on a board:
 
 - **`add_comment` target parameter:** In MCP the param is `element` (CLI `--element`), not `elementId` or `onElement`.
 - **`upsert_artboard` return field:** Returns `id` (the created/updated artboard element ID), not `artboardId`.
-- **No `radial-gradient` or `url()` in `ui-ast-v1`:** Strict CSS sanitization allows hex, `rgb()`/`rgba()`, `hsl()`/`hsla()`, allowlisted color names, `var(--token)`, and `linear-gradient(...)` (string or `{ type: "linear-gradient", angle, stops }`). Simulate soft ambient glows with layered `linear-gradient` stops and `shadows`.
+- **Safe CSS & wallpaper images in `ui-ast-v1`:** Strict CSS sanitization allows hex, `rgb()`/`rgba()`, `hsl()`/`hsla()`, allowlisted color names, `var(--token)`, `linear-gradient(...)`, `radial-gradient(...)`, `conic-gradient(...)`, `backdropBlur`, `filter`, `transform`, and `style.backgroundImage` (strictly `data:image/...` or authorized `blob:` — external `https://` URLs remain blocked for air-gap safety).
+- **Use native control nodes for 1:1 UI:** Use `progress`, `slider`, `switch`, and `select` nodes instead of hand-stacking nested boxes.
 - **Token names vs API tokens:** `manage_tokens` manages board **design tokens** (`--accent`, `--bg-canvas`, etc.) and `DESIGN.md`. `manage_api_tokens` (`api-token`) manages `pl_...` **authentication tokens**.
-- **Container vs leaf nodes:** Only `artboard`, `box`, `grid`, `button`, `badge`, and `table` may have children (`parentId` pointing to them). `text`, `input`, `image`, `avatar`, `icon`, `divider`, and `instance` are leaves.
+- **Container vs leaf nodes:** Only `artboard`, `box`, `grid`, `button`, `badge`, and `table` may have children (`parentId` pointing to them). `text`, `input`, `image`, `avatar`, `icon`, `divider`, `progress`, `slider`, `switch`, `select`, and `instance` are leaves.
 - **Order keys:** Siblings sort lexicographically by `orderKey` (fractional index such as `"a0"`, `"a1"`, `"a2"`, `"a0V"`). Always provide unique, valid `orderKey` strings on non-root nodes so visual order is deterministic.

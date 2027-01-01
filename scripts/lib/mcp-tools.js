@@ -87,7 +87,7 @@ const BORDER_SIDE_SCHEMA = {
 };
 const UI_LAYOUT_SCHEMA = {
   type: "object",
-  description: "Flow and size. Also rowGap, columnGap, columns, rows, alignSelf, minWidth, maxWidth, minHeight, maxHeight, position (relative | absolute), top, right, bottom, left, zIndex, overflow.",
+  description: "Flow and size. Also rowGap, columnGap, columns, rows, colSpan (1..24 | 'full'), rowSpan (1..24), alignSelf, justifySelf, flexGrow, flexShrink, aspectRatio, minWidth, maxWidth, minHeight, maxHeight, position (relative | absolute), top, right, bottom, left, zIndex, overflow.",
   properties: {
     display: { type: "string", enum: ["flex", "grid", "block", "inline-flex"] },
     direction: { type: "string", enum: ["row", "column", "row-reverse", "column-reverse"] },
@@ -101,7 +101,7 @@ const UI_LAYOUT_SCHEMA = {
 };
 const UI_STYLE_SCHEMA = {
   type: "object",
-  description: "Paint. Colors are hex, rgb(), hsl(), a basic name, or var(--token).",
+  description: "Paint & effects. Colors are hex, rgb(), hsl(), a basic name, or var(--token). Gradients support linear-gradient, radial-gradient, and conic-gradient. Also backgroundImage (data:image/... or blob:), backgroundSize, backgroundPosition, outline, backdropBlur, backdropSaturate, filter ({ blur, brightness, contrast, saturate, grayscale }), mixBlendMode, transform ({ rotate, scale, translateX, translateY }).",
   properties: {
     fill: { type: ["string", "object"], description: "A color, or { type: \"linear-gradient\", angle?, stops: [{ color, position? }] }." },
     background: { type: ["string", "object"], description: "As fill." },
@@ -166,7 +166,11 @@ const UI_NODE_SCHEMA = {
         "By type: artboard/box/grid/text { tag }; button { disabled, variant }; input { placeholder, value, inputType, disabled, label }; "
         + "image { src, alt, objectFit }; avatar { src, alt, initials, size }; badge { variant }; divider { orientation }; "
         + "table { columns: string[], rows: string[][], caption, striped }; "
-        + "icon { name, size, strokeWidth } with props.name a Lucide icon (or path/paths with your own SVG path data). "
+        + "progress { value, max, trackColor, barColor, height, radius, label }; "
+        + "slider { value, min, max, trackColor, fillColor, thumbColor, thumbBorder, trackHeight, thumbSize, disabled, label }; "
+        + "switch { checked, activeColor, inactiveColor, thumbColor, width, height, disabled, label }; "
+        + "select { value, placeholder, options, chevronColor, disabled, label }; "
+        + "icon { name, size, strokeWidth } with props.name a Lucide icon (or path/paths with your own SVG path data or { d, fill?, stroke?, strokeWidth?, opacity? } objects). "
         + `Lucide names: ${Object.keys(ICONS).join(", ")}.`,
     },
     layout: UI_LAYOUT_SCHEMA,
@@ -1101,6 +1105,24 @@ export const TOOLS = [
       additionalProperties: false,
     },
   },
+  {
+    name: "compare_artboard_to_reference",
+    description: "Compare a UIArtboard pixel-by-pixel against a reference screenshot (a pasted board image via referenceElementId, or referenceBase64). Returns perceptual matchScore (0-100), mae, rmse, diffPixelPct, per-quadrant error hotspots, top dominant color palettes, and a 3-panel side-by-side + diff heatmap PNG for 1:1 visual iteration.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        board: { type: "string", description: "Board ID." },
+        artboardId: { type: "string", description: "UIArtboard element ID to rasterize and compare." },
+        referenceElementId: { type: "string", description: "Board image element ID containing the reference screenshot (mutually exclusive with referenceBase64)." },
+        referenceBase64: { type: "string", description: "Base64-encoded PNG/JPEG/WebP reference screenshot (mutually exclusive with referenceElementId)." },
+        threshold: { type: "number", minimum: 0, maximum: 255, description: "Per-channel delta threshold for flagging mismatched pixels (default 18)." },
+        scale: { type: "number", minimum: 0.5, maximum: 4, description: "Raster scale for the artboard before comparison (default 1)." },
+        maxDimension: { type: "integer", minimum: 64, maximum: 2400, description: "Max pixel dimension for comparison & composite heatmap (default 1600)." },
+      },
+      required: ["board", "artboardId"],
+      additionalProperties: false,
+    },
+  },
 ];
 
 /** Tool name → the `createPlenaryClient` method that runs it. @type {ReadonlyMap<string, string>} */
@@ -1147,4 +1169,5 @@ export const TOOL_METHODS = new Map([
   ["list_ai_runs", "listAiRuns"],
   ["manage_api_tokens", "manageApiTokens"],
   ["manage_webhooks", "manageWebhooks"],
+  ["compare_artboard_to_reference", "compareArtboardToReference"],
 ]);

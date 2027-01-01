@@ -20,6 +20,10 @@ export const PRIMITIVE_TYPES = Object.freeze([
   "badge",
   "divider",
   "table",
+  "progress",
+  "slider",
+  "switch",
+  "select",
 ]);
 
 export const NODE_TYPES = Object.freeze([...PRIMITIVE_TYPES, "instance"]);
@@ -169,10 +173,16 @@ const ALLOWED_LAYOUT_KEYS = new Set([
   "columnGap",
   "columns",
   "rows",
+  "colSpan",
+  "rowSpan",
   "padding",
   "align",
   "justify",
   "alignSelf",
+  "justifySelf",
+  "flexGrow",
+  "flexShrink",
+  "aspectRatio",
   "width",
   "height",
   "minWidth",
@@ -191,16 +201,26 @@ const ALLOWED_LAYOUT_KEYS = new Set([
 const ALLOWED_STYLE_KEYS = new Set([
   "fill",
   "background",
+  "backgroundImage",
+  "backgroundSize",
+  "backgroundPosition",
   "color",
   "border",
+  "outline",
   "radius",
   "shadows",
   "opacity",
+  "backdropBlur",
+  "backdropSaturate",
+  "filter",
+  "mixBlendMode",
+  "transform",
   "typography",
 ]);
 
 const ALLOWED_TYPOGRAPHY_KEYS = new Set([
   "fontFamily",
+  "fontStyle",
   "weight",
   "size",
   "lineHeight",
@@ -209,7 +229,26 @@ const ALLOWED_TYPOGRAPHY_KEYS = new Set([
   "ellipsis",
   "transform",
   "decoration",
+  "tabularNums",
+  "whiteSpace",
+  "wordBreak",
+  "textShadow",
 ]);
+
+const ALLOWED_FILTER_KEYS = new Set(["blur", "brightness", "contrast", "saturate", "grayscale"]);
+const ALLOWED_TRANSFORM_KEYS = new Set(["rotate", "scale", "translateX", "translateY"]);
+const ALLOWED_OUTLINE_KEYS = new Set(["width", "style", "color", "offset"]);
+const ALLOWED_MIX_BLEND_MODES = new Set(["normal", "multiply", "screen", "overlay", "darken", "lighten", "soft-light", "difference"]);
+const ALLOWED_FONT_STYLES = new Set(["normal", "italic"]);
+const ALLOWED_WHITE_SPACE = new Set(["normal", "nowrap", "pre", "pre-wrap", "break-spaces"]);
+const ALLOWED_WORD_BREAK = new Set(["normal", "break-all", "keep-all", "break-word"]);
+const ALLOWED_BG_SIZE = new Set(["cover", "contain", "auto"]);
+const ALLOWED_BG_POS_RE = /^(?:(?:left|right|top|bottom|center|-?(?:\d+|\d*\.\d+)(?:px|%|rem|em))(?:\s+(?:left|right|top|bottom|center|-?(?:\d+|\d*\.\d+)(?:px|%|rem|em)))?)$/;
+const ASPECT_RATIO_RE = /^\d+(?:\.\d+)?\s*\/\s*\d+(?:\.\d+)?$/;
+const RADIAL_HEAD_RE = /^(?:(?:circle|ellipse)(?:\s+(?:closest-side|farthest-side|closest-corner|farthest-corner))?|(?:closest-side|farthest-side|closest-corner|farthest-corner))?(?:\s*at\s+(?:left|right|top|bottom|center|-?(?:\d+|\d*\.\d+)(?:px|%|rem|em))(?:\s+(?:left|right|top|bottom|center|-?(?:\d+|\d*\.\d+)(?:px|%|rem|em)))?)?$/;
+const CONIC_HEAD_RE = /^(?:from\s+-?(?:\d+|\d*\.\d+)(?:deg|rad|grad|turn))?(?:\s*at\s+(?:left|right|top|bottom|center|-?(?:\d+|\d*\.\d+)(?:px|%|rem|em))(?:\s+(?:left|right|top|bottom|center|-?(?:\d+|\d*\.\d+)(?:px|%|rem|em)))?)?$/;
+const CSS_ANGLE_OR_PCT_RE = /^(?:0|-?(?:\d+|\d*\.\d+)(?:px|rem|em|%|deg|rad|grad|turn))$/;
+const ALLOWED_ICON_PATH_OBJ_KEYS = new Set(["d", "fill", "stroke", "strokeWidth", "opacity"]);
 
 const ALLOWED_BORDER_SIDE_KEYS = new Set(["width", "style", "color"]);
 const ALLOWED_BORDER_MAP_KEYS = new Set(["top", "right", "bottom", "left"]);
@@ -247,6 +286,10 @@ const ALLOWED_PROPS_BY_TYPE = {
   badge: new Set(["variant"]),
   divider: new Set(["orientation"]),
   table: new Set(["columns", "rows", "caption", "striped"]),
+  progress: new Set(["value", "max", "trackColor", "barColor", "height", "radius", "label"]),
+  slider: new Set(["value", "min", "max", "trackColor", "fillColor", "thumbColor", "thumbBorder", "trackHeight", "thumbSize", "disabled", "label"]),
+  switch: new Set(["checked", "activeColor", "inactiveColor", "thumbColor", "width", "height", "disabled", "label"]),
+  select: new Set(["value", "placeholder", "options", "chevronColor", "disabled", "label"]),
   instance: new Set([]),
 };
 
@@ -282,6 +325,7 @@ export const MISSING = Symbol("MISSING");
 /**
  * @typedef {Object} TypographyStyle
  * @property {string} [fontFamily]
+ * @property {"normal" | "italic"} [fontStyle]
  * @property {number | string} [weight]
  * @property {number | string} [size]
  * @property {number | string} [lineHeight]
@@ -290,12 +334,18 @@ export const MISSING = Symbol("MISSING");
  * @property {boolean} [ellipsis]
  * @property {"none" | "uppercase" | "lowercase" | "capitalize"} [transform]
  * @property {"none" | "underline" | "line-through"} [decoration]
+ * @property {boolean} [tabularNums]
+ * @property {"normal" | "nowrap" | "pre" | "pre-wrap" | "break-spaces"} [whiteSpace]
+ * @property {"normal" | "break-all" | "keep-all" | "break-word"} [wordBreak]
+ * @property {string | { x: number, y: number, blur?: number, color: string }} [textShadow]
  */
 
 /**
  * @typedef {Object} LinearGradientDef
- * @property {"linear-gradient"} type
+ * @property {"linear-gradient" | "radial-gradient" | "conic-gradient"} type
  * @property {number | string} [angle]
+ * @property {"circle" | "ellipse"} [shape]
+ * @property {string} [position]
  * @property {Array<{ color: string, position?: number | string }>} stops
  */
 
@@ -303,11 +353,20 @@ export const MISSING = Symbol("MISSING");
  * @typedef {Object} NodeStyle
  * @property {string | LinearGradientDef} [fill]
  * @property {string | LinearGradientDef} [background]
+ * @property {string} [backgroundImage]
+ * @property {string} [backgroundSize]
+ * @property {string} [backgroundPosition]
  * @property {string} [color]
  * @property {BorderSide | { top?: BorderSide, right?: BorderSide, bottom?: BorderSide, left?: BorderSide }} [border]
+ * @property {BorderSide & { offset?: number | string }} [outline]
  * @property {number | string | { topLeft?: number | string, topRight?: number | string, bottomRight?: number | string, bottomLeft?: number | string }} [radius]
  * @property {ShadowDef[]} [shadows]
  * @property {number} [opacity]
+ * @property {number | string} [backdropBlur]
+ * @property {number | string} [backdropSaturate]
+ * @property {{ blur?: number, brightness?: number, contrast?: number, saturate?: number, grayscale?: number }} [filter]
+ * @property {"normal" | "multiply" | "screen" | "overlay" | "darken" | "lighten" | "soft-light" | "difference"} [mixBlendMode]
+ * @property {{ rotate?: number, scale?: number, translateX?: number | string, translateY?: number | string }} [transform]
  * @property {TypographyStyle} [typography]
  */
 
@@ -321,10 +380,16 @@ export const MISSING = Symbol("MISSING");
  * @property {number | string} [columnGap]
  * @property {number | string} [columns]
  * @property {number | string} [rows]
+ * @property {number | "full"} [colSpan]
+ * @property {number} [rowSpan]
  * @property {number | string | { top?: number | string, right?: number | string, bottom?: number | string, left?: number | string }} [padding]
  * @property {"start" | "center" | "end" | "stretch" | "baseline"} [align]
  * @property {"start" | "center" | "end" | "between" | "around" | "evenly" | "stretch"} [justify]
  * @property {"auto" | "start" | "center" | "end" | "stretch" | "baseline"} [alignSelf]
+ * @property {"auto" | "start" | "center" | "end" | "stretch" | "baseline"} [justifySelf]
+ * @property {number} [flexGrow]
+ * @property {number} [flexShrink]
+ * @property {number | string} [aspectRatio]
  * @property {"hug" | "fill" | number | string | { mode: "hug" | "fill" } | { mode: "fixed", value: number | string }} [width]
  * @property {"hug" | "fill" | number | string | { mode: "hug" | "fill" } | { mode: "fixed", value: number | string }} [height]
  * @property {number | string} [minWidth]
@@ -353,7 +418,7 @@ export const MISSING = Symbol("MISSING");
 /**
  * @typedef {Object} UINode
  * @property {string} id
- * @property {"artboard"|"box"|"grid"|"text"|"button"|"input"|"image"|"avatar"|"icon"|"badge"|"divider"|"table"|"instance"} type
+ * @property {"artboard"|"box"|"grid"|"text"|"button"|"input"|"image"|"avatar"|"icon"|"badge"|"divider"|"table"|"progress"|"slider"|"switch"|"select"|"instance"} type
  * @property {string | null} parentId
  * @property {string} orderKey
  * @property {string} [name]
@@ -627,7 +692,50 @@ function isValidLinearGradientString(val) {
 }
 
 /**
- * Validate a CSS fill/background value (color, var(--...), linear-gradient string, or structured gradient object).
+ * Validate a single gradient stop (`<color>` or `<color> <pos>`).
+ * @param {string} stop
+ * @param {boolean} [allowAngle]
+ * @returns {boolean}
+ */
+function isValidGradientStop(stop, allowAngle = false) {
+  if (!stop) return false;
+  if (isValidCssColor(stop)) return true;
+  const lastSpace = stop.lastIndexOf(" ");
+  if (lastSpace === -1) return false;
+  const colorPart = stop.slice(0, lastSpace).trim();
+  const posPart = stop.slice(lastSpace + 1).trim();
+  if (!isValidCssColor(colorPart)) return false;
+  return allowAngle ? CSS_ANGLE_OR_PCT_RE.test(posPart) : CSS_LENGTH_RE.test(posPart);
+}
+
+/**
+ * Validate a CSS `radial-gradient(...)` or `conic-gradient(...)` string.
+ * @param {string} val
+ * @param {"radial-gradient" | "conic-gradient"} kind
+ * @returns {boolean}
+ */
+function isValidRadialOrConicGradientString(val, kind) {
+  const prefix = kind + "(";
+  const s = val.trim();
+  if (!s.startsWith(prefix) || !s.endsWith(")")) return false;
+  if (hasUnsafeCssToken(s)) return false;
+  const inner = s.slice(prefix.length, -1).trim();
+  const parts = splitTopLevelCommas(inner);
+  if (!parts || parts.length < 2) return false;
+  let stopStart = 0;
+  const headRe = kind === "radial-gradient" ? RADIAL_HEAD_RE : CONIC_HEAD_RE;
+  if (!isValidGradientStop(parts[0], kind === "conic-gradient") && parts[0].length > 0 && headRe.test(parts[0])) {
+    stopStart = 1;
+  }
+  if (parts.length - stopStart < 2) return false;
+  for (let i = stopStart; i < parts.length; i++) {
+    if (!isValidGradientStop(parts[i], kind === "conic-gradient")) return false;
+  }
+  return true;
+}
+
+/**
+ * Validate a CSS fill/background value (color, var(--...), linear/radial/conic gradient string, or structured gradient object).
  * @param {unknown} val
  * @returns {boolean}
  */
@@ -637,16 +745,20 @@ export function isValidCssFill(val) {
     if (!s || hasUnsafeCssToken(s)) return false;
     if (isValidCssColor(s)) return true;
     if (s.startsWith("linear-gradient(")) return isValidLinearGradientString(s);
+    if (s.startsWith("radial-gradient(")) return isValidRadialOrConicGradientString(s, "radial-gradient");
+    if (s.startsWith("conic-gradient(")) return isValidRadialOrConicGradientString(s, "conic-gradient");
     return false;
   }
   if (isPlainObject(val)) {
+    const type = val.type;
+    if (type !== "linear-gradient" && type !== "radial-gradient" && type !== "conic-gradient") return false;
     const keys = Object.getOwnPropertyNames(val);
     for (const k of keys) {
       if (FORBIDDEN_KEYS.has(k)) return false;
-      if (k !== "type" && k !== "angle" && k !== "stops") return false;
+      if (k !== "type" && k !== "angle" && k !== "shape" && k !== "position" && k !== "stops") return false;
     }
-    if (val.type !== "linear-gradient") return false;
     if (val.angle !== undefined) {
+      if (type === "radial-gradient") return false;
       if (typeof val.angle === "number") {
         if (!Number.isFinite(val.angle)) return false;
       } else if (typeof val.angle === "string") {
@@ -655,6 +767,12 @@ export function isValidCssFill(val) {
         return false;
       }
     }
+    if (val.shape !== undefined) {
+      if (type !== "radial-gradient" || (val.shape !== "circle" && val.shape !== "ellipse")) return false;
+    }
+    if (val.position !== undefined) {
+      if (type === "linear-gradient" || typeof val.position !== "string" || !ALLOWED_BG_POS_RE.test(val.position.trim())) return false;
+    }
     if (!Array.isArray(val.stops) || val.stops.length < 2) return false;
     for (const stop of val.stops) {
       if (!isPlainObject(stop)) return false;
@@ -662,7 +780,17 @@ export function isValidCssFill(val) {
         if (FORBIDDEN_KEYS.has(sk) || (sk !== "color" && sk !== "position")) return false;
       }
       if (!isValidCssColor(stop.color)) return false;
-      if (stop.position !== undefined && !isValidCssLength(stop.position)) return false;
+      if (stop.position !== undefined) {
+        if (type === "conic-gradient") {
+          if (typeof stop.position === "number") {
+            if (!Number.isFinite(stop.position)) return false;
+          } else if (typeof stop.position !== "string" || !CSS_ANGLE_OR_PCT_RE.test(stop.position.trim())) {
+            return false;
+          }
+        } else if (!isValidCssLength(stop.position)) {
+          return false;
+        }
+      }
     }
     return true;
   }
@@ -892,6 +1020,32 @@ function validateLayout(layout, path, errors) {
       case "rows":
         if (!isValidGridTrack(v)) errors.push(path + "." + k + ": invalid grid track template");
         break;
+      case "colSpan":
+        if (v !== "full" && (typeof v !== "number" || !Number.isInteger(v) || v < 1 || v > 24)) {
+          errors.push(path + ".colSpan: must be integer 1..24 or 'full'");
+        }
+        break;
+      case "rowSpan":
+        if (typeof v !== "number" || !Number.isInteger(v) || v < 1 || v > 24) {
+          errors.push(path + ".rowSpan: must be integer 1..24");
+        }
+        break;
+      case "flexGrow":
+      case "flexShrink":
+        if (typeof v !== "number" || !Number.isFinite(v) || v < 0 || v > 24) {
+          errors.push(path + "." + k + ": must be finite number 0..24");
+        }
+        break;
+      case "aspectRatio":
+        if (typeof v === "number") {
+          if (!Number.isFinite(v) || v <= 0) errors.push(path + ".aspectRatio: must be positive finite number");
+        } else if (typeof v !== "string" || !ASPECT_RATIO_RE.test(v.trim())) {
+          errors.push(path + ".aspectRatio: must be positive number or 'W / H'");
+        }
+        break;
+      case "justifySelf":
+        if (typeof v !== "string" || !ALLOWED_ALIGN_SELF.has(v)) errors.push(path + ".justifySelf: invalid value");
+        break;
       case "padding":
         if (isValidCssLength(v)) break;
         if (isPlainObject(v)) {
@@ -962,8 +1116,9 @@ function validateBorderSide(side, path, errors) {
  * @param {unknown} style
  * @param {string} path
  * @param {string[]} errors
+ * @param {ValidationOptions} [options]
  */
-function validateStyle(style, path, errors) {
+function validateStyle(style, path, errors, options = {}) {
   if (!isPlainObject(style)) {
     errors.push(path + ": style must be an object");
     return;
@@ -980,8 +1135,85 @@ function validateStyle(style, path, errors) {
       case "background":
         if (!isValidCssFill(v)) errors.push(path + "." + k + ": invalid fill/background value");
         break;
+      case "backgroundImage":
+        if (!isValidImageSrc(v, options)) errors.push(path + ".backgroundImage: disallowed or invalid image URI");
+        break;
+      case "backgroundSize":
+        if (typeof v !== "string" || (!ALLOWED_BG_SIZE.has(v.trim()) && !v.trim().split(/\s+/).every(p => p === "auto" || CSS_LENGTH_RE.test(p)))) {
+          errors.push(path + ".backgroundSize: invalid backgroundSize");
+        }
+        break;
+      case "backgroundPosition":
+        if (typeof v !== "string" || !ALLOWED_BG_POS_RE.test(v.trim())) {
+          errors.push(path + ".backgroundPosition: invalid backgroundPosition");
+        }
+        break;
       case "color":
         if (!isValidCssColor(v)) errors.push(path + ".color: invalid CSS color");
+        break;
+      case "outline":
+        if (!isPlainObject(v)) {
+          errors.push(path + ".outline: must be an object");
+        } else {
+          for (const ok of Object.getOwnPropertyNames(v)) {
+            if (!ALLOWED_OUTLINE_KEYS.has(ok)) errors.push(path + ".outline." + ok + ": disallowed outline property");
+          }
+          if (!isValidCssLength(v.width)) errors.push(path + ".outline.width: invalid outline width");
+          if (v.style !== undefined && (typeof v.style !== "string" || !ALLOWED_BORDER_STYLES.has(v.style))) {
+            errors.push(path + ".outline.style: invalid outline style");
+          }
+          if (!isValidCssColor(v.color)) errors.push(path + ".outline.color: invalid outline color");
+          if (v.offset !== undefined && !isValidCssLength(v.offset)) errors.push(path + ".outline.offset: invalid outline offset");
+        }
+        break;
+      case "backdropBlur":
+        if (typeof v === "number") {
+          if (!Number.isFinite(v) || v < 0 || v > 200) errors.push(path + ".backdropBlur: must be 0..200");
+        } else if (!isValidCssLength(v)) {
+          errors.push(path + ".backdropBlur: invalid CSS length");
+        }
+        break;
+      case "backdropSaturate":
+        if (typeof v === "number") {
+          if (!Number.isFinite(v) || v < 0 || v > 10) errors.push(path + ".backdropSaturate: must be 0..10");
+        } else if (typeof v !== "string" || !/^\d+(?:\.\d+)?%$/.test(v.trim())) {
+          errors.push(path + ".backdropSaturate: must be number 0..10 or percentage");
+        }
+        break;
+      case "filter":
+        if (!isPlainObject(v)) {
+          errors.push(path + ".filter: must be an object");
+        } else {
+          for (const fk of Object.getOwnPropertyNames(v)) {
+            if (!ALLOWED_FILTER_KEYS.has(fk)) {
+              errors.push(path + ".filter." + fk + ": disallowed filter key");
+            } else if (v[fk] !== undefined && (typeof v[fk] !== "number" || !Number.isFinite(v[fk]) || v[fk] < 0)) {
+              errors.push(path + ".filter." + fk + ": must be non-negative finite number");
+            }
+          }
+        }
+        break;
+      case "mixBlendMode":
+        if (typeof v !== "string" || !ALLOWED_MIX_BLEND_MODES.has(v)) {
+          errors.push(path + ".mixBlendMode: invalid blend mode");
+        }
+        break;
+      case "transform":
+        if (!isPlainObject(v)) {
+          errors.push(path + ".transform: must be an object");
+        } else {
+          for (const tk of Object.getOwnPropertyNames(v)) {
+            if (!ALLOWED_TRANSFORM_KEYS.has(tk)) {
+              errors.push(path + ".transform." + tk + ": disallowed transform key");
+            } else if (v[tk] !== undefined) {
+              if ((tk === "rotate" || tk === "scale") && (typeof v[tk] !== "number" || !Number.isFinite(v[tk]))) {
+                errors.push(path + ".transform." + tk + ": must be finite number");
+              } else if ((tk === "translateX" || tk === "translateY") && !isValidCssLength(v[tk])) {
+                errors.push(path + ".transform." + tk + ": invalid CSS length");
+              }
+            }
+          }
+        }
         break;
       case "border":
         if (!isPlainObject(v)) {
@@ -1114,6 +1346,43 @@ function validateStyle(style, path, errors) {
                   errors.push(path + ".typography.decoration: invalid text decoration");
                 }
                 break;
+              case "fontStyle":
+                if (typeof tv !== "string" || !ALLOWED_FONT_STYLES.has(tv)) {
+                  errors.push(path + ".typography.fontStyle: invalid fontStyle");
+                }
+                break;
+              case "tabularNums":
+                if (typeof tv !== "boolean") errors.push(path + ".typography.tabularNums: must be boolean");
+                break;
+              case "whiteSpace":
+                if (typeof tv !== "string" || !ALLOWED_WHITE_SPACE.has(tv)) {
+                  errors.push(path + ".typography.whiteSpace: invalid whiteSpace");
+                }
+                break;
+              case "wordBreak":
+                if (typeof tv !== "string" || !ALLOWED_WORD_BREAK.has(tv)) {
+                  errors.push(path + ".typography.wordBreak: invalid wordBreak");
+                }
+                break;
+              case "textShadow":
+                if (typeof tv === "string") {
+                  if (!isValidCssShadow(tv)) errors.push(path + ".typography.textShadow: invalid CSS textShadow");
+                } else if (isPlainObject(tv)) {
+                  for (const sk of Object.getOwnPropertyNames(tv)) {
+                    if (sk !== "x" && sk !== "y" && sk !== "blur" && sk !== "color") {
+                      errors.push(path + ".typography.textShadow." + sk + ": disallowed textShadow key");
+                    }
+                  }
+                  if (typeof tv.x !== "number" || !Number.isFinite(tv.x)) errors.push(path + ".typography.textShadow.x: must be finite number");
+                  if (typeof tv.y !== "number" || !Number.isFinite(tv.y)) errors.push(path + ".typography.textShadow.y: must be finite number");
+                  if (tv.blur !== undefined && (typeof tv.blur !== "number" || !Number.isFinite(tv.blur) || tv.blur < 0)) {
+                    errors.push(path + ".typography.textShadow.blur: must be non-negative finite number");
+                  }
+                  if (!isValidCssColor(tv.color)) errors.push(path + ".typography.textShadow.color: invalid CSS color");
+                } else {
+                  errors.push(path + ".typography.textShadow: must be shadow string or object");
+                }
+                break;
             }
           }
         }
@@ -1172,7 +1441,20 @@ export function validateProps(nodeType, props, path, errors, options) {
         errors.push(path + ".path: invalid or non-geometric SVG path");
       }
     } else if (k === "paths") {
-      if (!Array.isArray(v) || v.length === 0 || !v.every(p => isValidSvgPath(p))) {
+      const validEntry = (/** @type {unknown} */ p) => {
+        if (isValidSvgPath(p)) return true;
+        if (!isPlainObject(p)) return false;
+        for (const pk of Object.getOwnPropertyNames(p)) {
+          if (!ALLOWED_ICON_PATH_OBJ_KEYS.has(pk)) return false;
+        }
+        if (!isValidSvgPath(p.d)) return false;
+        if (p.fill !== undefined && p.fill !== "none" && !isValidCssColor(p.fill)) return false;
+        if (p.stroke !== undefined && p.stroke !== "none" && !isValidCssColor(p.stroke)) return false;
+        if (p.strokeWidth !== undefined && (typeof p.strokeWidth !== "number" || !Number.isFinite(p.strokeWidth) || p.strokeWidth < 0)) return false;
+        if (p.opacity !== undefined && (typeof p.opacity !== "number" || !Number.isFinite(p.opacity) || p.opacity < 0 || p.opacity > 1)) return false;
+        return true;
+      };
+      if (!Array.isArray(v) || v.length === 0 || !v.every(validEntry)) {
         errors.push(path + ".paths: invalid or non-geometric SVG paths");
       }
     } else if (k === "viewBox") {
@@ -1191,8 +1473,20 @@ export function validateProps(nodeType, props, path, errors, options) {
       if (v !== "horizontal" && v !== "vertical") {
         errors.push(path + ".orientation: must be 'horizontal' or 'vertical'");
       }
-    } else if (k === "disabled" || k === "striped") {
+    } else if (k === "disabled" || k === "striped" || k === "checked") {
       if (typeof v !== "boolean") errors.push(path + "." + k + ": must be boolean");
+    } else if (k === "value" && (nodeType === "progress" || nodeType === "slider")) {
+      if (typeof v !== "number" || !Number.isFinite(v)) errors.push(path + ".value: must be a finite number");
+    } else if (k === "min" || k === "max" || k === "height" || k === "width" || k === "radius" || k === "trackHeight" || k === "thumbSize") {
+      if (typeof v !== "number" || !Number.isFinite(v) || (k !== "min" && v < 0)) {
+        errors.push(path + "." + k + ": must be a valid finite number");
+      }
+    } else if (k === "trackColor" || k === "barColor" || k === "fillColor" || k === "thumbColor" || k === "thumbBorder" || k === "activeColor" || k === "inactiveColor" || k === "chevronColor") {
+      if (!isValidCssColor(v)) errors.push(path + "." + k + ": invalid CSS color");
+    } else if (k === "options") {
+      if (!Array.isArray(v) || !v.every(o => typeof o === "string")) {
+        errors.push(path + ".options: must be string[]");
+      }
     } else if (k === "columns") {
       if (!Array.isArray(v) || !v.every(c => typeof c === "string")) {
         errors.push(path + ".columns: must be string[]");
@@ -1228,7 +1522,7 @@ function validateOverride(ov, path, errors, options) {
     if (v === undefined) continue;
     if (k === "text" && typeof v !== "string") errors.push(path + ".text: must be string");
     else if (k === "visible" && typeof v !== "boolean") errors.push(path + ".visible: must be boolean");
-    else if (k === "style") validateStyle(v, path + ".style", errors);
+    else if (k === "style") validateStyle(v, path + ".style", errors, options);
     else if (k === "layout") validateLayout(v, path + ".layout", errors);
     else if (k === "link" && !isValidLink(v)) errors.push(path + ".link: invalid link");
     else if (k === "props") {
@@ -1345,7 +1639,7 @@ export function validateNode(key, nodes, rootId, scopePath, components, errors, 
   if (node.visible !== undefined && typeof node.visible !== "boolean") errors.push(npath + ".visible: must be boolean");
   if (node.text !== undefined && typeof node.text !== "string") errors.push(npath + ".text: must be string");
   if (node.layout !== undefined) validateLayout(node.layout, npath + ".layout", errors);
-  if (node.style !== undefined) validateStyle(node.style, npath + ".style", errors);
+  if (node.style !== undefined) validateStyle(node.style, npath + ".style", errors, options);
   if (node.props !== undefined && typeof node.type === "string" && NODE_TYPE_SET.has(node.type)) {
     validateProps(node.type, node.props, npath + ".props", errors, options);
   }

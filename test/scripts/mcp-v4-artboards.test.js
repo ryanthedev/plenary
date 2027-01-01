@@ -820,15 +820,15 @@ describe("Slice B & C: real-server integration, MCP stdio, CLI subprocess, and d
     }
   });
 
-  test("README.md and site/index.html match TOOLS.length (42) and USAGE (45) and document new tools & Chromium", () => {
+  test("README.md and site/index.html match TOOLS.length (43) and USAGE (46) and document new tools & Chromium", () => {
     expect(SERVER_INFO.version).toBe("0.4.0");
-    expect(TOOLS.length).toBe(42);
+    expect(TOOLS.length).toBe(43);
 
     const cmdSection = USAGE.split("Commands:\n")[1]?.split("\n\n")[0] ?? "";
     const usageCmdCount = cmdSection.split("\n")
       .filter(l => /^  [a-z][a-z0-9-]+(?:\s|$)/.test(l))
       .length;
-    expect(usageCmdCount).toBe(45);
+    expect(usageCmdCount).toBe(46);
 
     const readme = readFileSync(README_PATH, "utf8");
     expect(readme).toContain(`${TOOLS.length}-tool JSON-RPC 2.0 stdio MCP server`);
@@ -948,7 +948,7 @@ describe("Slice B & C: real-server integration, MCP stdio, CLI subprocess, and d
 
       send({ jsonrpc: "2.0", id: 2, method: "tools/list" });
       const list = await nextMsg();
-      expect(list.result.tools.length).toBe(42);
+      expect(list.result.tools.length).toBe(43);
 
       send({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "export_artboard_code", arguments: { board: boardId, artboardId: "ab-checkout", format: "html-css" } } });
       const exp = await nextMsg();
@@ -1101,7 +1101,7 @@ describe("Slice A & B: patch parity, schema lists, blob checks, poster scale, Ch
       for (const word of ["typography", "border", "shadows", "props.name", "Lucide"]) expect(tool.description).toContain(word);
       for (const word of ["fontFamily", "letterSpacing", "dashed", "blur", "layout-grid"]) expect(schema).toContain(word);
     }
-    expect(NODE_TYPES.length).toBe(13);
+    expect(NODE_TYPES.length).toBe(17);
   });
 
   test("posterScaleFor is 2, lowered to fit the side limit and pixel budget, never below 1", () => {

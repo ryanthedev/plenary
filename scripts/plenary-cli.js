@@ -70,6 +70,7 @@ Commands:
   upsert-artboard         --board <id> (--ast <json> | --file <path>) [--id <id>] [--x <n>] [--y <n>] [--width <n>] [--height <n>] [--title <title>] [--poster-file <path> | --poster-base64 <b64>] [--layer <id>] [--record-ai-run=false] [--trigger-thread-id <id>] [--reply-to-thread-id <id>] [--summary <text>]
   patch-artboard-nodes    --board <id> --artboard-id <id> (--patch <json> | --file <path>) [--author <name>] [--base-version <n>] [--base-rev <n>] [--poster-file <path> | --poster-base64 <b64>] [--record-ai-run=false] [--trigger-thread-id <id>] [--reply-to-thread-id <id>] [--summary <text>]
   render-frame-preview    --board <id> [--frame-id <id> | --artboard-id <id>] [--width <n>] [--height <n>] [--theme <light|dark>] [--page <board|white>] [--padding <n>] [--scale <n>] [--output <path>]
+  diff-artboard           --board <id> --artboard-id <id> (--reference-element-id <id> | --reference-file <path>) [--threshold <0-255>] [--scale <n>] [--output <path>]
   manage-tokens           --board <id> --action <get|set> [--tokens <json> | --file <path>] [--design-md <text> | --design-md-file <path>]
   lint-design             --board <id> [--mode <ui-mock|diagram|auto>] [--min-overlap <px>] [--max-clashes <n>]
   rollback-ai-run         --board <id> --run-id <id>
@@ -161,6 +162,10 @@ const COMMAND_ALIASES = {
   "patch_artboard_nodes": "patch_artboard_nodes",
   "render-frame-preview": "render_frame_preview",
   "render_frame_preview": "render_frame_preview",
+  "diff-artboard": "compare_artboard_to_reference",
+  "diff_artboard": "compare_artboard_to_reference",
+  "compare-artboard-to-reference": "compare_artboard_to_reference",
+  "compare_artboard_to_reference": "compare_artboard_to_reference",
   "manage-tokens": "manage_tokens",
   "manage_tokens": "manage_tokens",
   "lint-design": "lint_design",
@@ -985,6 +990,29 @@ export async function runCli(
           result = { ...meta, outputPath: outPath };
         } else {
           result = rendered;
+        }
+        break;
+      }
+      case "compare_artboard_to_reference": {
+        if (!board) throw new CliUsageError("diff-artboard requires --board <id>");
+        const artboardId = flags["artboard-id"] ?? flags.id;
+        if (!artboardId) throw new CliUsageError("diff-artboard requires --artboard-id <id>");
+        /** @type {Record<string, any>} */
+        const opts = { board, artboardId };
+        if (flags["reference-element-id"] !== undefined) opts.referenceElementId = flags["reference-element-id"];
+        else if (flags["reference-file"] !== undefined) opts.referenceBytes = new Uint8Array(readFileSync(flags["reference-file"]));
+        else throw new CliUsageError("diff-artboard requires --reference-element-id <id> or --reference-file <path>");
+        if (flags.threshold !== undefined) opts.threshold = parseNumber(flags.threshold, "--threshold");
+        if (flags.scale !== undefined) opts.scale = parseNumber(flags.scale, "--scale");
+        if (flags["max-dimension"] !== undefined) opts.maxDimension = parseIntOpt(flags["max-dimension"], "--max-dimension");
+        const compared = await client.compareArtboardToReference(opts);
+        const outPath = flags.output ?? flags.out;
+        if (outPath !== undefined) {
+          writeFileSync(outPath, Buffer.from(compared.data, "base64"));
+          const { data: _omitted, ...meta } = compared;
+          result = { ...meta, outputPath: outPath };
+        } else {
+          result = compared;
         }
         break;
       }

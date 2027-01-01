@@ -163,7 +163,7 @@ export function createMcpHandler({ env = process.env, clientFactory } = {}) {
         const client = getClient();
         const result = await executeTool(client, name, toolArgs ?? {}, { signal: ac.signal });
         if (isNotification || ac.signal.aborted) return null;
-        if (name === "render_frame_preview" && result && typeof result.data === "string") {
+        if ((name === "render_frame_preview" || name === "compare_artboard_to_reference") && result && typeof result.data === "string") {
           const { data, mimeType, ...meta } = result;
           return okResp(id, {
             content: [

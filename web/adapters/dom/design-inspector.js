@@ -92,6 +92,10 @@ export const ADD_NODE_TYPES = Object.freeze([
   Object.freeze({ type: "text", label: "Text" }),
   Object.freeze({ type: "button", label: "Button" }),
   Object.freeze({ type: "input", label: "Input" }),
+  Object.freeze({ type: "select", label: "Select" }),
+  Object.freeze({ type: "progress", label: "Progress" }),
+  Object.freeze({ type: "slider", label: "Slider" }),
+  Object.freeze({ type: "switch", label: "Switch" }),
   Object.freeze({ type: "badge", label: "Badge" }),
   Object.freeze({ type: "icon", label: "Icon" }),
   Object.freeze({ type: "image", label: "Image" }),
@@ -163,6 +167,34 @@ export function buildDefaultNode(type) {
         name: "Divider",
         layout: { height: 1 },
         style: { background: "#E3E0D8" },
+      };
+    case "progress":
+      return {
+        type: "progress",
+        name: "Progress",
+        layout: { width: "fill" },
+        props: { value: 65, max: 100, height: 8, radius: 999, trackColor: "#E5E7EB", barColor: "#3B82F6" },
+      };
+    case "slider":
+      return {
+        type: "slider",
+        name: "Slider",
+        layout: { width: "fill" },
+        props: { value: 65, min: 0, max: 100, trackHeight: 6, thumbSize: 18, trackColor: "#E5E7EB", fillColor: "#C45D35", thumbColor: "#FFFFFF" },
+      };
+    case "switch":
+      return {
+        type: "switch",
+        name: "Switch",
+        props: { checked: true, width: 44, height: 24, activeColor: "#34C759", inactiveColor: "#D1D5DB", thumbColor: "#FFFFFF" },
+      };
+    case "select":
+      return {
+        type: "select",
+        name: "Select",
+        layout: { padding: { top: 8, right: 12, bottom: 8, left: 12 } },
+        props: { value: "Option 1", options: ["Option 1", "Option 2"] },
+        style: { background: "#FFFFFF", color: "#18181B", radius: 999, border: { width: 1, style: "solid", color: "#D4D4D8" }, typography: { size: 13, weight: 500 } },
       };
     default:
       throw new Error(`Unsupported node type: ${type}`);

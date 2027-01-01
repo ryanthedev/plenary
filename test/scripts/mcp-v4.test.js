@@ -176,11 +176,11 @@ describe("v4 normalizeElement: frameId, z, groupIds, allowlisted customData, ima
 });
 
 describe("v4 surface, CLI aliases, docs counts, and slice-1 exclusion invariants", () => {
-  test("MCP v0.4.0 exposes 42 tools in exact order", () => {
+  test("MCP v0.4.0 exposes 43 tools in exact order", () => {
     expect(SERVER_INFO.version).toBe("0.4.0");
-    expect(TOOLS.length).toBe(42);
+    expect(TOOLS.length).toBe(43);
     const names = TOOLS.map(t => t.name);
-    expect(names.slice(-19)).toEqual([
+    expect(names.slice(-20)).toEqual([
       "apply_board_transaction",
       "manage_comments",
       "read_diff",
@@ -200,6 +200,7 @@ describe("v4 surface, CLI aliases, docs counts, and slice-1 exclusion invariants
       "list_ai_runs",
       "manage_api_tokens",
       "manage_webhooks",
+      "compare_artboard_to_reference",
     ]);
 
     // create-share-link does not offer commenter
@@ -234,8 +235,8 @@ describe("v4 surface, CLI aliases, docs counts, and slice-1 exclusion invariants
     const usageCmdCount = cmdSection.split("\n")
       .filter(l => /^  [a-z][a-z0-9-]+(?:\s|$)/.test(l))
       .length;
-    expect(TOOLS.length).toBe(42);
-    expect(usageCmdCount).toBe(45);
+    expect(TOOLS.length).toBe(43);
+    expect(usageCmdCount).toBe(46);
 
     const readme = readFileSync(README_PATH, "utf8");
     expect(readme).toContain(`${usageCmdCount}-command Agent CLI`);
@@ -1023,7 +1024,7 @@ describe("production-path E2E: real server/main.js + plenary-mcp.js + plenary-cl
 
     sendMcp({ jsonrpc: "2.0", id: 2, method: "tools/list" });
     const listResp = await readNextJson();
-    expect(listResp.result.tools.length).toBe(42);
+    expect(listResp.result.tools.length).toBe(43);
 
     // Read current seq before watching
     sendMcp({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "read_board", arguments: { board: boardId } } });

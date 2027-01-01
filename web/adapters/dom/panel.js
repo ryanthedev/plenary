@@ -649,18 +649,61 @@ export function renderPanel(_root, ctx) {
           onchange: e => applyEffects({ clipShape: e.currentTarget.value }),
           onkeydown: k => k.stopPropagation(),
         }, CLIP_SHAPES.map(shape => h("option", { value: shape, selected: m.clipShape === shape }, shape)));
+        const refImg = selNonLabels.length === 1 && selNonLabels[0]?.type === "image" && !selNonLabels[0]?.customData?.artboard
+          ? selNonLabels[0] : null;
+        const applyRefCompare = (opacity, blendMode) => act(e => {
+          const curEl = e.doc.get(refImg.id);
+          if (!curEl || !e.doc.editable(curEl)) return;
+          e.transact(tx => {
+            const cur = tx.get(refImg.id);
+            if (!cur) return false;
+            cur.opacity = opacity;
+            cur.customData = { ...(cur.customData ?? {}), effects: normalizeEffects({ ...effectsOf(cur), blendMode }) };
+            return true;
+          });
+        });
+        const toggleRefLock = () => act(e => {
+          const curEl = e.doc.get(refImg.id);
+          if (!curEl) return;
+          e.transact(tx => {
+            const cur = tx.get(refImg.id);
+            if (!cur) return false;
+            cur.locked = !cur.locked;
+            return true;
+          });
+        });
+        const refCompareRow = refImg ? h("div.ref-compare-row", { "data-ref-compare": "1", style: { display: "flex", gap: "4px", flexWrap: "wrap", marginTop: "6px" } },
+          h("button.c" + (m.blendMode === "normal" && (refImg.opacity ?? 100) >= 95 ? ".on" : ""), {
+            type: "button", disabled: dis, "data-ref-mode": "normal", title: "100% normal",
+            onclick: () => applyRefCompare(100, "normal"),
+          }, "100%"),
+          h("button.c" + (m.blendMode === "normal" && (refImg.opacity ?? 100) <= 60 ? ".on" : ""), {
+            type: "button", disabled: dis, "data-ref-mode": "onion", title: "50% onion-skin overlay",
+            onclick: () => applyRefCompare(50, "normal"),
+          }, "Onion 50%"),
+          h("button.c" + (m.blendMode === "difference" ? ".on" : ""), {
+            type: "button", disabled: dis, "data-ref-mode": "diff", title: "Pixel difference overlay",
+            onclick: () => applyRefCompare(100, "difference"),
+          }, "Diff"),
+          h("button.c" + (refImg.locked ? ".on" : ""), {
+            type: "button", disabled: dis, "data-ref-lock": "1", title: refImg.locked ? "Unlock reference image" : "Lock reference image",
+            onclick: toggleRefLock,
+          }, refImg.locked ? "Unlock" : "Lock Ref"),
+        ) : null;
         if (ribbonMode) {
           out.push(ribbonGroup("effects", "Effects", [
             h("div.effects-sec", { "data-effects": "1" },
               ribbonRow("Blend", blendSel, icon("chevronDown")),
-              ribbonRow("Mask", clipSel, icon("chevronDown"))),
+              ribbonRow("Mask", clipSel, icon("chevronDown")),
+              refCompareRow ? ribbonRow("Compare", refCompareRow) : null),
           ]));
         } else {
           out.push(
             h("div.effects-sec", { "data-effects": "1" },
               h("div.hint", { style: { margin: "8px 0 4px" } }, "Effects"),
               row("Blend", "", blendSel),
-              row("Mask", "", clipSel)),
+              row("Mask", "", clipSel),
+              refCompareRow ? row("Compare", "", refCompareRow) : null),
           );
         }
       }

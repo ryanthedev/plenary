@@ -170,13 +170,15 @@ describe("D1: Component instance badge, variant selector, overrides, and Detach 
 });
 
 describe("D2: + Add Node quick-insert bar", () => {
-  test("all 8 node types insert valid AST nodes into selected container or after selected leaf and become selection", async () => {
+  test("all 12 node types insert valid AST nodes into selected container or after selected leaf and become selection", async () => {
     const h = makeHarness();
     const ab = await createUiArtboard(h.S, { title: "Landing", ast: makeComponentAst() });
     h.net.settle();
     await h.syncAst(ab.id);
 
-    expect(ADD_NODE_TYPES.map(t => t.type)).toEqual(["box", "text", "button", "input", "badge", "icon", "image", "divider"]);
+    expect(ADD_NODE_TYPES.map(t => t.type)).toEqual([
+      "box", "text", "button", "input", "select", "progress", "slider", "switch", "badge", "icon", "image", "divider",
+    ]);
 
     // Verify resolveInsertTarget: container -> inside container; leaf -> after leaf in parent
     const ast0 = h.astCache.get(ab.hash);

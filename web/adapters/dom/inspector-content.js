@@ -215,7 +215,60 @@ function tableFields(ctx, target) {
   ];
 }
 
-const EDITORS = { icon: ["Icon", iconFields], image: ["Image", imageFields], avatar: ["Avatar", avatarFields], input: ["Input", inputFields], divider: ["Divider", dividerFields], table: ["Table", tableFields] };
+/** @param {Context} ctx @param {any} target */
+function progressFields(ctx, target) {
+  const { disabled, numInput, colorTrigger, write } = ctx, props = target.node.props ?? {};
+  return [
+    h("div.insp-grid-2", {},
+      numInput({ key: "prog-val", label: "Value", value: props.value ?? 50, disabled, min: 0, max: 1e6, onCommit: value => write({ value }) }),
+      numInput({ key: "prog-max", label: "Max", value: props.max ?? 100, disabled, min: 1, max: 1e6, onCommit: max => write({ max }) })),
+    numInput({ key: "prog-h", label: "Height", value: props.height ?? 8, disabled, min: 2, max: 64, onCommit: height => write({ height }) }),
+    colorTrigger({ id: "prog-bar", label: "Bar color", value: props.barColor ?? "#3B82F6", disabled, onPick: barColor => write({ barColor }) }),
+    colorTrigger({ id: "prog-track", label: "Track color", value: props.trackColor ?? "rgba(127,127,127,0.2)", disabled, onPick: trackColor => write({ trackColor }) }),
+  ];
+}
+
+/** @param {Context} ctx @param {any} target */
+function sliderFields(ctx, target) {
+  const { disabled, numInput, colorTrigger, write } = ctx, props = target.node.props ?? {};
+  return [
+    h("div.insp-grid-3", {},
+      numInput({ key: "sl-val", label: "Value", value: props.value ?? 50, disabled, min: -1e6, max: 1e6, onCommit: value => write({ value }) }),
+      numInput({ key: "sl-min", label: "Min", value: props.min ?? 0, disabled, min: -1e6, max: 1e6, onCommit: min => write({ min }) }),
+      numInput({ key: "sl-max", label: "Max", value: props.max ?? 100, disabled, min: -1e6, max: 1e6, onCommit: max => write({ max }) })),
+    colorTrigger({ id: "sl-fill", label: "Fill color", value: props.fillColor ?? "#C45D35", disabled, onPick: fillColor => write({ fillColor }) }),
+    colorTrigger({ id: "sl-track", label: "Track color", value: props.trackColor ?? "rgba(127,127,127,0.22)", disabled, onPick: trackColor => write({ trackColor }) }),
+  ];
+}
+
+/** @param {Context} ctx @param {any} target */
+function switchFields(ctx, target) {
+  const { disabled, toggle, colorTrigger, write } = ctx, props = target.node.props ?? {};
+  return [
+    h("div.insp-row-wrap", {}, toggle("Checked", props.checked === true, { attr: "data-insp-switch-checked", disabled, onclick: () => write(now => ({ checked: now.checked !== true })) })),
+    colorTrigger({ id: "sw-on", label: "Active color", value: props.activeColor ?? "#34C759", disabled, onPick: activeColor => write({ activeColor }) }),
+    colorTrigger({ id: "sw-off", label: "Inactive color", value: props.inactiveColor ?? "rgba(127,127,127,0.32)", disabled, onPick: inactiveColor => write({ inactiveColor }) }),
+  ];
+}
+
+/** @param {Context} ctx @param {any} target */
+function selectFields(ctx, target) {
+  const { disabled, textInput, write } = ctx, props = target.node.props ?? {};
+  return [
+    textInput({ key: "sel-val", label: "Selected", value: props.value ?? "", disabled, onCommit: value => write({ value: value || undefined }) }),
+    textInput({ key: "sel-ph", label: "Placeholder", value: props.placeholder ?? "", disabled, onCommit: placeholder => write({ placeholder: placeholder || undefined }) }),
+    textInput({
+      key: "sel-opts", label: "Options (comma)", value: Array.isArray(props.options) ? props.options.join(", ") : "", disabled,
+      onCommit: raw => write({ options: raw.split(",").map(s => s.trim()).filter(Boolean) }),
+    }),
+  ];
+}
+
+const EDITORS = {
+  icon: ["Icon", iconFields], image: ["Image", imageFields], avatar: ["Avatar", avatarFields],
+  input: ["Input", inputFields], divider: ["Divider", dividerFields], table: ["Table", tableFields],
+  progress: ["Progress", progressFields], slider: ["Slider", sliderFields], switch: ["Switch", switchFields], select: ["Select", selectFields],
+};
 
 /** @param {Context} ctx @param {any} target */
 export function renderContent(ctx, target) {

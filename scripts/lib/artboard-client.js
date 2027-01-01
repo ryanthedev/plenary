@@ -21,6 +21,7 @@ import {
 import { emitHtmlCss, emitReactTailwind } from "../../packages/core/ui-ast-emit.js";
 import { astKind, BLOB_MIME, blobKind, checkBlob, MAX_AST_BLOB_BYTES } from "../../server/ports/blobs.js";
 import { extractCssTokens, posterScaleFor, rasterizeArtboard, rasterizeFrame } from "../artboard-rasterizer.js";
+import { compareRasterImages } from "../artboard-diff.js";
 import { PlenaryError } from "./errors.js";
 import {
   assertBoardId,
@@ -45,12 +46,13 @@ const DUPLICATE_GAP = 32;
 const AST_READ_CONCURRENCY = 6;
 /** Copies of the key lists packages/core/ui-ast.js keeps private; a test fails when they differ. */
 export const UI_AST_LAYOUT_KEYS = Object.freeze([
-  "display", "direction", "wrap", "gap", "rowGap", "columnGap", "columns", "rows", "padding", "align", "justify",
-  "alignSelf", "width", "height", "minWidth", "maxWidth", "minHeight", "maxHeight", "position", "top", "right",
-  "bottom", "left", "zIndex", "overflow",
+  "display", "direction", "wrap", "gap", "rowGap", "columnGap", "columns", "rows", "colSpan", "rowSpan", "padding",
+  "align", "justify", "alignSelf", "justifySelf", "flexGrow", "flexShrink", "aspectRatio", "width", "height",
+  "minWidth", "maxWidth", "minHeight", "maxHeight", "position", "top", "right", "bottom", "left", "zIndex", "overflow",
 ]);
 export const UI_AST_STYLE_KEYS = Object.freeze([
-  "fill", "background", "color", "border", "radius", "shadows", "opacity", "typography",
+  "fill", "background", "backgroundImage", "backgroundSize", "backgroundPosition", "color", "border", "outline",
+  "radius", "shadows", "opacity", "backdropBlur", "backdropSaturate", "filter", "mixBlendMode", "transform", "typography",
 ]);
 const UI_AST_HINT =
   "Every node needs id, type, parentId (null only for the root) and orderKey (siblings sort by it: a fractional index such as \"a0\", \"a1\", or \"a0V\" between them). "
@@ -1418,6 +1420,127 @@ export function createArtboardClient({ baseUrl, timeoutMs, sessionPool, withBoar
           fileId: copy.fileId,
         };
       }, { signal }), { signal });
+    },
+
+    /**
+     * Compare a rendered UIArtboard pixel-by-pixel against a reference screenshot (either a pasted image element on the
+     * board via `referenceElementId`, or inline `referenceBytes` / `referenceBase64`). Returns perceptual `matchScore`,
+     * `mae`, `rmse`, `diffPixelPct`, per-quadrant error hotspots, top color palettes, and a 3-panel diff heatmap PNG.
+     * @param {{
+     *   board?: string,
+     *   artboardId?: string,
+     *   referenceElementId?: string,
+     *   referenceBase64?: string,
+     *   referenceBytes?: Uint8Array,
+     *   threshold?: number,
+     *   scale?: number,
+     *   maxDimension?: number,
+     *   signal?: AbortSignal,
+     * }} [opts]
+     */
+    async compareArtboardToReference({
+      board,
+      artboardId,
+      referenceElementId,
+      referenceBase64,
+      referenceBytes,
+      threshold = 18,
+      scale = 1,
+      maxDimension = 1600,
+      signal,
+    } = {}) {
+      const boardId = assertBoardId(board);
+      const cleanArtboardId = assertId(artboardId, "artboardId");
+      if (typeof threshold !== "number" || !Number.isFinite(threshold) || threshold < 0 || threshold > 255) {
+        throw new PlenaryError("threshold must be a finite number between 0 and 255", { code: "bad-request" });
+      }
+      const refSources = [referenceElementId !== undefined, referenceBase64 !== undefined, referenceBytes !== undefined].filter(Boolean).length;
+      if (refSources !== 1) {
+        throw new PlenaryError("provide exactly one of referenceElementId, referenceBase64, or referenceBytes", { code: "bad-request" });
+      }
+
+      const targetInfo = await withBoardSession(boardId, async ({ replica }) => {
+        const doc = replica.streams.board;
+        const boardTokens = doc.appState?.herdr?.tokens ?? null;
+        const { el, pointer } = requireArtboard(doc, cleanArtboardId);
+        let refFileId = null;
+        let refInlineDataUrl = null;
+        if (referenceElementId !== undefined) {
+          const refId = assertId(referenceElementId, "referenceElementId");
+          const refEl = doc.get(refId);
+          if (!refEl) throw new PlenaryError(`reference element not found: ${refId}`, { code: "not-found" });
+          if (refEl.type !== "image") {
+            throw new PlenaryError(`reference element ${refId} must be an image (got ${refEl.type})`, { code: "bad-request" });
+          }
+          if (isSha1(refEl.fileId)) {
+            const inline = doc.files?.[refEl.fileId]?.dataURL;
+            if (typeof inline === "string" && inline.startsWith("data:image/")) refInlineDataUrl = inline;
+            else refFileId = refEl.fileId;
+          } else {
+            throw new PlenaryError(`reference image ${refId} has no saved fileId`, { code: "bad-request" });
+          }
+        }
+        return { el: clone(el), pointer: clone(pointer), boardTokens, refFileId, refInlineDataUrl };
+      }, { signal });
+
+      const { ast } = await blobs.downloadAstBlob({
+        board: boardId,
+        astSha256: targetInfo.pointer.astSha256,
+        signal,
+      });
+
+      /** @type {Uint8Array} */
+      let refBytes;
+      if (referenceBytes instanceof Uint8Array) {
+        refBytes = referenceBytes;
+      } else if (typeof referenceBase64 === "string") {
+        const cleaned = referenceBase64.replace(/^data:image\/[a-z0-9.+-]+;base64,/i, "").trim();
+        refBytes = new Uint8Array(Buffer.from(cleaned, "base64"));
+      } else if (targetInfo.refInlineDataUrl) {
+        const cleaned = targetInfo.refInlineDataUrl.replace(/^data:image\/[a-z0-9.+-]+;base64,/i, "").trim();
+        refBytes = new Uint8Array(Buffer.from(cleaned, "base64"));
+      } else {
+        refBytes = await blobs.downloadBlob({ board: boardId, fileId: targetInfo.refFileId, signal });
+      }
+
+      const ab = targetInfo.el.customData.artboard;
+      const rendered = await rasterizeArtboard({
+        ast,
+        boardTokens: targetInfo.boardTokens,
+        width: ab.width ?? ast.width,
+        height: ab.height ?? ast.height,
+        format: "png",
+        scale,
+        signal,
+      });
+
+      const diff = await compareRasterImages({
+        artboardPngBytes: rendered.bytes,
+        referenceBytes: refBytes,
+        threshold,
+        maxDimension,
+        signal,
+      });
+
+      return {
+        board: boardId,
+        artboardId: cleanArtboardId,
+        referenceElementId: referenceElementId ?? null,
+        astSha256: targetInfo.pointer.astSha256,
+        matchScore: diff.matchScore,
+        mae: diff.mae,
+        rmse: diff.rmse,
+        diffPixelPct: diff.diffPixelPct,
+        threshold: diff.threshold,
+        dimensions: diff.dimensions,
+        quadrants: diff.quadrants,
+        palette: diff.palette,
+        mimeType: "image/png",
+        width: diff.compositeWidth,
+        height: diff.compositeHeight,
+        bytes: diff.compositePngBytes.byteLength,
+        data: diff.compositePngBase64,
+      };
     },
   };
 }

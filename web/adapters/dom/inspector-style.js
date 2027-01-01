@@ -70,6 +70,10 @@ export function renderStyle(ctx, target, presets, toCss) {
         ? commitArtboard(target, (b, p) => updateNodeStyle(b, node.id, { opacity: Math.round(v) / 100 }, p))
         : commitNative(el.id, x => { x.opacity = Math.round(v); })),
     }),
+    isArt ? numInput({
+      key: "backdrop-blur", label: "Glass Blur px", value: typeof style.backdropBlur === "number" ? style.backdropBlur : parseFloat(style.backdropBlur) || 0, disabled, min: 0, max: 200,
+      onCommit: v => commitArtboard(target, (b, p) => updateNodeStyle(b, node.id, { backdropBlur: v > 0 ? Math.round(v) : undefined }, p)),
+    }) : null,
     h("div.insp-sub-lab", {}, "Corner radius"),
     h("div.insp-grid-4", {}, ...CORNER_LABELS.map((label, i) => (isArt ? lengthInput : numInput)({
       key: `rad-${label}`, label, aria: `Radius ${CORNERS[i].replace(/[A-Z]/, c => " " + c.toLowerCase())}`, value: radii[i], disabled, min: 0,

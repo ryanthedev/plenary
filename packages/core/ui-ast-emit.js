@@ -18,11 +18,15 @@ import {
 
 export { isValidCssShadow };
 
-/** @param {Record<string, unknown>} props @returns {string[]} */
+/** @typedef {{ d: string, fill?: string, stroke?: string, strokeWidth?: number, opacity?: number }} IconPathSpec */
+
+/** @param {Record<string, unknown>} props @returns {IconPathSpec[]} */
 function iconPaths(props) {
-  if (Array.isArray(props.paths)) return props.paths;
-  if (typeof props.path === "string") return [props.path];
-  return isIconName(props.name) ? [ICONS[props.name]] : [];
+  if (Array.isArray(props.paths)) {
+    return props.paths.map(p => typeof p === "string" ? { d: p } : /** @type {IconPathSpec} */ (p));
+  }
+  if (typeof props.path === "string") return [{ d: props.path }];
+  return isIconName(props.name) ? [{ d: ICONS[props.name] }] : [];
 }
 
 /**
@@ -141,13 +145,86 @@ function formatLength(v) {
  */
 function formatFill(fill) {
   if (typeof fill === "string") return fill.trim();
+  const kind = fill.type ?? "linear-gradient";
+  const stopsPart = fill.stops
+    .map(st => st.position !== undefined ? st.color.trim() + " " + (typeof st.position === "number" ? (kind === "conic-gradient" ? st.position + "deg" : formatLength(st.position)) : st.position.trim()) : st.color.trim())
+    .join(", ");
+  if (kind === "radial-gradient") {
+    const headParts = [];
+    if (fill.shape) headParts.push(fill.shape);
+    if (fill.position) headParts.push("at " + fill.position.trim());
+    const head = headParts.length ? headParts.join(" ") + ", " : "";
+    return "radial-gradient(" + head + stopsPart + ")";
+  }
+  if (kind === "conic-gradient") {
+    const headParts = [];
+    if (fill.angle !== undefined) headParts.push("from " + (typeof fill.angle === "number" ? fill.angle + "deg" : fill.angle.trim()));
+    if (fill.position) headParts.push("at " + fill.position.trim());
+    const head = headParts.length ? headParts.join(" ") + ", " : "";
+    return "conic-gradient(" + head + stopsPart + ")";
+  }
   const anglePart = fill.angle !== undefined
     ? (typeof fill.angle === "number" ? fill.angle + "deg" : fill.angle.trim()) + ", "
     : "";
-  const stopsPart = fill.stops
-    .map(st => st.position !== undefined ? st.color.trim() + " " + formatLength(st.position) : st.color.trim())
-    .join(", ");
   return "linear-gradient(" + anglePart + stopsPart + ")";
+}
+
+/**
+ * Format a safe CSS `filter` string from `{ blur?, brightness?, contrast?, saturate?, grayscale? }`.
+ * @param {Record<string, number | undefined>} f
+ * @returns {string}
+ */
+function formatFilter(f) {
+  const parts = [];
+  if (f.blur !== undefined) parts.push("blur(" + f.blur + "px)");
+  if (f.brightness !== undefined) parts.push("brightness(" + f.brightness + ")");
+  if (f.contrast !== undefined) parts.push("contrast(" + f.contrast + ")");
+  if (f.saturate !== undefined) parts.push("saturate(" + f.saturate + ")");
+  if (f.grayscale !== undefined) parts.push("grayscale(" + f.grayscale + ")");
+  return parts.join(" ");
+}
+
+/**
+ * Format a safe CSS `transform` string from `{ rotate?, scale?, translateX?, translateY? }`.
+ * @param {Record<string, number | string | undefined>} tr
+ * @returns {string}
+ */
+function formatTransform(tr) {
+  const parts = [];
+  if (tr.translateX !== undefined || tr.translateY !== undefined) {
+    const tx = tr.translateX !== undefined ? formatLength(tr.translateX) : "0";
+    const ty = tr.translateY !== undefined ? formatLength(tr.translateY) : "0";
+    parts.push("translate(" + tx + ", " + ty + ")");
+  }
+  if (tr.rotate !== undefined) parts.push("rotate(" + tr.rotate + "deg)");
+  if (tr.scale !== undefined) parts.push("scale(" + tr.scale + ")");
+  return parts.join(" ");
+}
+
+/**
+ * Format safe CSS `backdrop-filter` from `backdropBlur` and `backdropSaturate`.
+ * @param {NodeStyle} style
+ * @returns {string}
+ */
+function formatBackdropFilter(style) {
+  const parts = [];
+  if (style.backdropBlur !== undefined) parts.push("blur(" + formatLength(style.backdropBlur) + ")");
+  if (style.backdropSaturate !== undefined) parts.push("saturate(" + String(style.backdropSaturate).trim() + ")");
+  return parts.join(" ");
+}
+
+/**
+ * Clamp a numeric progress/slider value into `[0, 100]` percent.
+ * @param {number} value
+ * @param {number} min
+ * @param {number} max
+ * @returns {number}
+ */
+function clampPercent(value, min, max) {
+  const span = max - min;
+  if (!(span > 0)) return 0;
+  const pct = ((value - min) / span) * 100;
+  return Math.max(0, Math.min(100, Math.round(pct * 100) / 100));
 }
 
 /**
@@ -346,6 +423,15 @@ function computeNodeCssDecls(node, doc) {
   }
   if (layout.columns !== undefined) decls.push(["grid-template-columns", formatGridTrack(layout.columns)]);
   if (layout.rows !== undefined) decls.push(["grid-template-rows", formatGridTrack(layout.rows)]);
+  if (layout.colSpan !== undefined) {
+    decls.push(["grid-column", layout.colSpan === "full" ? "1 / -1" : "span " + layout.colSpan + " / span " + layout.colSpan]);
+  }
+  if (layout.rowSpan !== undefined) {
+    decls.push(["grid-row", "span " + layout.rowSpan + " / span " + layout.rowSpan]);
+  }
+  if (layout.flexGrow !== undefined) decls.push(["flex-grow", String(layout.flexGrow)]);
+  if (layout.flexShrink !== undefined) decls.push(["flex-shrink", String(layout.flexShrink)]);
+  if (layout.aspectRatio !== undefined) decls.push(["aspect-ratio", String(layout.aspectRatio).trim()]);
   if (layout.gap !== undefined) decls.push(["gap", formatLength(layout.gap)]);
   if (layout.rowGap !== undefined) decls.push(["row-gap", formatLength(layout.rowGap)]);
   if (layout.columnGap !== undefined) decls.push(["column-gap", formatLength(layout.columnGap)]);
@@ -364,6 +450,7 @@ function computeNodeCssDecls(node, doc) {
   if (layout.align) decls.push(["align-items", mapAlignCss(layout.align)]);
   if (layout.justify) decls.push(["justify-content", mapJustifyCss(layout.justify)]);
   if (layout.alignSelf) decls.push(["align-self", mapAlignCss(layout.alignSelf)]);
+  if (layout.justifySelf) decls.push(["justify-self", mapAlignCss(layout.justifySelf)]);
 
   // Sizing (hug / fill / fixed)
   const parentFlexAxis = getParentFlexAxis(node, doc);
@@ -422,9 +509,18 @@ function computeNodeCssDecls(node, doc) {
   if (layout.zIndex !== undefined) decls.push(["z-index", String(layout.zIndex)]);
   if (layout.overflow !== undefined) decls.push(["overflow", layout.overflow]);
 
-  // Style: fill/background & color
+  // Style: fill/background, backgroundImage & color
   const fillVal = style.fill ?? style.background;
   if (fillVal !== undefined) decls.push(["background", formatFill(fillVal)]);
+  if (style.backgroundImage !== undefined) {
+    decls.push(["background-image", 'url("' + style.backgroundImage.trim() + '")']);
+    decls.push(["background-repeat", "no-repeat"]);
+    decls.push(["background-size", style.backgroundSize ? style.backgroundSize.trim() : "cover"]);
+    decls.push(["background-position", style.backgroundPosition ? style.backgroundPosition.trim() : "center"]);
+  } else {
+    if (style.backgroundSize !== undefined) decls.push(["background-size", style.backgroundSize.trim()]);
+    if (style.backgroundPosition !== undefined) decls.push(["background-position", style.backgroundPosition.trim()]);
+  }
   if (style.color !== undefined) decls.push(["color", style.color.trim()]);
 
   // Borders (uniform or per-side)
@@ -463,13 +559,32 @@ function computeNodeCssDecls(node, doc) {
     decls.push(["box-shadow", parts.join(", ")]);
   }
 
-  // Opacity
+  // Opacity, glassmorphism, filter, blend & transform
   if (style.opacity !== undefined) decls.push(["opacity", String(style.opacity)]);
+  if (style.outline !== undefined) {
+    decls.push(["outline", formatBorderSide(style.outline)]);
+    if (style.outline.offset !== undefined) decls.push(["outline-offset", formatLength(style.outline.offset)]);
+  }
+  const backdrop = formatBackdropFilter(style);
+  if (backdrop) {
+    decls.push(["backdrop-filter", backdrop]);
+    decls.push(["-webkit-backdrop-filter", backdrop]);
+  }
+  if (style.filter !== undefined) {
+    const flt = formatFilter(style.filter);
+    if (flt) decls.push(["filter", flt]);
+  }
+  if (style.mixBlendMode !== undefined) decls.push(["mix-blend-mode", style.mixBlendMode]);
+  if (style.transform !== undefined) {
+    const tr = formatTransform(style.transform);
+    if (tr) decls.push(["transform", tr]);
+  }
 
   // Typography
   if (style.typography) {
     const t = style.typography;
     if (t.fontFamily !== undefined) decls.push(["font-family", t.fontFamily.trim()]);
+    if (t.fontStyle !== undefined) decls.push(["font-style", t.fontStyle]);
     if (t.weight !== undefined) decls.push(["font-weight", String(t.weight)]);
     if (t.size !== undefined) decls.push(["font-size", formatLength(t.size)]);
     if (t.lineHeight !== undefined) {
@@ -481,6 +596,17 @@ function computeNodeCssDecls(node, doc) {
     if (t.align !== undefined) decls.push(["text-align", t.align]);
     if (t.transform !== undefined) decls.push(["text-transform", t.transform]);
     if (t.decoration !== undefined) decls.push(["text-decoration", t.decoration]);
+    if (t.tabularNums === true) decls.push(["font-variant-numeric", "tabular-nums"]);
+    if (t.whiteSpace !== undefined) decls.push(["white-space", t.whiteSpace]);
+    if (t.wordBreak !== undefined) decls.push(["word-break", t.wordBreak]);
+    if (t.textShadow !== undefined) {
+      if (typeof t.textShadow === "string") {
+        decls.push(["text-shadow", t.textShadow.trim()]);
+      } else {
+        const ts = t.textShadow;
+        decls.push(["text-shadow", ts.x + "px " + ts.y + "px " + (ts.blur ?? 0) + "px " + ts.color.trim()]);
+      }
+    }
     if (t.ellipsis === true) {
       decls.push(["overflow", "hidden"]);
       decls.push(["text-overflow", "ellipsis"]);
@@ -509,6 +635,29 @@ function computeNodeCssDecls(node, doc) {
       decls.push(["height", "1px"]);
       decls.push(["width", "100%"]);
     }
+  }
+  if (node.type === "progress") {
+    if (!layout.position) decls.push(["position", "relative"]);
+    if (layout.width === undefined) decls.push(["width", "100%"]);
+    if (layout.overflow === undefined) decls.push(["overflow", "hidden"]);
+  }
+  if (node.type === "slider") {
+    if (!layout.position) decls.push(["position", "relative"]);
+    if (!layout.display) decls.push(["display", "flex"]);
+    if (!layout.align) decls.push(["align-items", "center"]);
+    if (layout.width === undefined) decls.push(["width", "100%"]);
+  }
+  if (node.type === "switch") {
+    if (!layout.position) decls.push(["position", "relative"]);
+    if (!layout.display) decls.push(["display", "inline-flex"]);
+    if (!layout.align) decls.push(["align-items", "center"]);
+    if (layout.flexShrink === undefined) decls.push(["flex-shrink", "0"]);
+  }
+  if (node.type === "select") {
+    if (!layout.display) decls.push(["display", "inline-flex"]);
+    if (!layout.align) decls.push(["align-items", "center"]);
+    if (!layout.justify) decls.push(["justify-content", "space-between"]);
+    if (layout.gap === undefined) decls.push(["gap", "8px"]);
   }
 
   return decls;
@@ -648,12 +797,88 @@ table.ui-table[data-striped="true"] tbody tr:nth-child(even) { background: rgba(
         const stroke = escapeHtmlAttr(props.stroke ?? "currentColor");
         const strokeWidth = props.strokeWidth ?? 2;
         const paths = iconPaths(props);
-        const pathEls = paths.map((/** @type {string} */ d) => '<path d="' + escapeHtmlAttr(d) + '" />').join("");
+        const pathEls = paths.map(p => {
+          let attrs = 'd="' + escapeHtmlAttr(p.d) + '"';
+          if (p.fill !== undefined) attrs += ' fill="' + escapeHtmlAttr(p.fill) + '"';
+          if (p.stroke !== undefined) attrs += ' stroke="' + escapeHtmlAttr(p.stroke) + '"';
+          if (p.strokeWidth !== undefined) attrs += ' stroke-width="' + p.strokeWidth + '"';
+          if (p.opacity !== undefined) attrs += ' opacity="' + p.opacity + '"';
+          return "<path " + attrs + " />";
+        }).join("");
         markup =
           pad +
           '<svg viewBox="' + viewBox + '" width="' + size + '" height="' + size +
           '" fill="' + fill + '" stroke="' + stroke + '" stroke-width="' + strokeWidth +
           '" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ' + commonAttrs + ">" + pathEls + "</svg>";
+        break;
+      }
+      case "progress": {
+        const max = typeof props.max === "number" && props.max > 0 ? props.max : 100;
+        const val = typeof props.value === "number" ? props.value : 50;
+        const pct = clampPercent(val, 0, max);
+        const h = typeof props.height === "number" ? props.height : 8;
+        const r = typeof props.radius === "number" ? props.radius : 999;
+        const track = escapeHtmlAttr(props.trackColor ?? "rgba(127,127,127,0.2)");
+        const bar = escapeHtmlAttr(props.barColor ?? "#3B82F6");
+        const ariaLabel = props.label ? ' aria-label="' + escapeHtmlAttr(props.label) + '"' : "";
+        markup =
+          pad +
+          '<div role="progressbar" aria-valuemin="0" aria-valuemax="' + max + '" aria-valuenow="' + val + '"' + ariaLabel + " " + commonAttrs +
+          ' style="height:' + h + "px;border-radius:" + r + "px;background:" + track + '">' +
+          '<div style="width:' + pct + "%;height:100%;border-radius:" + r + "px;background:" + bar + '"></div></div>';
+        break;
+      }
+      case "slider": {
+        const min = typeof props.min === "number" ? props.min : 0;
+        const max = typeof props.max === "number" ? props.max : 100;
+        const val = typeof props.value === "number" ? props.value : 50;
+        const pct = clampPercent(val, min, max);
+        const th = typeof props.trackHeight === "number" ? props.trackHeight : 6;
+        const thumb = typeof props.thumbSize === "number" ? props.thumbSize : 18;
+        const track = escapeHtmlAttr(props.trackColor ?? "rgba(127,127,127,0.22)");
+        const fill = escapeHtmlAttr(props.fillColor ?? "#C45D35");
+        const thumbCol = escapeHtmlAttr(props.thumbColor ?? "#FFFFFF");
+        const thumbBorder = escapeHtmlAttr(props.thumbBorder ?? "rgba(0,0,0,0.28)");
+        const ariaLabel = props.label ? ' aria-label="' + escapeHtmlAttr(props.label) + '"' : "";
+        const wrapH = Math.max(thumb, th);
+        markup =
+          pad +
+          '<div role="slider" aria-valuemin="' + min + '" aria-valuemax="' + max + '" aria-valuenow="' + val + '"' + ariaLabel + " " + commonAttrs +
+          ' style="height:' + wrapH + 'px">' +
+          '<div style="position:relative;width:100%;height:' + th + "px;border-radius:999px;background:" + track + ';overflow:hidden">' +
+          '<div style="width:' + pct + "%;height:100%;border-radius:999px;background:" + fill + '"></div></div>' +
+          '<div style="position:absolute;left:calc(' + pct + "% - " + (thumb / 2) + "px);width:" + thumb + "px;height:" + thumb + "px;border-radius:999px;background:" + thumbCol + ";border:1.5px solid " + thumbBorder + ';box-shadow:0 1px 3px rgba(0,0,0,0.22)"></div>' +
+          "</div>";
+        break;
+      }
+      case "switch": {
+        const on = props.checked === true;
+        const w = typeof props.width === "number" ? props.width : 44;
+        const h = typeof props.height === "number" ? props.height : 24;
+        const padPx = 2;
+        const knob = Math.max(8, h - padPx * 2);
+        const bg = escapeHtmlAttr(on ? (props.activeColor ?? "#34C759") : (props.inactiveColor ?? "rgba(127,127,127,0.32)"));
+        const thumbCol = escapeHtmlAttr(props.thumbColor ?? "#FFFFFF");
+        const left = on ? (w - knob - padPx) : padPx;
+        const ariaLabel = props.label ? ' aria-label="' + escapeHtmlAttr(props.label) + '"' : "";
+        markup =
+          pad +
+          '<div role="switch" aria-checked="' + (on ? "true" : "false") + '"' + ariaLabel + " " + commonAttrs +
+          ' style="width:' + w + "px;height:" + h + "px;border-radius:999px;background:" + bg + '">' +
+          '<div style="position:absolute;top:' + padPx + "px;left:" + left + "px;width:" + knob + "px;height:" + knob + "px;border-radius:999px;background:" + thumbCol + ';box-shadow:0 1px 3px rgba(0,0,0,0.25)"></div>' +
+          "</div>";
+        break;
+      }
+      case "select": {
+        const text = escapeHtmlText(props.value ?? props.placeholder ?? (Array.isArray(props.options) && props.options[0]) ?? "Select");
+        const chevColor = escapeHtmlAttr(props.chevronColor ?? "currentColor");
+        const ariaLabel = props.label ? ' aria-label="' + escapeHtmlAttr(props.label) + '"' : "";
+        markup =
+          pad +
+          '<div role="combobox" aria-expanded="false"' + ariaLabel + " " + commonAttrs + ">" +
+          "<span>" + text + "</span>" +
+          '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="' + chevColor + '" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex-shrink:0"><path d="m6 9 6 6 6-6" /></svg>' +
+          "</div>";
         break;
       }
       case "badge": {
@@ -776,13 +1001,22 @@ function computeTailwindClasses(node, doc) {
   else if (layout.wrap === "nowrap") classes.push("flex-nowrap");
   else if (layout.wrap === "wrap-reverse") classes.push("flex-wrap-reverse");
 
-  // Grid tracks
+  // Grid tracks & spans
   if (layout.columns !== undefined) {
     classes.push(typeof layout.columns === "number" ? "grid-cols-" + layout.columns : "grid-cols-[" + twArbitrary(layout.columns) + "]");
   }
   if (layout.rows !== undefined) {
     classes.push(typeof layout.rows === "number" ? "grid-rows-" + layout.rows : "grid-rows-[" + twArbitrary(layout.rows) + "]");
   }
+  if (layout.colSpan !== undefined) {
+    classes.push(layout.colSpan === "full" ? "col-span-full" : "col-span-" + layout.colSpan);
+  }
+  if (layout.rowSpan !== undefined) {
+    classes.push("row-span-" + layout.rowSpan);
+  }
+  if (layout.flexGrow !== undefined) classes.push("grow-[" + layout.flexGrow + "]");
+  if (layout.flexShrink !== undefined) classes.push("shrink-[" + layout.flexShrink + "]");
+  if (layout.aspectRatio !== undefined) classes.push("aspect-[" + twArbitrary(String(layout.aspectRatio)) + "]");
 
   // Gaps & Padding
   if (layout.gap !== undefined) classes.push("gap-[" + twArbitrary(formatLength(layout.gap)) + "]");
@@ -804,6 +1038,7 @@ function computeTailwindClasses(node, doc) {
   if (layout.align) classes.push("items-" + layout.align);
   if (layout.justify) classes.push("justify-" + layout.justify);
   if (layout.alignSelf) classes.push("self-" + layout.alignSelf);
+  if (layout.justifySelf) classes.push("justify-self-" + layout.justifySelf);
 
   // Sizing
   const parentFlexAxis = getParentFlexAxis(node, doc);
@@ -855,11 +1090,14 @@ function computeTailwindClasses(node, doc) {
   const fillVal = style.fill ?? style.background;
   if (fillVal !== undefined) {
     const formatted = formatFill(fillVal);
-    if (formatted.startsWith("linear-gradient(")) {
+    if (formatted.startsWith("linear-gradient(") || formatted.startsWith("radial-gradient(") || formatted.startsWith("conic-gradient(")) {
       classes.push("bg-[image:" + twArbitrary(formatted) + "]");
     } else {
       classes.push("bg-[" + twArbitrary(formatted) + "]");
     }
+  }
+  if (style.backgroundImage !== undefined) {
+    classes.push("bg-no-repeat", style.backgroundSize ? "bg-[" + twArbitrary(style.backgroundSize) + "]" : "bg-cover", style.backgroundPosition ? "bg-[" + twArbitrary(style.backgroundPosition) + "]" : "bg-center");
   }
   if (style.color !== undefined) {
     classes.push("text-[" + twArbitrary(style.color) + "]");
@@ -929,15 +1167,43 @@ function computeTailwindClasses(node, doc) {
     classes.push("shadow-[" + joined + "]");
   }
 
-  // Opacity
+  // Opacity, Glassmorphism, Filter, Blend & Transform
   if (style.opacity !== undefined) {
     classes.push("opacity-[" + style.opacity + "]");
+  }
+  if (style.outline !== undefined) {
+    classes.push("outline", "outline-[" + twArbitrary(formatLength(style.outline.width)) + "]", "outline-[" + twArbitrary(style.outline.color) + "]");
+    if (style.outline.offset !== undefined) classes.push("outline-offset-[" + twArbitrary(formatLength(style.outline.offset)) + "]");
+  }
+  if (style.backdropBlur !== undefined) {
+    classes.push("backdrop-blur-[" + twArbitrary(formatLength(style.backdropBlur)) + "]");
+  }
+  if (style.backdropSaturate !== undefined) {
+    classes.push("backdrop-saturate-[" + twArbitrary(String(style.backdropSaturate)) + "]");
+  }
+  if (style.filter !== undefined) {
+    if (style.filter.blur !== undefined) classes.push("blur-[" + style.filter.blur + "px]");
+    if (style.filter.brightness !== undefined) classes.push("brightness-[" + style.filter.brightness + "]");
+    if (style.filter.contrast !== undefined) classes.push("contrast-[" + style.filter.contrast + "]");
+    if (style.filter.saturate !== undefined) classes.push("saturate-[" + style.filter.saturate + "]");
+    if (style.filter.grayscale !== undefined) classes.push("grayscale-[" + style.filter.grayscale + "]");
+  }
+  if (style.mixBlendMode !== undefined) {
+    classes.push("mix-blend-" + style.mixBlendMode);
+  }
+  if (style.transform !== undefined) {
+    if (style.transform.rotate !== undefined) classes.push("rotate-[" + style.transform.rotate + "deg]");
+    if (style.transform.scale !== undefined) classes.push("scale-[" + style.transform.scale + "]");
+    if (style.transform.translateX !== undefined) classes.push("translate-x-[" + twArbitrary(formatLength(style.transform.translateX)) + "]");
+    if (style.transform.translateY !== undefined) classes.push("translate-y-[" + twArbitrary(formatLength(style.transform.translateY)) + "]");
   }
 
   // Typography
   if (style.typography) {
     const t = style.typography;
     if (t.fontFamily !== undefined) classes.push("font-[" + twArbitrary(t.fontFamily) + "]");
+    if (t.fontStyle === "italic") classes.push("italic");
+    else if (t.fontStyle === "normal") classes.push("not-italic");
     if (t.weight !== undefined) classes.push("font-[" + twArbitrary(String(t.weight)) + "]");
     if (t.size !== undefined) classes.push("text-[" + twArbitrary(formatLength(t.size)) + "]");
     if (t.lineHeight !== undefined) {
@@ -954,6 +1220,11 @@ function computeTailwindClasses(node, doc) {
     if (t.decoration === "underline") classes.push("underline");
     else if (t.decoration === "line-through") classes.push("line-through");
     else if (t.decoration === "none") classes.push("no-underline");
+    if (t.tabularNums === true) classes.push("tabular-nums");
+    if (t.whiteSpace !== undefined) classes.push("whitespace-" + t.whiteSpace);
+    if (t.wordBreak === "break-all") classes.push("break-all");
+    else if (t.wordBreak === "keep-all") classes.push("break-keep");
+    else if (t.wordBreak === "break-word") classes.push("break-words");
     if (t.ellipsis === true) classes.push("truncate");
   }
 
@@ -1003,6 +1274,9 @@ export function emitReactTailwind(doc, options = {}) {
       formatJsxAttr("data-node-type", node.type),
     ];
     if (classes.length > 0) attrs.push(formatJsxAttr("className", classes.join(" ")));
+    if (node.style?.backgroundImage) {
+      attrs.push("style={{ backgroundImage: " + JSON.stringify('url("' + node.style.backgroundImage.trim() + '")') + " }}");
+    }
     const attrStr = attrs.join(" ");
     const href = getLinkHref(node);
 
@@ -1072,12 +1346,78 @@ export function emitReactTailwind(doc, options = {}) {
         const stroke = props.stroke ?? "currentColor";
         const strokeWidth = props.strokeWidth ?? 2;
         const paths = iconPaths(props);
-        const pathEls = paths.map((/** @type {string} */ d) => "<path " + formatJsxAttr("d", d) + " />").join("");
+        const pathEls = paths.map(p => {
+          const pAttrs = [formatJsxAttr("d", p.d)];
+          if (p.fill !== undefined) pAttrs.push(formatJsxAttr("fill", p.fill));
+          if (p.stroke !== undefined) pAttrs.push(formatJsxAttr("stroke", p.stroke));
+          if (p.strokeWidth !== undefined) pAttrs.push("strokeWidth={" + p.strokeWidth + "}");
+          if (p.opacity !== undefined) pAttrs.push("opacity={" + p.opacity + "}");
+          return "<path " + pAttrs.join(" ") + " />";
+        }).join("");
         el =
           pad +
           "<svg " + formatJsxAttr("viewBox", viewBox) + " width={" + size + "} height={" + size + "} " +
           formatJsxAttr("fill", fill) + " " + formatJsxAttr("stroke", stroke) + " strokeWidth={" + strokeWidth + '} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" ' +
           attrStr + ">" + pathEls + "</svg>";
+        break;
+      }
+      case "progress": {
+        const max = typeof props.max === "number" && props.max > 0 ? props.max : 100;
+        const val = typeof props.value === "number" ? props.value : 50;
+        const pct = clampPercent(val, 0, max);
+        const h = typeof props.height === "number" ? props.height : 8;
+        const r = typeof props.radius === "number" ? props.radius : 999;
+        const track = props.trackColor ?? "rgba(127,127,127,0.2)";
+        const bar = props.barColor ?? "#3B82F6";
+        el =
+          pad +
+          '<div role="progressbar" aria-valuemin={0} aria-valuemax={' + max + "} aria-valuenow={" + val + "} " + attrStr +
+          " style={{ height: " + h + ", borderRadius: " + r + ", background: " + JSON.stringify(track) + ' }}><div style={{ width: "' + pct + '%", height: "100%", borderRadius: ' + r + ", background: " + JSON.stringify(bar) + " }} /></div>";
+        break;
+      }
+      case "slider": {
+        const min = typeof props.min === "number" ? props.min : 0;
+        const max = typeof props.max === "number" ? props.max : 100;
+        const val = typeof props.value === "number" ? props.value : 50;
+        const pct = clampPercent(val, min, max);
+        const th = typeof props.trackHeight === "number" ? props.trackHeight : 6;
+        const thumb = typeof props.thumbSize === "number" ? props.thumbSize : 18;
+        const track = props.trackColor ?? "rgba(127,127,127,0.22)";
+        const fill = props.fillColor ?? "#C45D35";
+        const thumbCol = props.thumbColor ?? "#FFFFFF";
+        const thumbBorder = props.thumbBorder ?? "rgba(0,0,0,0.28)";
+        el =
+          pad +
+          '<div role="slider" aria-valuemin={' + min + "} aria-valuemax={" + max + "} aria-valuenow={" + val + "} " + attrStr +
+          " style={{ position: \"relative\", display: \"flex\", alignItems: \"center\", width: \"100%\", height: " + Math.max(thumb, th) + " }}>" +
+          '<div style={{ position: "relative", width: "100%", height: ' + th + ", borderRadius: 999, background: " + JSON.stringify(track) + ', overflow: "hidden" }}><div style={{ width: "' + pct + '%", height: "100%", borderRadius: 999, background: ' + JSON.stringify(fill) + " }} /></div>" +
+          '<div style={{ position: "absolute", left: "calc(' + pct + "% - " + (thumb / 2) + 'px)", width: ' + thumb + ", height: " + thumb + ", borderRadius: 999, background: " + JSON.stringify(thumbCol) + ", border: " + JSON.stringify("1.5px solid " + thumbBorder) + " }} /></div>";
+        break;
+      }
+      case "switch": {
+        const on = props.checked === true;
+        const w = typeof props.width === "number" ? props.width : 44;
+        const h = typeof props.height === "number" ? props.height : 24;
+        const knob = Math.max(8, h - 4);
+        const bg = on ? (props.activeColor ?? "#34C759") : (props.inactiveColor ?? "rgba(127,127,127,0.32)");
+        const thumbCol = props.thumbColor ?? "#FFFFFF";
+        const left = on ? (w - knob - 2) : 2;
+        el =
+          pad +
+          '<div role="switch" aria-checked={' + (on ? "true" : "false") + "} " + attrStr +
+          " style={{ position: \"relative\", display: \"inline-flex\", width: " + w + ", height: " + h + ", borderRadius: 999, background: " + JSON.stringify(bg) + " }}>" +
+          '<div style={{ position: "absolute", top: 2, left: ' + left + ", width: " + knob + ", height: " + knob + ", borderRadius: 999, background: " + JSON.stringify(thumbCol) + " }} /></div>";
+        break;
+      }
+      case "select": {
+        const text = escapeJsxText(props.value ?? props.placeholder ?? (Array.isArray(props.options) && props.options[0]) ?? "Select");
+        const chevColor = props.chevronColor ?? "currentColor";
+        el =
+          pad +
+          '<div role="combobox" aria-expanded={false} ' + attrStr + ">" +
+          "<span>" + text + "</span>" +
+          '<svg viewBox="0 0 24 24" width={14} height={14} fill="none" ' + formatJsxAttr("stroke", chevColor) + ' strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>' +
+          "</div>";
         break;
       }
       case "badge": {

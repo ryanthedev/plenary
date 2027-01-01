@@ -1,6 +1,6 @@
 # Plenary MCP v4 & CLI Tool Catalog
 
-Every MCP tool in `scripts/plenary-mcp.js` (42 tools) has a matching command in `scripts/plenary-cli.js` (45 commands, including `login`, `logout`, `whoami`). Both kebab-case and snake_case work on the CLI.
+Every MCP tool in `scripts/plenary-mcp.js` (43 tools) has a matching command in `scripts/plenary-cli.js` (46 commands, including `login`, `logout`, `whoami`). Both kebab-case and snake_case work on the CLI.
 
 ## Discovery, Boards & Context
 
@@ -25,6 +25,7 @@ Every MCP tool in `scripts/plenary-mcp.js` (42 tools) has a matching command in 
 | `duplicate_artboard` | `artboard duplicate` | Clone an artboard beside the original (`--x`, `--y`, `--title`) |
 | `manage_components` | `component` | `list`, `create_from_node`, `instantiate`, `upsert_variant`, `delete_variant` |
 | `render_frame_preview` | `render-frame-preview` | Rasterize a frame or artboard to PNG (`--scale`, `--theme`, `--output`) |
+| `compare_artboard_to_reference` | `diff-artboard` | Pixel-diff an artboard vs a reference screenshot (`matchScore`, quadrant hotspots, palette delta, 3-panel heatmap PNG) |
 | `lint_design` | `lint-design` | Detect overlaps and layout defects (`--mode ui-mock\|diagram\|auto`) |
 | `export_artboard_code` | `export-artboard-code` | Export `react-tailwind` or `html-css` from an artboard AST |
 

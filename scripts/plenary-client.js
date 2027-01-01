@@ -2583,6 +2583,7 @@ export function createPlenaryClient({
     upsertArtboard: artboards.upsertArtboard,
     patchArtboardNodes: artboards.patchArtboardNodes,
     renderFramePreview: artboards.renderFramePreview,
+    compareArtboardToReference: artboards.compareArtboardToReference,
 
     /**
      * Get or set `appState.herdr.tokens` (and optional `designMd`).

@@ -20,7 +20,7 @@ function setupEditorWithShapes(count = 2) {
 }
 
 describe("Editor.key Cmd/Ctrl+Alt guard (C1, C2)", () => {
-  test("Cmd+Alt+G and Ctrl+Alt+G return false and leave groupIds, roughness and element order unchanged", () => {
+  test("Cmd+Alt+G and Ctrl+Alt+G wrap and preserve groupIds, roughness and element order unchanged", () => {
     const { ed, ids } = setupEditorWithShapes(2);
     ed.select(ids);
 
@@ -28,8 +28,12 @@ describe("Editor.key Cmd/Ctrl+Alt guard (C1, C2)", () => {
     const beforeRoughness = ids.map(id => ed.doc.get(id).roughness);
     const beforeGroups = ids.map(id => ed.doc.get(id).groupIds ?? []);
 
-    expect(ed.key("g", { cmd: true, alt: true })).toBe(false);
-    expect(ed.key("g", { ctrl: true, alt: true })).toBe(false);
+    for (const mods of [{cmd:true},{ctrl:true}]) {
+      ed.select(ids);
+      expect(ed.key("g", {...mods,alt:true})).toBe(true);
+      expect(ed.selected()[0].type).toBe("frame");
+      ed.undo();
+    }
 
     expect(ed.doc.visible().map(e => e.id)).toEqual(beforeOrder);
     expect(ids.map(id => ed.doc.get(id).roughness)).toEqual(beforeRoughness);

@@ -31,6 +31,7 @@ import { parseExcalidraw, toExcalidrawClipboard, remapExcalidrawIds } from "./ex
 import { parseLinkCardUrl, buildLinkCard, parseLinkCardFromElement, isPointInLinkCardOpenAction, linkAfterTextEdit, safeHttpsUrl } from "./link-card.js";
 import { parseEmbedUrl, buildEmbedElement, parseEmbedFromElement } from "./embed.js";
 import { alignElements, distributeElements, tidyElements, computeSmartGuides } from "./layout.js";
+import { ancestorFrames } from "./frame-tree.js";
 import { isContainer, childrenOfContainer, findContainingFrame, expandContainerBounds, buildSwimlane } from "./containers.js";
 
 export const TOOLS = [
@@ -91,6 +92,7 @@ export class Editor {
     this.view = { x: 40, y: 40, scale: 1 }; this.size = { w: 800, h: 600 };
     this.style = { strokeColor: DEFAULT_STROKE, backgroundColor: "transparent", fillStyle: "solid", strokeWidth: 2, strokeStyle: "solid", roughness: 1, opacity: 100, fontSize: 28, fontFamily: 2, roundness: null, elbowed: false };
     this.activeLayer = this.doc.layers[this.doc.layers.length - 1].id;
+    this.scopeStack = [];
     this.undoStack = []; this.redoStack = [];
     this.g = null;               // the gesture in progress
     /** @type {{ g: any, pick: RegionPick } | null} */
@@ -124,7 +126,9 @@ export class Editor {
   changed() { this.version++; }
   setSize(w, h) { this.size = { w, h }; }
 
-  pruneSel() { for (const id of this.sel) if (!this.doc.get(id)) this.sel.delete(id); }
+  pruneSel() {
+    while (this.scopeStack.length && !this.doc.visible().some(el => this.inScope(this.scopePath(el)))) this.scopeStack.pop();
+    for (const id of this.sel) if (!this.doc.get(id)) this.sel.delete(id); }
   fixLayer() { if (!this.doc.layers.some(l => l.id === this.activeLayer)) this.activeLayer = this.doc.layers[this.doc.layers.length - 1].id; }
 
   toWorld(p) { return { x: p.x / this.view.scale - this.view.x, y: p.y / this.view.scale - this.view.y }; }
@@ -219,17 +223,29 @@ export class Editor {
   }
 
   // Undo applies the saved "before" copies as new versions, so it travels like any edit.
-  undo() { this.swapHistory(this.undoStack, this.redoStack); }
-  redo() { this.swapHistory(this.redoStack, this.undoStack); }
+  undo() { return this.swapHistory(this.undoStack, this.redoStack); }
+  redo() { return this.swapHistory(this.redoStack, this.undoStack); }
   swapHistory(from, to) {
     if (this.g) this.cancelGesture();
     const before = from.pop(); if (!before) return;
+    const step = before.values().next().value;
+    if (step?.replayAst) {
+      to.push(before);
+      this.changed();
+      return step.replayAst(from === this.undoStack).catch(error => {
+        const index = to.indexOf(before);
+        if (index >= 0) { to.splice(index, 1); from.push(before); }
+        this.flash = error.message;
+        this.changed();
+      });
+    }
     const back = new Map(), elements = [];
     for (const [id, old] of before) {
       const cur = this.doc.getAny(id);
       if (!old && !cur) continue;
       back.set(id, cur ? clone(cur) : null);
       const next = old ? clone(old) : { ...clone(cur), isDeleted: true };
+      if (artboardOf(cur) && artboardOf(next)) next.customData.artboard = clone(cur.customData.artboard);
       next.version = Math.max(cur?.version ?? 0, old?.version ?? 0); touch(next);
       elements.push(next);
     }
@@ -467,6 +483,7 @@ export class Editor {
     this.lastPointerType = type;
     this.cancelCamera();
     if (this.text) this.commitText();
+    if (this.g?.cancelled) this.cancelGesture();
     // A press that arrives mid-gesture means we missed a release (outside the pane): finish it first.
     if (this.g && this.g.kind !== "poly") { const prev = this.g; this.g = null; this.guides = []; this.clearSnapPreview(); this.finishSingleGesture(prev, prev.last ?? p, {}); }
     const w = this.toWorld(p);
@@ -504,6 +521,14 @@ export class Editor {
         return;
       }
       if (hit && parseEmbedFromElement(hit)) return;
+      if (hit && this.tool === "select" && !this.elementLinkAt(p)) {
+        const path = this.scopePath(hit);
+        if (!this.inScope(path)) this.scopeStack = [];
+        if (path.length > this.scopeStack.length) {
+          this.scopeStack.push(path[this.scopeStack.length]);
+          return this.pick(hit);
+        }
+      }
       if (hit && (isShape(hit) || hit.type === "text" || isLinear(hit)) && this.doc.editable(hit)) return this.beginText(hit, w);
       if (!hit) return this.beginText(null, w);
     }
@@ -543,7 +568,7 @@ export class Editor {
   tol(pointerType = this.lastPointerType) { return (SNAP * this.slopScale(pointerType)) / this.view.scale; }
 
   downSelect(p, w, m) {
-    const h = this.handleAt(p);
+    const h = m.cmd || m.ctrl ? null : this.handleAt(p);
     if (h) {
       const els = [...this.selected()];
       for (const e of this.selected()) { const l = isShape(e) && this.doc.labelOf(e); if (l && !els.includes(l)) els.push(l); }
@@ -573,6 +598,13 @@ export class Editor {
     }
     // What is under the press, and whether a drag may take it: the empty middle of an unfilled shape is a tap's only.
     const under = hitTest(this.doc, w, this.tol()), solid = this.isSolidAt(under, w);
+    if (!under) this.scopeStack = [];
+    if (under && (m.ctrl || m.cmd) && !this.elementLinkAt(p) && !parseEmbedFromElement(under)) {
+      this.scopeStack = this.scopePath(under);
+      this.pick(under,m.shift);
+      if (this.doc.editable(under)) this.g = { kind:"move", start:w, p, alt:!!m.alt, moved:false };
+      return;
+    }
     let hit = solid ? under : null, tap = solid ? null : under;
     // Inside the current selection's box, a press grabs the selection, even in the
     // empty middle of an unfilled shape, unless it lands on some other element.
@@ -599,11 +631,41 @@ export class Editor {
   // Is scene point w in the box around the selection, from anywhere in which a drag moves it?
   inSelBox(w, pointerType = this.lastPointerType) { const b = this.sel.size ? this.selBox() : null; return !!b && inBox(w, b, this.tol(pointerType)); }
 
+  scopePath(el) {
+    const path = [];
+    for (const item of [...ancestorFrames(this.doc,el).reverse(),el]) {
+      for (const id of [...(item.groupIds ?? [])].reverse())
+        if (!path.some(s => s.group && s.id === id)) path.push({group:true,id});
+      if (item !== el) path.push({group:false,id:item.id});
+    }
+    return path;
+  }
+  inScope(path) {
+    return this.scopeStack.every((s,i)=>path[i]?.id===s.id && path[i].group===s.group);
+  }
+  scopeIds(scope) {
+    return scope.group ? this.doc.visible().filter(e=>e.groupIds?.includes(scope.id)).map(e=>e.id) : [scope.id];
+  }
+  selectParent() {
+    const el=this.selected()[0];
+    if (!el) return;
+    const path=this.scopePath(el);
+    if (!this.inScope(path) || !this.scopeStack.length) {
+      this.scopeStack=path;
+      while (this.scopeStack.at(-1)?.group && this.scopeIds(this.scopeStack.at(-1)).every(id=>this.sel.has(id))) this.scopeStack.pop();
+    }
+    const parent=this.scopeStack.pop();
+    if (parent) this.select(this.scopeIds(parent));
+  }
+
   // Click an element: it and its group become the selection; with shift they join or leave it.
   pick(el, shift = false) {
-    const ids = this.withGroup(el);
+    const path = this.scopePath(el);
+    if (!this.inScope(path)) this.scopeStack = [];
+    const scope = path[this.scopeStack.length];
+    const ids = scope ? this.scopeIds(scope) : [el.id];
     if (!shift) return this.select(ids);
-    const had = this.sel.has(el.id);
+    const had = ids.every(id=>this.sel.has(id));
     for (const id of ids) if (had) this.sel.delete(id); else this.sel.add(id);
     this.changed();
   }
@@ -686,6 +748,7 @@ export class Editor {
       return;
     }
     if (g.pointerId != null && m.pointerId != null && g.pointerId !== pid) return;
+    if (g.cancelled) return;
     g.last = p;
     if (this.downAt) g.maxMove = Math.max(g.maxMove ?? 0, Math.hypot(p.x - this.downAt.p.x, p.y - this.downAt.p.y));
     const w = this.toWorld(p);
@@ -757,6 +820,7 @@ export class Editor {
 
     const g = this.g; if (!g || g.kind === "poly") return;   // a click-by-click line keeps going
     if (g.pointerId != null && m.pointerId != null && g.pointerId !== pid) return;
+    if (g.cancelled) return this.cancelGesture();
     const tapped = g.tap && this.isTap(p) ? this.doc.get(g.tap) : null;   // the empty middle of a shape: a tap selects it
     if (tapped) this.pick(tapped, g.shift);
     this.g = null; this.guides = []; this.clearSnapPreview();
@@ -1570,14 +1634,14 @@ export class Editor {
   // A new AST keeps the poster and all geometry. Never bundle unrelated
   // layout or bound-arrow changes into the single pointer update.
   /** @param {string} id @param {import("./artboard.js").Artboard} artboard */
-  setArtboardPointer(id, artboard) {
+  setArtboardPointer(id, artboard, replayAst = null) {
     const el = this.doc.get(id);
     if (this.readOnly || el?.type !== "image" || !el.customData?.artboard || !this.doc.editable(el)) return false;
     // Publish the committed geometry, never the intermediate drag position.
     const before = this.g?.orig?.has(id) ? this.g.before.get(id) : el;
     const next = clone(before);
     next.customData.artboard = artboard;
-    if (!this.commit(new Map([[id, clone(before)]]), new Map([[id, next]]), true, undefined, true)) return false;
+    if (!this.commit(new Map([[id, replayAst ? { replayAst } : clone(before)]]), new Map([[id, next]]), replayAst !== false, undefined, true)) return false;
     if (before !== el) {
       this.syncGestureArtboard(next);
       this.livePut({ ...el, customData: next.customData });
@@ -2522,6 +2586,40 @@ export class Editor {
 
   // ── keys ───────────────────────────────────────────────────────────────
 
+  wrapFrame() {
+    const members=this.selected().filter(e=>!isLabel(e));
+    if (!members.length || this.readOnly || members.some(e=>!this.doc.editable(e))) return;
+    const box=this.selBox();
+    const frame=this.newEl("frame",{x:box.x,y:box.y,width:box.w,height:box.h,
+      frameId:members.every(e=>e.frameId===members[0].frameId)?members[0].frameId:null});
+    this.transact(tx=>{
+      tx.add(frame);
+      for (const member of members) {
+        tx.get(member.id).frameId=frame.id;
+        const label=this.doc.labelOf(member);
+        if (label) tx.get(label.id).frameId=frame.id;
+      }
+    });
+    this.select([frame.id]);
+  }
+
+  toggleFrameLayout() {
+    const [frame]=this.selected();
+    if (this.readOnly || this.sel.size!==1 || frame?.type!=="frame" || !this.doc.editable(frame)) return;
+    this.transact(tx=>{
+      const data=tx.get(frame.id).customData ??= {};
+      if (data.autoLayout) { delete data.autoLayout; return; }
+      const children=childrenOfContainer(this.doc,frame.id).filter(e=>!isLabel(e));
+      const span=k=>children.length?Math.max(...children.map(e=>e[k]))-Math.min(...children.map(e=>e[k])):0;
+      const row=span("x")>=span("y"), axis=row?"x":"y";
+      data.autoLayout={dir:row?"row":"column"};
+      children.sort((a,b)=>a[axis]-b[axis]).forEach((el,order)=>{
+        const child=tx.get(el.id);
+        child.customData={...child.customData,layoutChild:{...child.customData?.layoutChild,order}};
+      });
+    });
+  }
+
   // `key` as GPUI names it ("a", "backspace", "left", "[", ...); m = { shift, alt, cmd, ctrl }.
   // Returns true when the editor used the key.
   key(key, m = {}) {
@@ -2531,6 +2629,7 @@ export class Editor {
     }
     const k = key.toLowerCase(), mod = m.cmd || m.ctrl;
     if (mod) {
+      if (m.alt && !m.shift && k==="g") { this.wrapFrame(); return true; }
       if (m.alt) return false;
       const act = {
         z: () => (m.shift ? this.redo() : this.undo()), y: () => this.redo(),
@@ -2544,6 +2643,8 @@ export class Editor {
       if (!act) return false;
       act(); return true;
     }
+    if (!m.alt && m.shift && k==="a") { this.toggleFrameLayout(); return true; }
+    if (!m.alt && m.shift && k==="enter") { this.selectParent(); return true; }
     if (m.shift && k === "1") { this.fit(); return true; }
     if (m.shift && k === "2") { this.fit(this.selected()); return true; }
     if (m.alt) {
@@ -2560,7 +2661,12 @@ export class Editor {
     if (arrows) { const s = m.shift ? 20 : this.grid || 2; this.nudge(arrows[0] * s, arrows[1] * s); return true; }
     switch (k) {
       case "backspace": case "delete": this.deleteIds([...this.sel]); return true;
-      case "escape": if (this.selecting()) this.cancelGesture(); else if (this.g?.kind === "poly") this.finishPoly(); else { this.select([]); this.setTool("select"); this.stopPlay(); } return true;
+      case "escape": if (this.selecting()) this.cancelGesture(); else if (this.g?.kind === "poly") this.finishPoly(); else if (this.g) {
+        // Retain pointer ownership until release so replica reconciliation runs
+        // after the abandoned preview, even if a peer deleted its subject.
+        if (["move","resize","rotate"].includes(this.g.kind)) this.g.cancelled=true;
+        else this.cancelGesture();
+      } else if (this.scopeStack.length) this.select(this.scopeIds(this.scopeStack.pop())); else { this.select([]); this.setTool("select"); this.stopPlay(); } return true;
       case "enter": {
         if (this.g?.kind === "poly") { this.finishPoly(); return true; }
         const el = this.selected()[0]; if (el) { this.beginText(el, center(bbox(el))); return true; } return false;

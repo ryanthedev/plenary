@@ -520,7 +520,7 @@ export function emitHtmlCss(doc, options = {}) {
     }
 
     const props = node.props ?? {};
-    const children = getOrderedChildren(resolved.nodes, node.id);
+    const children = getOrderedChildren(resolved.nodes, node.id).filter(child => !child.isDeleted);
     const hiddenAttr = node.visible === false ? " hidden" : "";
     const commonAttrs =
       'data-node-id="' + escapeHtmlAttr(node.id) + '"' +
@@ -935,7 +935,7 @@ export function emitReactTailwind(doc, options = {}) {
     const node = resolved.nodes[nodeId];
     const pad = "  ".repeat(indent);
     const props = node.props ?? {};
-    const children = getOrderedChildren(resolved.nodes, node.id);
+    const children = getOrderedChildren(resolved.nodes, node.id).filter(child => !child.isDeleted);
     const classes = computeTailwindClasses(node, resolved);
     const attrs = [
       formatJsxAttr("data-node-id", node.id),

@@ -57,7 +57,8 @@ import { mountCollab } from "./collab/ui.js";
 import { collabFrame } from "./collab/frame.js";
 import { bottomOverlap } from "./collab/inset.js";
 import { createVideoOverlay } from "./video-overlay.js";
-import { createTextWriter } from "./artboard-edit.js";
+import { drill, parentNodeId, previewDrag, redlines, paintGuides, toggleFlex } from "./artboard-direct.js";
+import { createAstWriter, editText, deleteNode, duplicateNode } from "./artboard-edit.js";
 import { createArtboardOverlay, foregroundDpr, projection } from "./artboard-overlay.js";
 import { createEmbedOverlay } from "./embed-overlay.js";
 import { consumePendingTemplate } from "./home.js";
@@ -79,7 +80,7 @@ import {
   parseDeepLink,
   buildDeepLink,
 } from "../../core/settings.js";
-import { hitTest, toLocal } from "../../../packages/core/geometry.js";
+import { bounds, hitTest, toLocal } from "../../../packages/core/geometry.js";
 import { HANDLE_GESTURES } from "../../../packages/core/editor.js";
 
 const RAW_BOARD_ID_RE = /^(?:b-[a-z0-9]{8,}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
@@ -270,7 +271,31 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   const embedOverlay = createEmbedOverlay({ root: $("#canvas") });
   const artboards = createArtboardOverlay($("#canvas"), S, () => { dirty = true; });
   let nodeSelection = null, nodeHover = null, nodePress = null, draft = null, saving = false;
-  const writeNode = createTextWriter(S, recoverDraft);
+  let altHeld=false, hoverPoint=null;
+  const writeAst=createAstWriter(S,(source,error)=>{
+    if (source.text!==undefined) recoverDraft(source,error);
+    else toast("Could not save artboard change. "+error.message,6000);
+  });
+  const canEditNode=()=>!ui.review && !S.markup && ui.workspaceMode!=="present" && S.canWriteStream("board") && !S.readOnly;
+  function applyNode(hit,transform,selectCopy=false) {
+    if (!canEditNode()) return;
+    const {el,ast,hash,row}=hit;
+    let copy;
+    writeAst({id:el.id,base:ast,hash,nodeId:row.nodeId},(base,peer)=>{
+      const next=transform(base,peer);
+      if (selectCopy) copy=Object.keys(next.nodes).find(id=>!Object.hasOwn(base.nodes,id));
+      return next;
+    }).then(()=>{
+      if (copy && nodeSelection===hit) nodeSelection={...hit,row:{...row,nodeId:copy}};
+      dirty=true;
+    },error=>{ S.eds.board.flash=error.message; dirty=true; });
+  }
+  function parentSelection() {
+    const {ast,row,el}=nodeSelection;
+    const parent=parentNodeId(ast,row.nodeId);
+    nodeSelection=parent?artboards.lookup(el.id,parent):null;
+    dirty=true;
+  }
   const foregroundCanvas = document.createElement("canvas");
   foregroundCanvas.id = "board-fg";
   foregroundCanvas.width = foregroundCanvas.height = 0;
@@ -848,7 +873,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   canvas.addEventListener("contextmenu", e => {
     e.preventDefault();
     // Chrome on macOS sends this between Ctrl+left down and up.
-    if (e.ctrlKey && e.button === 0 && parsePrototypeLink(linkPress?.url)) return;
+    if (e.ctrlKey && (nodePress?.deep || (e.button === 0 && (parsePrototypeLink(linkPress?.url) || S.tool==="select")))) return;
     linkPress = null;
     pointLinkHint(null);
     if (ui.review) return;
@@ -985,10 +1010,27 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     }
     const coarse = isCoarse();
     if (nodeSelection && !S.eds.board.sel.has(nodeSelection.el.id)) nodeSelection = null;
-    const { background, foreground } = artboards.sync(items, coarse, draft?.id ?? nodeSelection?.el.id);
+    const { background, foreground:liveForeground } = artboards.sync(items, coarse, draft?.id ?? nodeSelection?.el.id);
+    const board=S.eds.board;
+    if (nodeSelection) {
+      const updated=artboards.lookup(nodeSelection.el.id,nodeSelection.row.nodeId);
+      if (updated!==undefined && (updated?.hash!==nodeSelection.hash || updated?.row!==nodeSelection.row)) nodeSelection=updated;
+    }
+    nodeHover=hoverPoint?artboards.hit(hoverPoint):null;
+    const native=hoverPoint && !nodeHover ? hitTest(board.doc,board.toWorld(hoverPoint),board.tol()) : null;
+    const foreground=liveForeground ?? (native?[]:null);
+    const preview=nodePress?.preview;
     if (foreground) {
+      if (native) {
+        const {screen}=projection(native,board.view);
+        const cmds=[[0,0],[1,0],[1,1],[0,1],[0,0]].map(([x,y],i)=>{
+          const point=screen({x:x*Math.abs(native.width),y:y*Math.abs(native.height)});
+          return [i?"L":"M",point.x,point.y];
+        });
+        foreground.push({t:"path",cmds,stroke:theme.accent,width:1});
+      }
       const hover = artboards.outline(nodeHover, theme.accent, 1);
-      const selected = artboards.outline(nodeSelection, theme.accent, 2);
+      const selected = artboards.outline(nodeSelection, theme.accent, 2,preview?.rect);
       if (hover) foreground.push(hover);
       if (selected) foreground.push(selected);
     }
@@ -998,6 +1040,22 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     if (foregroundCanvas.width !== fw) foregroundCanvas.width = fw;
     if (foregroundCanvas.height !== fh) foregroundCanvas.height = fh;
     if (foreground) paint(foregroundCanvas.getContext("2d"), foreground, { width: w, height: hh, dpr, image });
+    if (foreground) {
+      const fg=foregroundCanvas.getContext("2d");
+      if (nodeSelection) {
+        const {row,el,ast}=nodeSelection, project=projection(board.doc.get(el.id),board.view).screen;
+        if (preview?.line) paintGuides(fg,project,[preview.line],false);
+        if (ast.nodes[row.nodeId]?.layout?.position==="absolute") {
+          const r=preview?.rect??row.rect, p=project({x:r.x+r.width,y:r.y+r.height});
+          fg.fillStyle=theme.accent; fg.fillRect(p.x-4,p.y-4,8,8);
+        }
+        if (altHeld && nodeHover?.el.id===el.id && nodeHover.row.nodeId!==row.nodeId)
+          paintGuides(fg,project,redlines(row.rect,nodeHover.row.rect));
+      } else if (altHeld && native && board.sel.size && !board.sel.has(native.id)) {
+        const rect=b=>({x:b.x,y:b.y,width:b.w,height:b.h});
+        paintGuides(fg,p=>board.toScreen(p),redlines(rect(board.selBox()),rect(bounds(native,board.doc))));
+      }
+    }
     for (const item of items) {
       const key = item.indicatorKey ?? cardSurfaceKey(item, S.eds.board.size);
       if (key) paintedLinks.add(key);
@@ -1065,18 +1123,18 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     const pending = draft;
     saving = ink.readOnly = true;
     try {
-      if (pending.text !== (pending.base.nodes[pending.nodeId].text ?? "")) await writeNode(pending);
+      if (pending.text !== (pending.base.nodes[pending.nodeId].text ?? "")) await writeAst(pending,(base,peer)=>editText({...pending,base},peer));
       draft = null;
       saving = ink.readOnly = false;
       ink.style.transform = ink.style.transformOrigin = ink.style.background = "";
       dirty = true;
       syncText();
-    } catch (error) { recoverDraft(pending, error); }
+    } catch (error) { S.eds.board.flash=error.message; }
   }
   function startDraft(hit) {
     const nodeId = hit.row.nodeId, node = hit.ast.nodes[nodeId];
     if (node?.type !== "text") { toast("Text inside a component instance cannot be edited here"); return; }
-    if (!S.eds.board.doc.editable(hit.el)) { toast("This artboard is locked"); return; }
+    if (!canEditNode() || node.provenance?.lockedByUser || !S.eds.board.doc.editable(hit.el)) { toast("This artboard is locked"); return; }
     draft = { id:hit.el.id, nodeId, hash:hit.hash, base:hit.ast, text:node.text ?? "", rect:hit.row.rect };
     ink.value = draft.text;
     syncText();
@@ -1139,7 +1197,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
 
   // ── input ──
   const KEYS = { ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown: "down", Backspace: "backspace", Delete: "delete", Escape: "escape", Enter: "enter", " ": "space", PageUp: "pageup", PageDown: "pagedown", Tab: "tab" };
-  const keyName = e => KEYS[e.key] ?? (/^Digit\d$/.test(e.code) ? e.code.slice(5) : e.key.length === 1 ? e.key.toLowerCase() : e.key.toLowerCase());
+  const keyName = e => e.altKey && e.code === "KeyG" ? "g" : KEYS[e.key] ?? (/^Digit\d$/.test(e.code) ? e.code.slice(5) : e.key.length === 1 ? e.key.toLowerCase() : e.key.toLowerCase());
   const mods = e => ({ shift: e.shiftKey, alt: e.altKey, cmd: e.metaKey, ctrl: e.ctrlKey });
   const BUTTONS = ["left", "middle", "right"];
   const at = e => { const r = canvas.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
@@ -1212,7 +1270,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   // DOM media paint above both streams even when pointer-events:none makes hit testing skip them.
   function visibleLink(p, badgeOnly = false) {
     const inner = artboards.hit(p);
-    if (inner) return parsePrototypeLink(inner.row.link) ? { el:inner.el, url:inner.row.link } : null;
+    if (inner) return ui.workspaceMode==="present" && parsePrototypeLink(inner.link) ? { el:inner.el, url:inner.link } : null;
     const hit = S.linkAt(p, badgeOnly);
     const link = hit?.card ? { el: hit.el, url: hit.card.url, card: true, cardKey: hit.cardKey } : hit?.text;
     if (!link || !paintedLinks.has(link.cardKey ?? link.indicatorKey)) return null;
@@ -1277,6 +1335,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
 
   // Pointer input: core Editor owns multi-touch (pinch-zoom/pan, 2/3-finger tap undo/redo, palm rejection).
   canvas.addEventListener("pointerdown", e => {
+    hoverPoint=null; dirty=true;
     lastPointerTouch = e.pointerType === "touch";
     linkPress = null;
     canvas.focus(); canvas.setPointerCapture?.(e.pointerId); e.preventDefault();
@@ -1315,11 +1374,24 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     // Present may still have a drawing tool selected. Dragging from a link must pan.
     const input = pmods(e);
     nodePress = null;
-    if (!pending && !draft && !space && !ui.review && S.tool === "select" && e.button === 0 && !S.ed.pointers.size) {
+    if (!pending && !draft && !space && !ui.review && ui.workspaceMode!=="present" && S.tool === "select" && e.button === 0 && !S.ed.pointers.size) {
       const inner = artboards.hit(p);
       if (inner) {
-        nodePress = { ...p, pointer:e.pointerId, inner, clicks };
-        input.clickCount = 1;
+        const selection=nodeSelection?.el.id===inner.el.id?nodeSelection:null;
+        const deep=e.metaKey||e.ctrlKey;
+        nodePress = { ...p, pointer:e.pointerId, inner, clicks, deep, selection };
+        if (selection && selection.hash===inner.hash && !e.altKey && !e.shiftKey) {
+          const start=projection(inner.el,S.eds.board.view).design(p);
+          const r=selection.row.rect;
+          const resize=selection.ast.nodes[selection.row.nodeId]?.layout?.position==="absolute" &&
+            Math.hypot(start.x-r.x-r.width,start.y-r.y-r.height)*S.eds.board.view.scale<10;
+          Object.assign(nodePress,{owned:true,start,resize});
+          return;
+        }
+        const board=S.eds.board, path=board.scopePath(inner.el);
+        // Native ancestors come before the artboard's own node hierarchy.
+        if (!deep && (!board.inScope(path) || board.scopeStack.length<path.length)) nodePress=null;
+        else input.clickCount = 1;
       } else nodeSelection = null;
     }
     if (pending && (pending.action || parsePrototypeLink(pending.url) || ui.workspaceMode === "present")) input.space = true;
@@ -1333,9 +1405,23 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   // followed on the document, as a zoom may take the pin away under it.
   for (const [type, next] of /** @type {const} */ ([["pointermove", "move"], ["pointerup", "up"], ["pointercancel", "cancel"]]))
     document.addEventListener(type, e => { if (ui.review === "comment" && e.target !== canvas) tapPan[next](e.pointerId ?? 0, at(e)); });
-  canvas.addEventListener("pointerleave", () => { pointLinkHint(null); if (nodeHover) { nodeHover = null; dirty = true; } });
-  canvas.addEventListener("pointercancel", () => { nodePress = null; });
+  canvas.addEventListener("pointerleave", () => { pointLinkHint(null); hoverPoint=null; dirty=true; });
+  addEventListener("blur",()=>{ nodePress=null; hoverPoint=null; altHeld=false; dirty=true; });
+  canvas.addEventListener("pointercancel", () => { nodePress = null; dirty=true; });
+  function moveNode(p) {
+    const press=nodePress;
+    if (!press.dragging && Math.hypot(p.x-press.x,p.y-press.y)<S.eds.board.dragSlop()) return;
+    last.t=-Infinity;
+    press.dragging=true;
+    const {selection,start,resize}=press;
+    const point=projection(selection.el,S.eds.board.view).design(p);
+    const r=selection.row.rect;
+    if (resize || (start.x>=r.x && start.y>=r.y && start.x<=r.x+r.width && start.y<=r.y+r.height))
+      press.preview=previewDrag(selection,start,point,resize);
+    dirty=true;
+  }
   canvas.addEventListener("pointermove", e => {
+    if (nodePress?.owned && nodePress.pointer===e.pointerId) { moveNode(at(e)); return; }
     if (ui.review === "comment") { const p = at(e); tapPan.move(e.pointerId ?? 0, p); collab?.pointer(worldAt(p)); return; }
     if (linkPress && (e.pointerId ?? 0) === linkPress.pointerId && !isLinkTap(e, at(e))) linkPress = null;
     pointLinkHint(e.pointerType === "touch" && !linkPress ? null : e);
@@ -1353,8 +1439,9 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     }
     const p = at(e);
     if (nodePress && Math.hypot(p.x-nodePress.x,p.y-nodePress.y) >= S.eds.board.dragSlop(e.pointerType)) nodePress = null;
-    const hover = !ui.review && !e.buttons && S.tool === "select" ? artboards.hit(p) : null;
-    if (hover?.row !== nodeHover?.row) { nodeHover = hover; dirty = true; }
+    hoverPoint=!ui.review && !e.buttons && S.tool==="select"?p:null;
+    altHeld=e.altKey;
+    dirty=true;
     longPress.onPointerMove(e, p);
     // Preserve the painted view until the press becomes a drag. Pan uses total displacement from down.
     if (!linkPress || S.ed.g?.kind !== "pan") S.pointerMove(p, pmods(e));
@@ -1370,15 +1457,21 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     const p = at(e), tapped = isLinkTap(e, p) ? linkPress : null;
     linkPress = null;
     pointLinkHint(e.pointerType === "touch" ? null : e);   // a lifted finger points at nothing
-    S.pointerUp(p, pmods(e)); chromeDirty = true;
     const press = nodePress;
+    if (press?.owned && press.pointer===e.pointerId) {
+      moveNode(p);
+      if (press.preview && canEditNode()) applyNode(press.selection,press.preview.transform);
+    } else S.pointerUp(p, pmods(e));
+    chromeDirty = dirty = true;
     nodePress = null;
-    if (press && press.pointer === e.pointerId && !S.ed.pointers.size && Math.hypot(p.x-press.x,p.y-press.y) < S.eds.board.dragSlop(e.pointerType)) {
+    if (press && !press.dragging && press.pointer === e.pointerId && !S.ed.pointers.size && Math.hypot(p.x-press.x,p.y-press.y) < S.eds.board.dragSlop(e.pointerType)) {
       const inner = artboards.hit(p);
       if (inner && inner.el.id === press.inner.el.id && inner.row.nodeId === press.inner.row.nodeId) {
-        nodeSelection = inner;
-        dirty = true;
-        if (press.clicks >= 2 && inner.row.isText) startDraft(inner);
+        const current=press.selection?.row.nodeId;
+        const double=press.clicks%2===0 && !press.deep && !e.shiftKey;
+        const id=drill(inner.ast,inner.row.nodeId,current,double,press.deep);
+        nodeSelection=id?artboards.lookup(inner.el.id,id):null;
+        if (double && id===inner.row.nodeId && inner.row.isText && canEditNode()) startDraft(inner);
       }
     }
     if (e.pointerType === "touch" && S.textEditor()) syncText();
@@ -1470,6 +1563,25 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
       return;
     }
     if (hasOpenDialog() || isEditable(t) || inDialog(t) || isSlider(t)) return;   // inputs, dialogs, sliders keep their keys
+    if (e.key==="Alt") { altHeld=true; dirty=true; }
+    if (e.key==="Escape" && nodePress?.owned) {
+      nodePress=null; dirty=true; e.preventDefault(); return;
+    }
+    if (nodeSelection && !draft && !S.textEditor()) {
+      const mod=m0.cmd||m0.ctrl;
+      const id=nodeSelection.row.nodeId;
+      const action=mod && !m0.alt && k0==="d"?duplicateNode:
+        !mod && !m0.alt && (k0==="delete"||k0==="backspace")?deleteNode:
+        !mod && !m0.alt && m0.shift && k0==="a"?toggleFlex:null;
+      if (action || (mod && m0.alt && k0==="g")) {
+        e.preventDefault();
+        if (action && canEditNode()) applyNode(nodeSelection,(base,peer)=>action(base,id,peer),action===duplicateNode);
+        return;
+      }
+      if (!S.gesture && !ui.review && (k0==="escape" || (m0.shift && k0==="enter"))) {
+        e.preventDefault(); parentSelection(); return;
+      }
+    }
     if (e.key === "Escape" && S.cancelSelect()) { e.preventDefault(); e.stopPropagation?.(); chromeDirty = true; return; }
     if (e.key === "Escape" && ui.colorPicker && !isPhone()) {
       e.preventDefault(); e.stopPropagation?.();
@@ -1558,7 +1670,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     if (ui.review && (!viewKey(k, m) || k === "h")) return;   // Only navigation remains in review.
     if (S.key(k, m)) { e.preventDefault(); e.stopPropagation?.(); chromeDirty = true; }
   });
-  document.addEventListener("keyup", e => { if (e.key === " " || e.code === "Space") { space = false; linkHintDirty = true; } });
+  document.addEventListener("keyup", e => { if(e.key==="Alt") {altHeld=false; dirty=true;} if (e.key === " " || e.code === "Space") { space = false; linkHintDirty = true; } });
 
   // Clipboard: the browser's own events (so paste runs once), images included.
   const hasSelection = () => Boolean(globalThis.getSelection?.()?.toString());

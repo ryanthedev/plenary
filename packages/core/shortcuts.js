@@ -48,6 +48,10 @@ export const SHORTCUTS = [
     ["=  -", "Bigger, smaller text", ["=", {}]],
   ]],
   ["Arrange", [
+    ["⇧A", "Toggle auto layout", ["a", { shift:true }, "frame"]],
+    ["⌘⌥G", "Wrap in frame", ["g", { cmd:true,alt:true }, "sel"]],
+    ["⇧Enter", "Select parent", ["enter", { shift:true }, "child"]],
+    ["⌘\\", "Toggle side panel"],
     ["⌥A ⌥D ⌥W ⌥S", "Align left, right, top, bottom", ["a", { alt: true }, "sel2"]],
     ["⌥H ⌥V", "Align centers", ["h", { alt: true }, "sel2"]],
     ["⇧H  ⇧V", "Distribute across, down", ["h", { shift: true }, "sel3"]],

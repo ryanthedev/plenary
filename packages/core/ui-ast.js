@@ -145,6 +145,7 @@ const ALLOWED_NODE_KEYS = new Set([
   "orderKey",
   "name",
   "slot",
+  "isDeleted",
   "visible",
   "text",
   "props",
@@ -356,6 +357,7 @@ const MISSING = Symbol("MISSING");
  * @property {string} orderKey
  * @property {string} [name]
  * @property {string} [slot]
+ * @property {boolean} [isDeleted]
  * @property {boolean} [visible]
  * @property {string} [text]
  * @property {Record<string, any>} [props]
@@ -1310,6 +1312,8 @@ function validateNodeMap(nodes, rootId, scopePath, components, errors, options) 
     if (node.slot !== undefined && (typeof node.slot !== "string" || !SAFE_ID_RE.test(node.slot))) {
       errors.push(npath + ".slot: invalid slot identifier");
     }
+    if (Object.hasOwn(node, "isDeleted") && (key === rootId || typeof node.isDeleted !== "boolean"))
+      errors.push(npath + ".isDeleted: only a boolean on non-root nodes is allowed");
     if (node.visible !== undefined && typeof node.visible !== "boolean") errors.push(npath + ".visible: must be boolean");
     if (node.text !== undefined && typeof node.text !== "string") errors.push(npath + ".text: must be string");
     if (node.layout !== undefined) validateLayout(node.layout, npath + ".layout", errors);
@@ -1710,6 +1714,7 @@ function expandInstanceNode(instNode, components, outNodes, usedIds, activeStack
     if (isCompRoot) {
       resolved.orderKey = instNode.orderKey;
       if (instNode.name !== undefined) resolved.name = instNode.name;
+      if (instNode.isDeleted) resolved.isDeleted = true;
       if (instNode.visible !== undefined) resolved.visible = instNode.visible;
       if (instNode.link !== undefined) resolved.link = deepClone(instNode.link);
       if (instNode.layout !== undefined) {
@@ -1939,7 +1944,7 @@ function isPathProtectedByHuman(path, humanProps) {
  * @param {UINode} sideNode
  * @returns {boolean}
  */
-function nodeEditedFromBase(baseNode, sideNode) {
+export function nodeEditedFromBase(baseNode, sideNode) {
   const keys = new Set([...Object.keys(baseNode), ...Object.keys(sideNode)]);
   for (const k of keys) {
     if (k === "provenance") {

@@ -99,17 +99,6 @@ async function loadBoardHistory(store, tenant, board) {
 }
 
 /**
- * Reconstruct the latest committed element map per stream for a board from the Store.
- * @param {Pick<import("../ports/store.js").Store, "getCheckpoint"|"read">} store
- * @param {string} tenant
- * @param {string} board
- * @returns {Promise<Map<string, Map<string, any>>>}
- */
-export async function loadBoardElements(store, tenant, board) {
-  return (await loadBoardHistory(store, tenant, board)).latest;
-}
-
-/**
  * Identify the committed post-AI AST hash for an inverse artboard element from store history.
  * Prefers the exact `invEl.version - 1` commit so a concurrent human edit racing ahead of
  * `POST /ai-runs` is never misidentified as the AI's own post-edit AST.

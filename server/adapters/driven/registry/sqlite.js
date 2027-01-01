@@ -1691,6 +1691,3 @@ function build(db, { path, now = Date.now, fullfsync = true, busyTimeoutMs = 500
   };
   return api;
 }
-
-/** The name the p3-registry brief used. */
-export const createSqliteRegistry = sqliteRegistry;

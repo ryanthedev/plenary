@@ -16,7 +16,7 @@ Presenters sketch diagrams, import Excalidraw/Draw.io/Mermaid scenes, animate mu
 - **Import & Export:** `.excalidraw`/`.json`, `.drawio`/`.xml`, PNG/JPEG/GIF/WebP (≤10 MB), MP4/WebM/QuickTime video with HTTP `Range` streaming (≤50 MB); export to `SVG`, `PNG`, `PDF / Print`, and `.excalidraw` (excluding private notes, comments, and cursors).
 - **Mobile Web & PWA:** Chrome-on-iOS / touch ergonomics, 2-finger Undo / 3-finger Redo, Apple Pencil pressure + palm rejection, swipe bottom sheets, and Light & Dark themes (`Warm Studio Craft` / `Obsidian Studio`).
 - **Enterprise Auth & Deployment:** Simultaneous multi-provider OIDC SSO (**Google Workspace**, **Microsoft Entra ID**, and **Generic OIDC**) plus local dev tokens; Single-Node mode (SQLite + local disk blobs) and HA Cluster mode (PostgreSQL + NATS + S3-compatible blobs + Prometheus `/metrics`).
-- **Automation & AI Agents:** 31-command Agent CLI (`scripts/plenary-cli.js`) and 28-tool JSON-RPC 2.0 stdio MCP server (`scripts/plenary-mcp.js`).
+- **Automation & AI Agents:** 38-command Agent CLI (`scripts/plenary-cli.js`) and 35-tool JSON-RPC 2.0 stdio MCP server (`scripts/plenary-mcp.js`).
 
 ---
 
@@ -109,7 +109,7 @@ See [`docs/enterprise-hosting.md`](docs/enterprise-hosting.md) and [`deploy/READ
 
 ## Agent CLI & MCP Server
 
-Plenary ships a 31-command Agent CLI and a 28-tool JSON-RPC 2.0 stdio MCP server speaking HTTP Admin API + Protocol v1.1 WebSockets (including `apply_board_transaction`, `manage_comments`, `read_diff`, `watch_events`, and `upload_blob`):
+Plenary ships a 38-command Agent CLI and a 35-tool JSON-RPC 2.0 stdio MCP server speaking HTTP Admin API + Protocol v1.1 WebSockets, including `apply_board_transaction`, `manage_comments`, `read_diff`, `watch_events`, `upload_blob`, and the v4 artboard & design tools (`upsert_artboard`, `patch_artboard_nodes`, `render_frame_preview`, `manage_tokens`, `lint_design`, `rollback_ai_run`, `export_artboard_code`):
 
 ```sh
 # Agent CLI
@@ -120,6 +120,8 @@ PLENARY_URL=http://localhost:8099 PLENARY_TOKEN=dev-ada \
 PLENARY_URL=http://localhost:8099 PLENARY_TOKEN=dev-ada \
   bun scripts/plenary-mcp.js
 ```
+
+> **Artboard Rasterization (Chromium Requirement):** `render_frame_preview` and poster generation in `upsert_artboard` / `patch_artboard_nodes` (when `posterBytes` / `posterBase64` is not supplied) require a local Google Chrome or Chromium binary, launched air-gapped with no network access. Plenary auto-detects standard macOS/Linux Chrome/Chromium paths, or you can point to a specific binary with `PLENARY_CHROMIUM_BIN=/path/to/chrome`.
 
 ---
 

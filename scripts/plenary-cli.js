@@ -5,7 +5,7 @@
 // Auth: PLENARY_URL and PLENARY_TOKEN env vars, or --url / --token flags.
 // Output: JSON to stdout by default; errors to stderr. Exit 0 = ok, 2 = usage error, 1 = runtime/API error.
 
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { spawn } from "node:child_process";
 import {
@@ -54,18 +54,25 @@ Commands:
   manage-views            --board <id> --action <list|create|delete> [--id <id>] [--name <name>] [--frame-id <id>] [--visible-layers <id1,id2|json>]
   add-mermaid             --board <id> (--source <mermaid> | --file <path>) [--x <n>] [--y <n>] [--layer <id>] [--elbow]
   add-note                --board <id> --text <text> [--x <n>] [--y <n>] [--width <n>] [--height <n>] [--color <hex>]
-  add-comment             --board <id> --text <text> [--x <n>] [--y <n>] [--thread <id>] [--element <id>] [--stream <board|notes>] [--spot <json>]
+  add-comment             --board <id> --text <text> [--x <n>] [--y <n>] [--thread <id>] [--element <id>] [--stream <board|notes>] [--spot <json>] [--node-id <id>]
   set-moderation          --board <id> [--locked <true|false>] [--muted-users <u1,u2|json>]
   manage-versions         --board <id> --action <list|create|get|delete|restore> [--label <label>] [--version-id <id>]
   manage-spaces           --action <list_home|create_area|create_space|trash_board|restore_board> [--name <name>] [--group <id>] [--general <editor|annotator|commenter|viewer|null>] [--board <id>] [--from <spaceId>]
   manage-org              --action <list_members|add_member|remove_member|list_roles> [--tenant-id <id>] [--email <email>]
   export-compliance-data  [--scope <board|tenant>] [--board <id>] [--tenant-id <id>]
   gdpr-erase-user         --user-id <id> --confirm [--tenant-id <id>]
-  apply-board-transaction --board <id> (--tx <json> | --file <path> | [--add <json>] [--update <json>] [--delete <id1,id2|json>] [--comment-reply <json>]) [--stream <board|notes>]
+  apply-board-transaction --board <id> (--tx <json> | --file <path> | [--add <json>] [--update <json>] [--delete <id1,id2|json>] [--comment-reply <json>]) [--stream <board|notes>] [--record-ai-run] [--trigger-thread-id <id>] [--summary <text>]
   manage-comments         --board <id> --action <list|resolve|reopen|react|edit|delete|move> [--status <open|resolved|all>] [--frame-id <id>] [--since-seq <n>] [--mention <name>] [--thread <id>] [--comment <id>] [--emoji <e>] [--on <true|false>] [--text <text>] [--x <n>] [--y <n>] [--element <id>] [--stream <board|notes>] [--spot <json>]
   read-diff               --board <id> --since-seq <n>
   watch-events            --board <id> [--since-seq <n>] [--timeout <ms>] [--filter <comments,elements,settings|json>]
   upload-blob             --board <id> (--file <path> | --data <base64>)
+  upsert-artboard         --board <id> (--ast <json> | --file <path>) [--id <id>] [--x <n>] [--y <n>] [--width <n>] [--height <n>] [--title <title>] [--poster-file <path> | --poster-base64 <b64>] [--layer <id>] [--record-ai-run] [--trigger-thread-id <id>] [--summary <text>]
+  patch-artboard-nodes    --board <id> --artboard-id <id> (--patch <json> | --file <path>) [--author <name>] [--base-version <n>] [--base-rev <n>] [--poster-file <path> | --poster-base64 <b64>] [--record-ai-run] [--trigger-thread-id <id>] [--summary <text>]
+  render-frame-preview    --board <id> [--frame-id <id> | --artboard-id <id>] [--width <n>] [--height <n>] [--theme <light|dark>] [--page <board|white>] [--padding <n>] [--scale <n>] [--output <path>]
+  manage-tokens           --board <id> --action <get|set> [--tokens <json> | --file <path>] [--design-md <text> | --design-md-file <path>]
+  lint-design             --board <id> [--mode <ui-mock|diagram|auto>] [--min-overlap <px>] [--max-clashes <n>]
+  rollback-ai-run         --board <id> --run-id <id>
+  export-artboard-code    --board <id> --artboard-id <id> [--format <react-tailwind|html-css>] [--component-name <name>] [--title <title>]
 
 Links:
   For same-board navigation set link to #frame=<id>, #view=<id> or #back on a shape, frame or standalone text.
@@ -136,9 +143,23 @@ const COMMAND_ALIASES = {
   "watch_events": "watch_events",
   "upload-blob": "upload_blob",
   "upload_blob": "upload_blob",
+  "upsert-artboard": "upsert_artboard",
+  "upsert_artboard": "upsert_artboard",
+  "patch-artboard-nodes": "patch_artboard_nodes",
+  "patch_artboard_nodes": "patch_artboard_nodes",
+  "render-frame-preview": "render_frame_preview",
+  "render_frame_preview": "render_frame_preview",
+  "manage-tokens": "manage_tokens",
+  "manage_tokens": "manage_tokens",
+  "lint-design": "lint_design",
+  "lint_design": "lint_design",
+  "rollback-ai-run": "rollback_ai_run",
+  "rollback_ai_run": "rollback_ai_run",
+  "export-artboard-code": "export_artboard_code",
+  "export_artboard_code": "export_artboard_code",
 };
 
-const BOOL_FLAGS = new Set(["--help", "-h", "--json", "--elbow", "--tenant", "--loop", "--clear", "--no-download", "--confirm", "--no-open", "--all"]);
+const BOOL_FLAGS = new Set(["--help", "-h", "--json", "--elbow", "--tenant", "--loop", "--clear", "--no-download", "--confirm", "--no-open", "--all", "--record-ai-run"]);
 
 /**
  * Parse CLI argv into `{ help, command, flags, positional }`.
@@ -507,6 +528,7 @@ export async function runCli(
       : createPlenaryClient({
           url: resolved.url ?? undefined,
           token: resolved.token ?? undefined,
+          apiToken: env?.PLENARY_API_TOKEN,
           clientName: "plenary-cli",
         });
 
@@ -700,6 +722,7 @@ export async function runCli(
         if (flags.element !== undefined) opts.element = flags.element;
         if (flags.stream !== undefined) opts.stream = flags.stream;
         if (flags.spot !== undefined) opts.spot = parseJsonOpt(flags.spot, "--spot");
+        if (flags["node-id"] !== undefined) opts.nodeId = flags["node-id"];
         result = await client.addComment(opts);
         break;
       }
@@ -788,6 +811,9 @@ export async function runCli(
           if (flags.delete !== undefined) opts.delete = parseListOrJson(flags.delete, "--delete");
           if (flags["comment-reply"] !== undefined) opts.commentReply = parseJsonOpt(flags["comment-reply"], "--comment-reply");
         }
+        if (flags["record-ai-run"] === true) opts.recordAiRun = true;
+        if (flags["trigger-thread-id"] !== undefined) opts.triggerThreadId = flags["trigger-thread-id"];
+        if (flags.summary !== undefined) opts.summary = flags.summary;
         result = await client.applyBoardTransaction(opts);
         break;
       }
@@ -849,6 +875,114 @@ export async function runCli(
           throw new CliUsageError("upload-blob requires --file <path> or --data <base64>");
         }
         result = await client.uploadBlob(opts);
+        break;
+      }
+      case "upsert_artboard": {
+        if (!board) throw new CliUsageError("upsert-artboard requires --board <id>");
+        const rawAst = flags.file !== undefined ? readFileSync(flags.file, "utf8") : flags.ast;
+        if (!rawAst) throw new CliUsageError("upsert-artboard requires --ast <json> or --file <path>");
+        const ast = parseJsonOpt(rawAst, "--ast");
+        /** @type {Record<string, any>} */
+        const opts = { board, ast };
+        if (flags.id !== undefined) opts.id = flags.id;
+        if (flags.x !== undefined) opts.x = parseNumber(flags.x, "--x");
+        if (flags.y !== undefined) opts.y = parseNumber(flags.y, "--y");
+        if (flags.width !== undefined) opts.width = parseNumber(flags.width, "--width");
+        if (flags.height !== undefined) opts.height = parseNumber(flags.height, "--height");
+        if (flags.title !== undefined) opts.title = flags.title;
+        if (flags.layer !== undefined) opts.layer = flags.layer;
+        if (flags["poster-file"] !== undefined) opts.posterBytes = new Uint8Array(readFileSync(flags["poster-file"]));
+        if (flags["poster-base64"] !== undefined) opts.posterBase64 = flags["poster-base64"];
+        if (flags["record-ai-run"] === true) opts.recordAiRun = true;
+        if (flags["trigger-thread-id"] !== undefined) opts.triggerThreadId = flags["trigger-thread-id"];
+        if (flags.summary !== undefined) opts.summary = flags.summary;
+        result = await client.upsertArtboard(opts);
+        break;
+      }
+      case "patch_artboard_nodes": {
+        if (!board) throw new CliUsageError("patch-artboard-nodes requires --board <id>");
+        const artboardId = flags["artboard-id"] ?? flags.id;
+        if (!artboardId) throw new CliUsageError("patch-artboard-nodes requires --artboard-id <id>");
+        const rawPatch = flags.file !== undefined ? readFileSync(flags.file, "utf8") : flags.patch;
+        if (!rawPatch) throw new CliUsageError("patch-artboard-nodes requires --patch <json> or --file <path>");
+        const patch = parseJsonOpt(rawPatch, "--patch");
+        /** @type {Record<string, any>} */
+        const opts = { board, artboardId, patch };
+        if (flags.author !== undefined) opts.author = flags.author;
+        if (flags["base-version"] !== undefined) opts.baseVersion = parseIntOpt(flags["base-version"], "--base-version");
+        if (flags["base-rev"] !== undefined) opts.baseRev = parseIntOpt(flags["base-rev"], "--base-rev");
+        if (flags["poster-file"] !== undefined) opts.posterBytes = new Uint8Array(readFileSync(flags["poster-file"]));
+        if (flags["poster-base64"] !== undefined) opts.posterBase64 = flags["poster-base64"];
+        if (flags["record-ai-run"] === true) opts.recordAiRun = true;
+        if (flags["trigger-thread-id"] !== undefined) opts.triggerThreadId = flags["trigger-thread-id"];
+        if (flags.summary !== undefined) opts.summary = flags.summary;
+        result = await client.patchArtboardNodes(opts);
+        break;
+      }
+      case "render_frame_preview": {
+        if (!board) throw new CliUsageError("render-frame-preview requires --board <id>");
+        /** @type {Record<string, any>} */
+        const opts = { board };
+        if (flags["frame-id"] !== undefined) opts.frameId = flags["frame-id"];
+        if (flags["artboard-id"] !== undefined) opts.artboardId = flags["artboard-id"];
+        if (flags.width !== undefined) opts.width = parseNumber(flags.width, "--width");
+        if (flags.height !== undefined) opts.height = parseNumber(flags.height, "--height");
+        if (flags.theme !== undefined) opts.theme = flags.theme;
+        if (flags.page !== undefined) opts.page = flags.page;
+        if (flags.padding !== undefined) opts.padding = parseNumber(flags.padding, "--padding");
+        if (flags.scale !== undefined) opts.scale = parseNumber(flags.scale, "--scale");
+        const rendered = await client.renderFramePreview(opts);
+        const outPath = flags.output ?? flags.out;
+        if (outPath !== undefined) {
+          const buf = Buffer.from(rendered.data, "base64");
+          writeFileSync(outPath, buf);
+          const { data: _omitted, ...meta } = rendered;
+          result = { ...meta, outputPath: outPath };
+        } else {
+          result = rendered;
+        }
+        break;
+      }
+      case "manage_tokens": {
+        if (!board) throw new CliUsageError("manage-tokens requires --board <id>");
+        const action = flags.action ?? (flags.board ? positional[0] : positional[1]);
+        if (!action) throw new CliUsageError("manage-tokens requires --action <get|set>");
+        /** @type {Record<string, any>} */
+        const opts = { board, action };
+        if (flags.file !== undefined) opts.tokens = parseJsonOpt(readFileSync(flags.file, "utf8"), "--file");
+        else if (flags.tokens !== undefined) opts.tokens = parseJsonOpt(flags.tokens, "--tokens");
+        if (flags["design-md-file"] !== undefined) opts.designMd = readFileSync(flags["design-md-file"], "utf8");
+        else if (flags["design-md"] !== undefined) opts.designMd = flags["design-md"];
+        result = await client.manageTokens(opts);
+        break;
+      }
+      case "lint_design": {
+        if (!board) throw new CliUsageError("lint-design requires --board <id>");
+        /** @type {Record<string, any>} */
+        const opts = { board };
+        if (flags.mode !== undefined) opts.mode = flags.mode;
+        if (flags["min-overlap"] !== undefined) opts.minOverlapPx = parseNumber(flags["min-overlap"], "--min-overlap");
+        if (flags["max-clashes"] !== undefined) opts.maxClashes = parseIntOpt(flags["max-clashes"], "--max-clashes");
+        result = await client.lintDesign(opts);
+        break;
+      }
+      case "rollback_ai_run": {
+        if (!board) throw new CliUsageError("rollback-ai-run requires --board <id>");
+        const runId = flags["run-id"] ?? flags.id ?? (flags.board ? positional[0] : positional[1]);
+        if (!runId) throw new CliUsageError("rollback-ai-run requires --run-id <id>");
+        result = await client.rollbackAiRun({ board, runId });
+        break;
+      }
+      case "export_artboard_code": {
+        if (!board) throw new CliUsageError("export-artboard-code requires --board <id>");
+        const artboardId = flags["artboard-id"] ?? flags.id ?? (flags.board ? positional[0] : positional[1]);
+        if (!artboardId) throw new CliUsageError("export-artboard-code requires --artboard-id <id>");
+        /** @type {Record<string, any>} */
+        const opts = { board, artboardId };
+        if (flags.format !== undefined) opts.format = flags.format;
+        if (flags["component-name"] !== undefined) opts.componentName = flags["component-name"];
+        if (flags.title !== undefined) opts.title = flags.title;
+        result = await client.exportArtboardCode(opts);
         break;
       }
       }

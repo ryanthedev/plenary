@@ -49,7 +49,7 @@ const COMPOSITION_ROOTS = [
   "scripts/test-cluster-files.js", // test harness data: the gated test files test-cluster.js runs, also imported by its guard
   "scripts/load/run.js", "scripts/load/worker.js", "scripts/load/tokens.js", "scripts/load/client.js", "scripts/load/server.js",
   "scripts/load/stats.js",        // platform (p8-load): load client; run.js and worker.js are entry points, the rest their modules
-  "scripts/plenary-client.js", "scripts/plenary-cli.js", "scripts/plenary-mcp.js", // agent tools: CLI & stdio MCP server
+  "scripts/plenary-client.js", "scripts/plenary-cli.js", "scripts/plenary-mcp.js", "scripts/artboard-rasterizer.js", // agent tools: CLI, stdio MCP server & rasterizer
   "scripts/bench.js",             // reproducible performance benchmark suite
 ];
 

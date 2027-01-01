@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 // @ts-check
 // Plenary MCP Server v4 (JSON-RPC 2.0 over stdio).
-// Exposes Plenary HTTP Admin API & Protocol v1.1 board operations as 28 MCP tools.
+// Exposes Plenary HTTP Admin API & Protocol v1.1 board operations as 35 MCP tools.
 // Never writes non-JSON-RPC output to stdout; diagnostics go to stderr only.
 
 import { BoardSessionPool, createPlenaryClient, PlenaryError, resolveCredentials } from "./plenary-client.js";
@@ -266,6 +266,7 @@ export const TOOLS = [
         element: { type: "string", description: "Optional element ID to anchor a new thread to." },
         stream: { type: "string", enum: ["board", "notes"], description: "Stream of the anchored element (default 'board')." },
         spot: { ...SPOT_SCHEMA, description: "Optional normalized anchor spot { x, y } in [0, 1] (element anchors only)." },
+        nodeId: { type: "string", description: "Optional UI-AST sub-node ID within an anchored board element (board-stream element anchors only)." },
       },
       required: ["board", "text"],
       additionalProperties: false,
@@ -623,6 +624,22 @@ export const TOOLS = [
           },
           description: "Optional comment replies sent on the records stream after the element op commits.",
         },
+        recordAiRun: {
+          oneOf: [
+            { type: "boolean" },
+            {
+              type: "object",
+              properties: {
+                summary: { type: "string" },
+                triggerThreadId: { type: "string" },
+              },
+              additionalProperties: false,
+            },
+          ],
+          description: "When true (or an options object), records an AI run rollback journal entry via POST /api/v1/boards/:id/ai-runs.",
+        },
+        triggerThreadId: { type: "string", description: "Optional comment thread ID that triggered this AI run." },
+        summary: { type: "string", description: "Optional summary for the recorded AI run." },
       },
       required: ["board"],
       additionalProperties: false,
@@ -707,6 +724,159 @@ export const TOOLS = [
       additionalProperties: false,
     },
   },
+  {
+    name: "upsert_artboard",
+    description: "Validate a ui-ast-v1 document, upload its PLAST1\\0 SHA-256 AST blob and rasterized PNG/WebP poster, and create or update the artboard image pointer element in place without detaching comments.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        board: { type: "string", description: "Board ID." },
+        id: { type: "string", description: "Optional existing artboard element ID to update in place." },
+        x: { type: "number", description: "Canvas X coordinate." },
+        y: { type: "number", description: "Canvas Y coordinate." },
+        width: { type: "number", exclusiveMinimum: 0, description: "Artboard width in scene px (defaults to ast.width)." },
+        height: { type: "number", exclusiveMinimum: 0, description: "Artboard height in scene px (defaults to ast.height)." },
+        title: { type: "string", description: "Optional artboard title (max 200 chars)." },
+        ast: { type: "object", description: "Valid ui-ast-v1 document object." },
+        posterBase64: { type: "string", description: "Optional base64-encoded PNG/JPEG/GIF/WebP poster image (skips headless rasterization when supplied)." },
+        layer: { type: "string", description: "Optional target layer ID." },
+        recordAiRun: {
+          oneOf: [
+            { type: "boolean" },
+            {
+              type: "object",
+              properties: {
+                summary: { type: "string" },
+                triggerThreadId: { type: "string" },
+              },
+              additionalProperties: false,
+            },
+          ],
+          description: "When true (or options object), records a rollback journal entry via POST /api/v1/boards/:id/ai-runs.",
+        },
+        triggerThreadId: { type: "string", description: "Optional comment thread ID that triggered this AI run." },
+        summary: { type: "string", description: "Optional summary for the recorded AI run." },
+      },
+      required: ["board", "ast"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "patch_artboard_nodes",
+    description: "Download an artboard's current PLAST1\\0 AST, apply node/style/text/layout/component/variant changes through mergeUiAst (preserving humanEditedProps, lockedByUser, and surviving nodeId comment anchors), upload the new AST + refreshed poster, and update the pointer atomically.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        board: { type: "string", description: "Board ID." },
+        artboardId: { type: "string", description: "Target artboard element ID." },
+        patch: {
+          type: "object",
+          description: "Structured UI-AST patch ({ nodes?, addNodes?, removeNodes?, deleteNodes?, components?, variants?, tokens?, width?, height?, tokensRef? }).",
+        },
+        author: { type: "string", description: "Author identity stamped on provenance (default 'ai')." },
+        baseVersion: { type: "integer", minimum: 0, description: "Optional expected element version for optimistic concurrency control." },
+        baseRev: { type: "integer", minimum: 0, description: "Optional expected artboard rev for optimistic concurrency control." },
+        posterBase64: { type: "string", description: "Optional base64-encoded PNG/JPEG/GIF/WebP poster image." },
+        recordAiRun: {
+          oneOf: [
+            { type: "boolean" },
+            {
+              type: "object",
+              properties: {
+                summary: { type: "string" },
+                triggerThreadId: { type: "string" },
+              },
+              additionalProperties: false,
+            },
+          ],
+          description: "When true (or options object), records a rollback journal entry via POST /api/v1/boards/:id/ai-runs.",
+        },
+        triggerThreadId: { type: "string", description: "Optional comment thread ID that triggered this AI run." },
+        summary: { type: "string", description: "Optional summary for the recorded AI run." },
+      },
+      required: ["board", "artboardId", "patch"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "render_frame_preview",
+    description: "Render a native vector frame (or full board) or a ui-ast-v1 artboard via air-gapped headless Chromium and return a PNG image block plus metadata for visual inspection.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        board: { type: "string", description: "Board ID." },
+        frameId: { type: "string", description: "Optional frame (or artboard) element ID to render." },
+        artboardId: { type: "string", description: "Optional ui-ast-v1 artboard element ID to render." },
+        width: { type: "number", exclusiveMinimum: 0, description: "Optional output width in pixels." },
+        height: { type: "number", exclusiveMinimum: 0, description: "Optional output height in pixels." },
+        theme: { type: "string", enum: ["light", "dark"], description: "Theme for native frame export (default 'light')." },
+        page: { type: "string", enum: ["board", "white"], description: "Page background mode for native frame export (default 'board')." },
+        padding: { type: "number", minimum: 0, description: "Optional padding around a native frame in px." },
+        scale: { type: "number", exclusiveMinimum: 0, maximum: 4, description: "Device scale factor (default 1)." },
+      },
+      required: ["board"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "manage_tokens",
+    description: "Get or set board design tokens and optional DESIGN.md prose in appState.herdr.tokens.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        board: { type: "string", description: "Board ID." },
+        action: { type: "string", enum: ["get", "set"], description: "Token action: 'get' or 'set'." },
+        tokens: { type: "object", description: "Plain JSON design tokens object (for action='set')." },
+        designMd: { type: "string", description: "Optional DESIGN.md guidance stored at tokens.designMd (for action='set')." },
+      },
+      required: ["board", "action"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "lint_design",
+    description: "Run layout-check.js on a board with mode ('ui-mock', 'diagram', or 'auto'), minOverlapPx, and maxClashes.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        board: { type: "string", description: "Board ID." },
+        mode: { type: "string", enum: ["ui-mock", "diagram", "auto"], description: "Lint mode (default 'auto')." },
+        minOverlapPx: { type: "number", description: "Minimum overlap in scene px to flag (default 4)." },
+        maxClashes: { type: "number", description: "Maximum clash entries to return (default 100)." },
+      },
+      required: ["board"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "rollback_ai_run",
+    description: "Revert a recorded AI run journal entry on a board via POST /api/v1/boards/:id/ai-runs/:runId/revert.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        board: { type: "string", description: "Board ID." },
+        runId: { type: "string", description: "AI run journal ID to revert." },
+      },
+      required: ["board", "runId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "export_artboard_code",
+    description: "Export a ui-ast-v1 artboard to clean React + Tailwind JSX ('react-tailwind') or standalone HTML + CSS ('html-css').",
+    inputSchema: {
+      type: "object",
+      properties: {
+        board: { type: "string", description: "Board ID." },
+        artboardId: { type: "string", description: "Target artboard element ID." },
+        format: { type: "string", enum: ["react-tailwind", "html-css"], description: "Output code format (default 'react-tailwind')." },
+        componentName: { type: "string", description: "Optional React component name (for format='react-tailwind')." },
+        title: { type: "string", description: "Optional HTML document title (for format='html-css')." },
+      },
+      required: ["board", "artboardId"],
+      additionalProperties: false,
+    },
+  },
 ];
 
 const TOOL_NAMES = new Set(TOOLS.map(t => t.name));
@@ -749,6 +919,13 @@ export async function executeTool(client, name, args = {}, { signal } = {}) {
     case "read_diff": return client.readDiff(withSig);
     case "watch_events": return client.watchEvents(withSig);
     case "upload_blob": return client.uploadBlob(withSig);
+    case "upsert_artboard": return client.upsertArtboard(withSig);
+    case "patch_artboard_nodes": return client.patchArtboardNodes(withSig);
+    case "render_frame_preview": return client.renderFramePreview(withSig);
+    case "manage_tokens": return client.manageTokens(withSig);
+    case "lint_design": return client.lintDesign(withSig);
+    case "rollback_ai_run": return client.rollbackAiRun(withSig);
+    case "export_artboard_code": return client.exportArtboardCode(withSig);
     default: throw new PlenaryError(`Unknown tool: ${name}`, { code: "unknown-tool" });
   }
 }
@@ -806,6 +983,7 @@ export function createMcpHandler({ env = process.env, clientFactory } = {}) {
     const client = createPlenaryClient({
       url: creds.url ?? undefined,
       token: resolvedToken,
+      apiToken: env?.PLENARY_API_TOKEN,
       clientName: "plenary-mcp",
       pool,
     });
@@ -885,6 +1063,15 @@ export function createMcpHandler({ env = process.env, clientFactory } = {}) {
         const client = getClient();
         const result = await executeTool(client, name, toolArgs ?? {}, { signal: ac.signal });
         if (isNotification || ac.signal.aborted) return null;
+        if (name === "render_frame_preview" && result && typeof result.data === "string") {
+          const { data, mimeType, ...meta } = result;
+          return okResp(id, {
+            content: [
+              { type: "image", data, mimeType: mimeType ?? "image/png" },
+              { type: "text", text: JSON.stringify({ ...meta, mimeType: mimeType ?? "image/png" }, null, 2) },
+            ],
+          });
+        }
         return okResp(id, {
           content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
         });

@@ -176,19 +176,16 @@ describe("v4 normalizeElement: frameId, z, groupIds, allowlisted customData, ima
 });
 
 describe("v4 surface, CLI aliases, docs counts, and slice-1 exclusion invariants", () => {
-  test("MCP v0.4.0 exposes 28 tools in exact order with none of the slice 2/3/4 names", () => {
+  test("MCP v0.4.0 exposes 35 tools in exact order", () => {
     expect(SERVER_INFO.version).toBe("0.4.0");
-    expect(TOOLS.length).toBe(28);
+    expect(TOOLS.length).toBe(35);
     const names = TOOLS.map(t => t.name);
-    expect(names.slice(-5)).toEqual([
+    expect(names.slice(-12)).toEqual([
       "apply_board_transaction",
       "manage_comments",
       "read_diff",
       "watch_events",
       "upload_blob",
-    ]);
-
-    const excluded = [
       "upsert_artboard",
       "patch_artboard_nodes",
       "render_frame_preview",
@@ -196,15 +193,7 @@ describe("v4 surface, CLI aliases, docs counts, and slice-1 exclusion invariants
       "lint_design",
       "rollback_ai_run",
       "export_artboard_code",
-      "recordAiRun",
-      "nodeId",
-      "PLAST1",
-      "artboard-rasterizer",
-    ];
-    for (const forbidden of excluded) {
-      expect(names).not.toContain(forbidden);
-      expect(USAGE).not.toContain(forbidden);
-    }
+    ]);
 
     // create-share-link does not offer commenter
     const shareTool = TOOLS.find(t => t.name === "create_share_link");
@@ -238,8 +227,8 @@ describe("v4 surface, CLI aliases, docs counts, and slice-1 exclusion invariants
     const usageCmdCount = cmdSection.split("\n")
       .filter(l => /^  [a-z][a-z0-9-]+(?:\s|$)/.test(l))
       .length;
-    expect(TOOLS.length).toBe(28);
-    expect(usageCmdCount).toBe(31);
+    expect(TOOLS.length).toBe(35);
+    expect(usageCmdCount).toBe(38);
 
     const readme = readFileSync(README_PATH, "utf8");
     expect(readme).toContain(`${usageCmdCount}-command Agent CLI`);
@@ -733,7 +722,7 @@ describe("production-path E2E: real server/main.js + plenary-mcp.js + plenary-cl
       const badTxParams = {
         board: boardId,
         add: [{ id: "tx-bad", type: "rectangle" }],
-        recordAiRun: true,
+        unknownTxOption: true,
       };
       await expect(client.applyBoardTransaction(badTxParams)).rejects.toMatchObject({ code: "bad-request" });
 
@@ -1025,7 +1014,7 @@ describe("production-path E2E: real server/main.js + plenary-mcp.js + plenary-cl
 
     sendMcp({ jsonrpc: "2.0", id: 2, method: "tools/list" });
     const listResp = await readNextJson();
-    expect(listResp.result.tools.length).toBe(28);
+    expect(listResp.result.tools.length).toBe(35);
 
     // Read current seq before watching
     sendMcp({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "read_board", arguments: { board: boardId } } });

@@ -19,6 +19,8 @@ function assertStats(stats) {
   expect(stats.p99).toBeLessThanOrEqual(stats.max);
 }
 
+const UI_AST_OPERATIONS = ["validateUiAst", "resolveUiAst", "mergeUiAst", "emitHtmlCss", "emitReactTailwind", "buildChildrenMap"];
+
 function assertReportShape(report) {
   expect(report.meta).toBeDefined();
   expect(typeof report.meta.platform).toBe("string");
@@ -83,6 +85,46 @@ function assertReportShape(report) {
   expect(report.hotspots.elementClone.clonesPerSec).toBeGreaterThan(0);
   expect(Number.isFinite(report.hotspots.memory.spatialIndex10kBytes)).toBe(true);
   expect(Number.isFinite(report.hotspots.memory.editRepaint25kHeapBytesPerOp)).toBe(true);
+  expect(report.hotspots.memory.spatialIndex10kCells).toBeGreaterThan(1_000);
+
+  // Section 5: Styled Paint, UI-AST & Layout Pipelines
+  const ui = report.uiPipelines;
+  expect(ui.styledPaint.styledElements).toBe(600);
+  expect(ui.styledPaint.clippingFrames).toBe(200);
+  expect(ui.styledPaint.displayItems).toBeGreaterThan(600);
+  for (const op of ["coldPaint", "warmPan"]) {
+    assertStats(ui.styledPaint[op]);
+    expect(ui.styledPaint.budgets[op]).toEqual({ hz60: ui.styledPaint[op].p95 <= 16.67, hz120: ui.styledPaint[op].p95 <= 8.33 });
+  }
+  expect(ui.uiAst.map(r => r.nodes)).toEqual([50, 200, 500]);
+  for (const r of ui.uiAst) {
+    expect(Object.keys(r.operations)).toEqual(UI_AST_OPERATIONS);
+    for (const stats of Object.values(r.operations)) assertStats(stats);
+  }
+  expect(ui.layoutChanges.map(r => r.frames)).toEqual([50, 200]);
+  for (const r of ui.layoutChanges) {
+    expect(r.changed).toBeGreaterThan(0);
+    assertStats(r.latencyMs);
+  }
+  expect(ui.layoutCheck.elements).toBe(200);
+  expect(ui.layoutCheck.mode).toBe("ui-mock");
+  expect(ui.layoutCheck.clashes).toBeGreaterThan(0);
+  assertStats(ui.layoutCheck.latencyMs);
+}
+
+/** Each added workload has a row with its sample count, p50 and p95. */
+function assertPipelineMarkdown(md, report) {
+  const ms = v => `${v >= 10 ? v.toFixed(2) : v.toFixed(3)} ms`;
+  const row = (start, s) => expect(md).toContain(`${start} | ${s.n} | ${ms(s.p50)} | ${ms(s.p95)} |`);
+  const ui = report.uiPipelines;
+  expect(md).toContain("## 5. Styled Paint, UI-AST & Layout Pipelines");
+  row("| Cold paint (fresh Doc)", ui.styledPaint.coldPaint);
+  row("| Warm pan", ui.styledPaint.warmPan);
+  for (const r of ui.uiAst) for (const [name, s] of Object.entries(r.operations)) row(`| ${r.nodes} | \`${name}\``, s);
+  for (const r of ui.layoutChanges) row(`| \`layoutChanges\` | ${r.frames} nested frames (${r.elements} els)`, r.latencyMs);
+  row("| `checkBoardLayout` (`ui-mock`) | 200 els", ui.layoutCheck.latencyMs);
+  expect(md).toContain("60 Hz (16.67 ms) | 120 Hz (8.33 ms)");
+  expect(md).toContain("### Missed Targets");
 }
 
 describe("scripts/bench.js", () => {
@@ -103,6 +145,27 @@ describe("scripts/bench.js", () => {
     expect(md).toContain("## 4. Critical Hotspots & Memory");
     expect(md).toContain("MemoryLog");
     expect(md).toContain("bun scripts/bench.js --out docs/benchmarks/report.md");
+    assertPipelineMarkdown(md, report);
+
+    // Before & after: only between runs that can be compared, and a missed goal is said to be missed.
+    const baseline = { ...structuredClone(report), revision: "abc1234", note: "" };
+    const same = formatMarkdown(report, baseline);
+    expect(same).toContain("Baseline: revision `abc1234`");
+    expect(same).toContain("| **1.0×** | 5× | MISSED |");
+    expect(same).toContain("- `mergeUiAst`, 500 nodes: 1.0× faster, goal 10×");
+    for (const stats of Object.values(baseline.uiPipelines.uiAst[2].operations)) stats.p50 = 1e6;
+    expect(formatMarkdown(report, baseline)).toContain("| 10× | MET |");
+    baseline.meta.cpuModel = "another";
+    expect(formatMarkdown(report, baseline)).toContain("Not compared with the baseline of `abc1234`: this run differs in cpuModel.");
+    expect(formatMarkdown(report, null)).toContain("No baseline run to compare with.");
+
+    // A run over budget says so.
+    const slow = structuredClone(report);
+    slow.uiPipelines.styledPaint.coldPaint.p95 = 9;
+    slow.uiPipelines.uiAst[2].operations.emitHtmlCss.p50 = 6;
+    const slowMd = formatMarkdown(slow, null);
+    expect(slowMd).toContain("- Styled cold paint: p95 9.000 ms > 8.33 ms");
+    expect(slowMd).toContain("- `emitHtmlCss`, 500 nodes: p50 6.000 ms > 5 ms");
   });
 
   test("CLI --quick --json --out exits 0 with valid JSON and markdown file", () => {
@@ -121,6 +184,7 @@ describe("scripts/bench.js", () => {
       expect(md).toContain("# Plenary Performance Benchmark Report");
       expect(md).toContain("| 25,000 |");
       expect(md).toContain("| 200 |");
+      assertPipelineMarkdown(md, parsed);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

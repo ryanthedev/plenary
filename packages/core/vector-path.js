@@ -118,11 +118,22 @@ export function parsePath(d) {
 
 /** Transform endpoints and every control point, leaving close commands intact. */
 export function mapCommands(cmds, project) {
-  return cmds.map((c) => {
-    const result = [c[0]];
-    for (let i = 1; i < c.length; i += 2) result.push(...project(c[i], c[i + 1]));
-    return result;
-  });
+  const out = new Array(cmds.length);
+  for (let n = 0; n < cmds.length; n++) {
+    const c = cmds[n];
+    if (c.length === 3) {
+      const p = project(c[1], c[2]);
+      out[n] = [c[0], p[0], p[1]];
+    } else if (c.length === 7) {
+      const p = project(c[1], c[2]), q = project(c[3], c[4]), r = project(c[5], c[6]);
+      out[n] = [c[0], p[0], p[1], q[0], q[1], r[0], r[1]];
+    } else {
+      const result = [c[0]];
+      for (let i = 1; i < c.length; i += 2) result.push(...project(c[i], c[i + 1]));
+      out[n] = result;
+    }
+  }
+  return out;
 }
 
 export function vectorCommands(path, b) {

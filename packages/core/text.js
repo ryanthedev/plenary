@@ -19,31 +19,30 @@ const wide = c => c >= 0x1100 && (c <= 0x115f || (c >= 0x2e80 && c <= 0xa4cf) ||
 // Excalidraw fontFamily → font class (as core/style.js fontClass; kept here so text.js imports nothing).
 export const fontKind = ff => (ff === 1 || ff === 5 || ff === 8 ? "hand" : ff === 3 ? "mono" : "sans");
 
+// Advance of one character (a code point), in em, from a font class's `table` (none for mono).
+const advance = (c, table) => (!table ? (c >= 128 && wide(c) ? 2 * MONO : MONO)
+  : c < 128 ? (c >= 32 && c <= 126 ? table[c - 32] : OTHER) : wide(c) ? 1 : OTHER);
+
+// Scene px of `count` characters whose advances add up to `em`.
+function styledWidth(em, count, fontSize, style) {
+  if (!style) return em * fontSize;
+  return em * fontSize * (1 + Math.max(0, (style.weight ?? 400) - 400) / 6000)
+    + (style.letterSpacing ? (count - 1) * style.letterSpacing : 0);
+}
+
 // Width of one line in scene px at this size, for a font class ("sans" | "hand" | "mono").
 export function lineWidth(line, fontSize, kind = "sans", style = null) {
   const s = typeof line === "string" ? line : String(line ?? "");
   const len = s.length;
   if (!len) return 0;
   const table = GLYPH[kind];
-  let w = 0;
-  for (let i = 0; i < len; i++) {
-    let c = s.charCodeAt(i);
-    if (c < 128) {
-      w += !table ? MONO : (c >= 32 && c <= 126 ? table[c - 32] : OTHER);
-      continue;
-    }
-    if (c >= 0xd800 && c <= 0xdbff && i + 1 < len) {
-      const lo = s.charCodeAt(i + 1);
-      if (lo >= 0xdc00 && lo <= 0xdfff) {
-        c = ((c - 0xd800) << 10) + (lo - 0xdc00) + 0x10000;
-        i++;
-      }
-    }
-    w += wide(c) ? (kind === "mono" ? 2 * MONO : 1) : !table ? MONO : OTHER;
+  let em = 0, count = 0;
+  for (let i = 0; i < len; i++, count++) {
+    const c = s.codePointAt(i);
+    if (c > 0xffff) i++;
+    em += advance(c, table);
   }
-  if (!style) return w * fontSize;
-  return w * fontSize * (1 + Math.max(0, (style.weight ?? 400) - 400) / 6000)
-    + (style.letterSpacing ? ([...s].length - 1) * style.letterSpacing : 0);
+  return styledWidth(em, count, fontSize, style);
 }
 // The same, for an Excalidraw fontFamily.
 export const textWidth = (line, fontSize, fontFamily = 2, style = null) => lineWidth(line, fontSize, fontKind(fontFamily), style);
@@ -65,15 +64,28 @@ export function wrapLines(text, maxW, fontSize, fontFamily = 2, style = null) {
   if (!(fontSize > 0) || !Number.isFinite(fontSize)) return String(text ?? "").split("\n");   // a broken board: don't wrap
   const W = t => textWidth(t, fontSize, fontFamily, style);
   if (!(maxW > 0)) maxW = W("M");
+  const table = GLYPH[fontKind(fontFamily)];
+  // How many of the characters `ch` fit on a line from `from` on: at least one, so that wrapping ends.
+  const fit = (ch, from) => {
+    let n = 1, em = advance(ch[from].codePointAt(0), table);
+    while (from + n < ch.length) {
+      em += advance(ch[from + n].codePointAt(0), table);
+      if (!(styledWidth(em, n + 1, fontSize, style) <= maxW)) break;
+      n++;
+    }
+    return n;
+  };
   const out = [];
   for (const para of String(text ?? "").split("\n")) {
     if (!para) { out.push(""); continue; }
+    // Most labels fit on their line. (Letter spacing can be negative: then a part may be wider than the whole.)
+    if (!style?.letterSpacing && para[0] !== " " && !para.includes("  ") && W(para) <= maxW) { out.push(para); continue; }
     let line = "";
     for (const word of para.split(/ +/)) {
       let w = word;
       if (W(w) > maxW) {
         if (line) { out.push(line); line = ""; }
-        const pieces = breakWord(w, maxW, W);
+        const pieces = breakWord(w, maxW, W, fit);
         out.push(...pieces.slice(0, -1)); w = pieces[pieces.length - 1];
       }
       if (!line) line = w;
@@ -88,45 +100,49 @@ export function wrapLines(text, maxW, fontSize, fontFamily = 2, style = null) {
 // Where a word may break without reading as a typo: before a camelCase hump (aB, a1B, HTTPServer → HTTP|Server)
 // or an opening bracket, after _ - . / : , ; = and closing brackets.
 function seams(word) {
-  const atoms = []; let cur = "";
-  const ch = [...word], up = c => c >= "A" && c <= "Z", low = c => (c >= "a" && c <= "z") || (c >= "0" && c <= "9");
-  for (let i = 0; i < ch.length; i++) {
-    const c = ch[i], prev = ch[i - 1], next = ch[i + 1];
-    const before = cur && (("([{<".includes(c)) || (up(c) && prev && (low(prev) || (up(prev) && next && low(next)))));
-    if (before) { atoms.push(cur); cur = ""; }
-    cur += c;
-    if ("_-./:,;=)]}>".includes(c) && i < ch.length - 1) { atoms.push(cur); cur = ""; }
+  const atoms = [];
+  const up = c => c >= "A" && c <= "Z", low = c => (c >= "a" && c <= "z") || (c >= "0" && c <= "9");
+  let start = 0;
+  const cut = at => { if (at > start) { atoms.push(word.slice(start, at)); start = at; } };
+  for (let i = 0; i < word.length; i++) {   // by code unit: every seam is next to an ASCII character
+    const c = word[i], prev = word[i - 1], next = word[i + 1];
+    if ("([{<".includes(c) || (up(c) && prev && (low(prev) || (up(prev) && next && low(next))))) cut(i);
+    if (next && "_-./:,;=)]}>".includes(c)) cut(i + 1);
   }
-  if (cur) atoms.push(cur);
+  cut(word.length);
   return atoms;
 }
 
 // A word wider than maxW as lines no wider than maxW (while there's more than one char to a line).
-function breakWord(word, maxW, W) {
+function breakWord(word, maxW, W, fit) {
   const out = []; let cur = "";
   for (const atom of seams(word)) {
     if (W(cur + atom) <= maxW) { cur += atom; continue; }
     if (cur) { out.push(cur); cur = ""; }
     if (W(atom) <= maxW) { cur = atom; continue; }
-    const parts = letters(atom, maxW, W);
-    out.push(...parts.slice(0, -1)); cur = parts[parts.length - 1];
+    const parts = letters(atom, maxW, W, fit);
+    for (let i = 0; i < parts.length - 1; i++) out.push(parts[i]);
+    cur = parts[parts.length - 1];
   }
   if (cur) out.push(cur);
   return out;
 }
 
 // Letters in as few lines as fit, then evened out so the last isn't a stub.
-function letters(s, maxW, W) {
-  const ch = [...s], greedy = [];
-  for (let i = 0; i < ch.length;) {   // at least one char per line, so it ends
-    let n = 1; while (i + n < ch.length && W(ch.slice(i, i + n + 1).join("")) <= maxW) n++;
-    greedy.push(ch.slice(i, i + n).join("")); i += n;
-  }
-  if (greedy.length < 2) return greedy;
-  const per = Math.ceil(ch.length / greedy.length), even = [];
-  for (let i = 0; i < ch.length; i += per) even.push(ch.slice(i, i + per).join(""));
-  return even.length === greedy.length && even.every(p => W(p) <= maxW) ? even : greedy;
+function letters(s, maxW, W, fit) {
+  const ch = [...s], ends = [];
+  for (let i = 0; i < ch.length;) ends.push(i += fit(ch, i));
+  const pieces = stops => stops.map((end, i) => ch.slice(i ? stops[i - 1] : 0, end).join(""));
+  if (ends.length < 2) return pieces(ends);
+  const per = Math.ceil(ch.length / ends.length), even = [];
+  for (let i = per; i < ch.length + per; i += per) even.push(Math.min(i, ch.length));
+  const evened = even.length === ends.length ? pieces(even) : null;
+  return evened?.every(p => W(p) <= maxW) ? evened : pieces(ends);
 }
+
+const PLAIN_TEXT_STYLE = Object.freeze({
+  weight: undefined, italic: false, underline: false, strikethrough: false, letterSpacing: 0, color: undefined, maxLines: undefined,
+});
 
 /**
  * Resolve native text style properties from `customData.textStyle`, falling back to
@@ -136,6 +152,7 @@ function letters(s, maxW, W) {
  */
 export function nativeTextStyleOf(el) {
   const cd = el?.customData;
+  if (!cd?.textStyle && !cd?.style) return PLAIN_TEXT_STYLE;
   const sources = [cd?.textStyle, cd?.style?.typography, cd?.style];
   const pick = fn => {
     for (const src of sources) {
@@ -155,6 +172,36 @@ export function nativeTextStyleOf(el) {
   const color = pick(s => (typeof s.color === "string" && s.color.trim() ? s.color : undefined));
   const maxLines = pick(s => (Number.isInteger(s.maxLines) && s.maxLines > 0 ? s.maxLines : undefined));
   return { weight, italic, underline, strikethrough, letterSpacing, color, maxLines };
+}
+
+/**
+ * True when an unstyled one-line label certainly stays inside its unrotated host, judged without measuring it: no
+ * printable ASCII glyph is wider than 0.95 em, but for a hand-drawn W. False means "measure it", not "it overflows".
+ */
+export function labelSurelyFits(label, host) {
+  const text = label.text, size = label.fontSize, f = labelWidthFactor(host.type);
+  if (typeof text !== "string" || host.angle || label.customData?.textStyle || label.customData?.style) return false;
+  const height = size * (label.lineHeight ?? 1.25);
+  const w = Math.abs(host.width) * f - LABEL_PAD * 2, h = (Math.abs(host.height) - LABEL_PAD * 2) * f;
+  if (!(size > 0 && height > 0 && w >= 1 && h >= 1 && text.length * size * 0.95 <= w && height <= h)) return false;
+  const hand = fontKind(label.fontFamily) === "hand";
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c < 32 || c > 126 || (hand && c === 87)) return false;
+  }
+  return true;
+}
+
+/**
+ * A box that holds an unstyled label in an unrotated host however its text wraps, without wrapping it: a line is no
+ * wider than its room (or one glyph, at most 1.2 em) and holds at least one character. Null when that isn't certain.
+ */
+export function largestLabelBox(label, host) {
+  const size = label.fontSize, lh = label.lineHeight ?? 1.25;
+  if (typeof label.text !== "string" || !(size > 0 && lh > 0) || label.customData?.textStyle || label.customData?.style) return null;
+  const area = labelArea(host);
+  const spillX = Math.max(0, size * 1.2 - area.w), spillY = Math.max(0, (label.text.length + 1) * size * lh - area.h);
+  return { x: area.x - spillX, y: area.y - spillY, width: area.w + spillX * 2, height: area.h + spillY * 2 };
 }
 
 /** Usable padded label area inside a shape host (unrotated scene coords). */

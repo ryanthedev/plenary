@@ -64,6 +64,31 @@ function liveElements(input) {
   return raw.filter(e => e && !e.isDeleted);
 }
 
+/**
+ * Index boxes for the question "is there one at this point?": sorted by left edge, each with the furthest right edge up
+ * to it, so a lookup stops as soon as nothing further left can reach the point.
+ * @param {{ x: number, y: number, w: number, h: number }[]} boxes
+ * @returns {(x: number, y: number) => boolean}
+ */
+function boxLookup(boxes) {
+  const sorted = boxes.filter(b => Number.isFinite(b.x) && !Number.isNaN(b.w)).sort((a, b) => a.x - b.x);
+  const reach = [];
+  for (const b of sorted) reach.push(Math.max(reach[reach.length - 1] ?? -Infinity, b.x + b.w));
+  return (x, y) => {
+    let lo = 0, hi = sorted.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (sorted[mid].x <= x) lo = mid + 1;
+      else hi = mid;
+    }
+    for (let i = lo - 1; i >= 0 && reach[i] >= x; i--) {
+      const b = sorted[i];
+      if (x <= b.x + b.w && y >= b.y && y <= b.y + b.h) return true;
+    }
+    return false;
+  };
+}
+
 /** Build a fast lookup of `containerId -> bound text element`. */
 function labelsByContainer(els) {
   /** @type {Map<string, any>} */
@@ -182,7 +207,7 @@ export function checkBoardLayout(boardInput, notesInput = null, { minOverlapPx =
   const nLabels = labelsByContainer(nEls);
 
   const bById = new Map(bEls.map(e => [e.id, e]));
-  const docShim = { get: id => bById.get(id) ?? null };
+  const docShim = { get: id => bById.get(id) ?? null, visible: () => bEls };   // elbows route around what is visible
 
   const boardShapes = bEls.filter(e => (isShape(e) && e.type !== "frame") || isMedia(e)).map(e => ({ el: e, box: bbox(e) }));
   const boardFrames = bEls.filter(e => e.type === "frame").map(e => ({ el: e, box: bbox(e) }));
@@ -446,7 +471,11 @@ export function checkBoardLayout(boardInput, notesInput = null, { minOverlapPx =
       }
       return best;
     };
+    /** @type {Map<any, { w: number, h: number, fontSize: number }>} both checks below need every text's size */
+    const measures = new Map();
     const measureStandaloneText = el => {
+      const known = measures.get(el);
+      if (known) return known;
       const lines = String(el.text ?? "").split("\n");
       const fontSize = Number.isFinite(el.fontSize) && el.fontSize > 0 ? el.fontSize : 20;
       const fontFamily = el.fontFamily ?? 2;
@@ -456,7 +485,9 @@ export function checkBoardLayout(boardInput, notesInput = null, { minOverlapPx =
         const w = textWidth(line, fontSize, fontFamily);
         if (w > maxW) maxW = w;
       }
-      return { w: maxW, h: lines.length * fontSize * lineHeight, fontSize };
+      const measured = { w: maxW, h: lines.length * fontSize * lineHeight, fontSize };
+      measures.set(el, measured);
+      return measured;
     };
     const standaloneContainer = (el, measured) => {
       const tx = Number.isFinite(el.x) ? el.x : 0;
@@ -524,6 +555,7 @@ export function checkBoardLayout(boardInput, notesInput = null, { minOverlapPx =
     const isDefaultInk = c => !c || (typeof c === "string" && DEFAULT_INKS.has(c.toLowerCase()));
     const rawDarkInk = c => (!c ? DEFAULT_STROKE : c.toLowerCase() === "black" ? "#000000" : c);
 
+    const isOverMedia = boxLookup(boardShapes.filter(s => isMedia(s.el)).map(s => s.box));
     for (const e of bEls) {
       if (e.type !== "text" || typeof e.text !== "string" || !e.text.trim()) continue;
       let startContainer = null;
@@ -541,8 +573,7 @@ export function checkBoardLayout(boardInput, notesInput = null, { minOverlapPx =
         const measured = measureStandaloneText(e);
         const tx = Number.isFinite(e.x) ? e.x : 0;
         const ty = Number.isFinite(e.y) ? e.y : 0;
-        const overMedia = boardShapes.some(s => isMedia(s.el) && (pointInBox(tx, ty, s.box) || pointInBox(tx + measured.w / 2, ty + measured.h / 2, s.box)));
-        if (overMedia) continue;
+        if (isOverMedia(tx, ty) || isOverMedia(tx + measured.w / 2, ty + measured.h / 2)) continue;
       }
 
       // Blend enclosing solid fills from outermost down to the board background

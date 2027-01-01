@@ -18,6 +18,11 @@ import { makeElement, clone, emptyScene } from "../packages/core/model.js";
 import { paintScene } from "../packages/core/render.js";
 import { hitTest, hits, outlineDistance, bbox, bindingAt } from "../packages/core/geometry.js";
 import { SpatialIndex } from "../packages/core/spatial.js";
+import { layoutChanges } from "../packages/core/auto-layout.js";
+import { checkBoardLayout } from "../packages/core/layout-check.js";
+import { validateUiAst, resolveUiAst, mergeUiAst, buildChildrenMap } from "../packages/core/ui-ast.js";
+import { emitHtmlCss, emitReactTailwind } from "../packages/core/ui-ast-emit.js";
+import { generateNKeysBetween } from "../packages/core/fractional-index.js";
 import { Room, snapshotOf } from "../packages/protocol/room.js";
 import { Replica } from "../packages/protocol/replica.js";
 import { MemoryLog } from "../packages/protocol/ports.js";
@@ -27,6 +32,7 @@ import { presenceCoalescer } from "../packages/protocol/presence.js";
 import { createPresence } from "../web/core/collab/presence-model.js";
 
 const REPO_ROOT = fileURLToPath(new URL("..", import.meta.url));
+const BASELINE_PATH = join(REPO_ROOT, "docs/benchmarks/baseline-3f726f3.json");
 const BUDGET_60HZ_MS = 16.67;
 const BUDGET_120HZ_MS = 8.33;
 const LIGHT_THEME = { bg: "#ffffff", fg: "#1e1e1e", dim: "#868e96", accent: "#1971c2" };
@@ -793,7 +799,7 @@ function benchHotspotsAndMemory(quick) {
   runGc();
   const heapIdxAfter = process.memoryUsage().heapUsed;
   const spatialIndexBytes = Math.max(0, Math.round((heapIdxAfter - heapIdxBefore) / idxCopies));
-  const spatialCellCount = heldIndexes[0].cells.size;
+  const spatialCellCount = heldIndexes[0].cellCount;
   heldIndexes.length = 0;
 
   const { elements: els25k, worldSpan: span25k } = generateBoardElements(25_000, 9999);
@@ -835,6 +841,218 @@ function benchHotspotsAndMemory(quick) {
   };
 }
 
+// ── Section 5: Styled UI boards, UI-AST, Auto-layout & Layout Check ─────────
+
+const STAMP = { version: 1, versionNonce: 1, updated: 1_700_000_000_000 };
+
+/**
+ * A UI mock board: `frames` clipping frames nested four deep, each holding a shadowed card, a gradient button and
+ * default-ink text (three styled elements per frame). All of it is on screen in STYLED_VIEW.
+ */
+function generateStyledBoard(frames) {
+  const elements = [];
+  const DEPTH = 4, COLS = 10;
+  let z = 0;
+  const add = (type, fields, customData) => {
+    const n = elements.length + 1;
+    elements.push(makeElement(type, { ...STAMP, seed: n, roughness: 0, ...fields, customData: { layer: "base", z: z++, ...customData } }));
+  };
+  for (let i = 0; i < frames; i++) {
+    const group = Math.floor(i / DEPTH), level = i % DEPTH;
+    const x = (group % COLS) * 250 + level * 8, y = Math.floor(group / COLS) * 310 + level * 74;
+    const w = 236 - level * 16, h = 300 - level * 76;
+    add("frame", {
+      id: `frame-${i}`, name: `Panel ${i}`, x, y, width: w, height: h, frameId: level ? `frame-${i - 1}` : null,
+      backgroundColor: level % 2 ? "#f1f3f5" : "#ffffff",
+    }, { frame: { clipsContent: true }, style: { radii: [8, 8, 8, 8] } });
+    add("rectangle", {
+      id: `card-${i}`, x: x + 6, y: y + 6, width: w - 12, height: 30, frameId: `frame-${i}`,
+      backgroundColor: FILLS[1 + (i % 5)], strokeColor: "transparent",
+    }, { style: { radii: [6, 6, 6, 6], shadows: [{ color: "#000000", x: 0, y: 2, blur: 6, spread: 0, opacity: 0.2 }] } });
+    add("rectangle", {
+      id: `button-${i}`, x: x + 6, y: y + 42, width: 72, height: 24, frameId: `frame-${i}`, strokeColor: "#1971c2",
+    }, { style: { radii: [4, 4, 4, 4], fill: { type: "linear", angle: 90, stops: [{ offset: 0, color: "#a5d8ff" }, { offset: 1, color: "#d0ebff" }] } } });
+    add("text", {
+      id: `text-${i}`, x: x + 12, y: y + 12, width: 120, height: 18, frameId: `frame-${i}`,
+      text: `Panel title ${i}`, originalText: `Panel title ${i}`, fontSize: 14, fontFamily: 2,
+    }, { textStyle: { weight: 600 } });
+  }
+  return elements;
+}
+const STYLED_VIEW = { x: 0, y: 0, scale: 0.5 };
+
+function benchStyledPaint(quick) {
+  const frames = 200;
+  const elements = generateStyledBoard(frames);
+  const styledElements = elements.length - frames;
+  let displayItems = 0;
+  const cold = measure(quick ? 1 : 5, quick ? 4 : 40, (_i, _w, doc) => {
+    displayItems = paintScene(doc, STYLED_VIEW, LIGHT_THEME, { clip: VIEWPORT }).length;
+  }, { beforeEach: () => new Doc({ elements: elements.map(el => ({ ...el })) }) });
+  const doc = new Doc({ elements });
+  let visitedSum = 0;
+  const iters = quick ? 8 : 100;
+  const warm = measure(quick ? 2 : 10, iters, (i, isWarmup) => {
+    const stats = {};
+    paintScene(doc, { x: -(i % 12) * 3, y: -((i * 7) % 12) * 3, scale: STYLED_VIEW.scale }, LIGHT_THEME, { clip: VIEWPORT, stats });
+    if (!isWarmup) visitedSum += stats.visited ?? 0;
+  });
+  const budget = s => ({ hz60: s.p95 <= BUDGET_60HZ_MS, hz120: s.p95 <= BUDGET_120HZ_MS });
+  return {
+    styledElements, clippingFrames: frames, displayItems, avgVisited: Math.round(visitedSum / iters),
+    coldPaint: cold, warmPan: warm, budgets: { coldPaint: budget(cold), warmPan: budget(warm) },
+  };
+}
+
+/** A valid UI-AST of exactly `count` nodes: an artboard of sections of cards, with a component instance every 25 nodes. */
+function generateUiAst(count) {
+  const keys = generateNKeysBetween(null, null, count);
+  /** @type {Record<string, any>} */
+  const nodes = { root: { id: "root", type: "artboard", parentId: null, orderKey: keys[0], layout: { direction: "column", gap: 16, padding: 24 } } };
+  const leaf = (/** @type {number} */ i) => [
+    { type: "text", text: `Label ${i} & more`, props: { tag: "span" }, style: { color: "#18181b", typography: { size: 14, weight: 500, lineHeight: 1.4 } } },
+    { type: "button", text: `Action ${i}`, layout: { padding: { top: 8, right: 12, bottom: 8, left: 12 } }, style: { fill: "var(--accent, #2563eb)", color: "#ffffff", radius: 6 } },
+    { type: "badge", text: "New", style: { background: "#dcfce7", color: "#166534", radius: 999 } },
+    { type: "input", props: { placeholder: "Search", inputType: "search" }, layout: { width: "fill" }, style: { border: { width: 1, color: "#d4d4d8" } } },
+    { type: "icon", props: { path: "M4 12h16M12 4v16", size: 16 } },
+  ][i % 5];
+  let section = "root", card = "root";
+  for (let i = 1; i < count; i++) {
+    const id = `n${i}`, orderKey = keys[i];
+    if (i % 50 === 1) {
+      section = card = id;
+      nodes[id] = { id, type: "box", parentId: "root", orderKey, props: { tag: "section" }, layout: { direction: "row", wrap: true, gap: 12, width: "fill" } };
+    } else if (i % 10 === 2) {
+      card = id;
+      nodes[id] = {
+        id, type: "box", parentId: section, orderKey, layout: { direction: "column", gap: 8, padding: 16, width: { mode: "fixed", value: 280 } },
+        style: { fill: "#ffffff", radius: 12, border: { width: 1, color: "#e4e4e7" }, shadows: [{ x: 0, y: 2, blur: 8, spread: 0, color: "rgba(0,0,0,0.08)" }] },
+      };
+    } else if (i % 25 === 0) {
+      nodes[id] = { id, type: "instance", parentId: card, orderKey, componentId: "chip", variant: i % 2 ? "default" : "active", overrides: { label: { text: `Chip ${i}` } } };
+    } else {
+      nodes[id] = { id, parentId: card, orderKey, ...leaf(i) };
+    }
+  }
+  const chip = {
+    id: "chip", name: "Chip", rootId: "chip-root", defaultVariant: "default",
+    variants: { default: {}, active: { "chip-root": { style: { fill: "#dbeafe" } } } },
+    nodes: {
+      "chip-root": { id: "chip-root", type: "box", parentId: null, orderKey: keys[0], layout: { direction: "row", gap: 4 }, style: { fill: "#f4f4f5", radius: 999 } },
+      "chip-icon": { id: "chip-icon", type: "icon", parentId: "chip-root", orderKey: keys[1], props: { path: "M5 12l5 5L20 7", size: 12 } },
+      "chip-label": { id: "chip-label", type: "text", slot: "label", parentId: "chip-root", orderKey: keys[2], text: "Chip", style: { typography: { size: 12 } } },
+    },
+  };
+  return { schema: "ui-ast-v1", rootId: "root", width: 1280, height: 2400, tokens: { "--accent": "#2563eb", "--gap": "16px" }, components: { chip }, nodes };
+}
+
+/** `ast` with every `every`th text edited by `actor`: one side of a three-way merge. */
+function editUiAst(ast, every, actor, lamport) {
+  const next = clone(ast);
+  Object.values(next.nodes).forEach((node, i) => {
+    if (i % every || node.text === undefined) return;
+    node.text += ` (${actor})`;
+    node.provenance = { lastEditedBy: actor, lamport, peer: actor };
+  });
+  return next;
+}
+
+function benchUiAst(quick) {
+  return [50, 200, 500].map(nodes => {
+    const ast = /** @type {any} */ (generateUiAst(nodes));
+    const check = validateUiAst(ast);
+    if (!check.ok || Object.keys(ast.nodes).length !== nodes) throw new Error(`Invalid UI-AST benchmark input: ${check.errors.join("; ")}`);
+    const local = editUiAst(ast, 3, "human", 2), remote = editUiAst(ast, 4, "ai", 3);
+    const run = fn => measure(quick ? 2 : 20, quick ? 5 : 100, fn);
+    const operations = {
+      validateUiAst: run(() => { validateUiAst(ast); }),
+      resolveUiAst: run(() => { resolveUiAst(ast); }),
+      mergeUiAst: run(() => { mergeUiAst(ast, local, remote); }),
+      emitHtmlCss: run(() => { emitHtmlCss(ast); }),
+      emitReactTailwind: run(() => { emitReactTailwind(ast); }),
+      buildChildrenMap: run(() => { buildChildrenMap(ast.nodes); }),
+    };
+    return { nodes, operations };
+  });
+}
+
+/** `frames` auto-layout frames in a tree three wide, each holding three boxes, sized by their content. */
+function generateAutoLayoutBoard(frames) {
+  const elements = [];
+  const order = i => ({ layoutChild: { order: i, sizing: { w: "hug", h: "hug" } } });
+  for (let i = 0; i < frames; i++) {
+    const frameId = i ? `layout-${Math.floor((i - 1) / 3)}` : null;
+    elements.push(makeElement("frame", {
+      ...STAMP, id: `layout-${i}`, width: 200, height: 120, seed: i + 1, frameId,
+      customData: { z: i * 4, autoLayout: { dir: i % 2 ? "row" : "column", gap: 8, pad: [8, 8, 8, 8] }, ...order(10 + i) },
+    }));
+    for (let k = 0; k < 3; k++) elements.push(makeElement("rectangle", {
+      ...STAMP, id: `layout-${i}-${k}`, width: 40 + k * 10, height: 24, seed: i * 4 + k + 2, frameId: `layout-${i}`, customData: { z: i * 4 + k + 1, layoutChild: { order: k } },
+    }));
+  }
+  return elements;
+}
+
+function benchLayoutChanges(quick) {
+  return [50, 200].map(frames => {
+    const doc = new Doc({ elements: generateAutoLayoutBoard(frames) });
+    const settle = ids => {
+      const changed = layoutChanges(doc, ids, null).map(el => ({ ...el, version: el.version + 1 }));
+      doc.apply({ elements: changed }, { force: true });
+      return changed.length;
+    };
+    settle(new Set(["layout-0"]));
+    const id = `layout-${frames - 1}-0`, ids = new Set([id]);
+    let changed = 0;
+    // Each sample solves the layout after one leaf was resized; the edit and the applied result are outside the timer.
+    const latencyMs = measure(quick ? 2 : 20, quick ? 6 : 100, () => { changed = layoutChanges(doc, ids, null).length; }, {
+      beforeEach: i => {
+        const el = clone(doc.get(id));
+        el.width = i % 2 ? 40 : 64; el.version++;
+        doc.apply({ elements: [el] }, { force: true });
+      },
+      afterEach: () => { settle(ids); },
+    });
+    return { frames, elements: frames * 4, changed, latencyMs };
+  });
+}
+
+/** A UI mock of exactly 200 elements: screens of cards, labels, buttons and pictures, with a few real clashes. */
+function generateMockBoard() {
+  const elements = [];
+  const add = (type, fields) => elements.push(makeElement(type, { ...STAMP, id: `mock-${elements.length}`, seed: elements.length + 1, ...fields }));
+  for (let s = 0; s < 10; s++) {
+    const x = s * 500;
+    add("frame", { x, y: 0, width: 390, height: 844, name: `Screen ${s}` });
+    add("image", { x: x + 16, y: 16, width: 358, height: 90 });
+    for (let c = 0; c < 6; c++) {
+      const y = 120 + c * 118;
+      add("rectangle", { x: x + 16, y, width: 358, height: 106, backgroundColor: c % 2 ? "#ffffff" : "#1e1e1e" });
+      add("text", { x: x + 28, y: y + 10, width: 200, height: 20, text: `Card title ${s}-${c}`, fontSize: 16, fontFamily: 2 });
+      add("text", { x: x + 28, y: y + 40, width: 300, height: 20, text: c === 5 ? "A description far too long to fit inside the card it was put in" : "Short description", fontSize: 14, fontFamily: 2, strokeColor: "#868e96" });
+    }
+  }
+  return elements;
+}
+
+function benchLayoutCheck(quick) {
+  const elements = generateMockBoard();
+  let clashes = 0;
+  const latencyMs = measure(quick ? 2 : 20, quick ? 5 : 100, () => {
+    clashes = checkBoardLayout(elements, null, { mode: "ui-mock", maxClashes: 1000 }).clashes.length;
+  });
+  return { elements: elements.length, mode: "ui-mock", clashes, latencyMs };
+}
+
+function benchUiPipelines(quick) {
+  return {
+    styledPaint: benchStyledPaint(quick),
+    uiAst: benchUiAst(quick),
+    layoutChanges: benchLayoutChanges(quick),
+    layoutCheck: benchLayoutCheck(quick),
+  };
+}
+
 // ── Runner & Markdown Report Formatter ──────────────────────────────────────
 
 function runGc() {
@@ -851,6 +1069,7 @@ export function runBenchmarks({ quick = false } = {}) {
   const protocolSnapshot = benchProtocolAndSnapshot(quick);
   const presence = benchPresence(quick);
   const hotspots = benchHotspotsAndMemory(quick);
+  const uiPipelines = benchUiPipelines(quick);
 
   const totalDurationMs = Number((performance.now() - startedAt).toFixed(1));
   runGc();
@@ -875,6 +1094,7 @@ export function runBenchmarks({ quick = false } = {}) {
     protocolSnapshot,
     presence,
     hotspots,
+    uiPipelines,
   };
 }
 
@@ -896,7 +1116,105 @@ function fmtP99Ms(stats) {
 
 const badge = ok => (ok ? "PASS" : "FAIL");
 
-export function formatMarkdown(report) {
+/** One of the optimization goals: how many times faster than the baseline an operation should be at p50. */
+const GOALS = { boundArrows: 5, styledPaint: 5, uiAst: 10 };
+const EMITTER_P50_GOAL_MS = 5;
+
+const UI_COLUMNS = ["| n | p50 | p95 | p99 | min | max | mean |", "| ---: | ---: | ---: | ---: | ---: | ---: | ---: |"];
+const statCells = s => `${s.n} | ${fmtMs(s.p50)} | ${fmtMs(s.p95)} | ${fmtP99Ms(s)} | ${fmtMs(s.min)} | ${fmtMs(s.max)} | ${fmtMs(s.mean)}`;
+
+function formatUiPipelines({ styledPaint, uiAst, layoutChanges: layouts, layoutCheck }) {
+  const lines = [
+    "", "---", "", "## 5. Styled Paint, UI-AST & Layout Pipelines", "",
+    "### Styled & Clipped Paint", "",
+    `\`paintScene\` with **${styledPaint.styledElements} styled elements** (gradients, shadows, borders, corner radii, text) in **${styledPaint.clippingFrames} nested clipping frames**: ${styledPaint.displayItems.toLocaleString("en-US")} display items, ~${styledPaint.avgVisited} elements visited per pan. Verdicts are at **p95**.`, "",
+    `| Operation ${UI_COLUMNS[0]} 60 Hz (16.67 ms) | 120 Hz (8.33 ms) |`, `| :--- ${UI_COLUMNS[1]} :---: | :---: |`,
+    `| Cold paint (fresh Doc) | ${statCells(styledPaint.coldPaint)} | ${badge(styledPaint.budgets.coldPaint.hz60)} | ${badge(styledPaint.budgets.coldPaint.hz120)} |`,
+    `| Warm pan | ${statCells(styledPaint.warmPan)} | ${badge(styledPaint.budgets.warmPan.hz60)} | ${badge(styledPaint.budgets.warmPan.hz120)} |`,
+    "", "### UI-AST Operations", "",
+    `Goals at 500 nodes: every operation within ${BUDGET_120HZ_MS} ms at p95, and both emitters under ${EMITTER_P50_GOAL_MS} ms at p50.`, "",
+    `| Nodes | Operation ${UI_COLUMNS[0]} 120 Hz (8.33 ms) |`, `| ---: | :--- ${UI_COLUMNS[1]} :---: |`,
+  ];
+  for (const { nodes, operations } of uiAst) for (const [name, s] of Object.entries(operations)) {
+    lines.push(`| ${nodes} | \`${name}\` | ${statCells(s)} | ${badge(s.p95 <= BUDGET_120HZ_MS)} |`);
+  }
+  lines.push(
+    "", "### Layout", "",
+    `| Workload | Scale ${UI_COLUMNS[0]} Result |`, `| :--- | :--- ${UI_COLUMNS[1]} :--- |`,
+    ...layouts.map(l => `| \`layoutChanges\` | ${l.frames} nested frames (${l.elements} els) | ${statCells(l.latencyMs)} | ${l.changed} changed |`),
+    `| \`checkBoardLayout\` (\`${layoutCheck.mode}\`) | ${layoutCheck.elements} els | ${statCells(layoutCheck.latencyMs)} | ${layoutCheck.clashes} clashes |`,
+  );
+  return lines;
+}
+
+/** Every absolute target of sections 1 and 5 that this run missed, in words. */
+function missedTargets({ renderSpatial, uiPipelines }) {
+  const missed = [];
+  const within = (name, s, pct, limit) => { if (s[pct] > limit) missed.push(`${name}: ${pct} ${fmtMs(s[pct])} > ${limit} ms`); };
+  for (const r of renderSpatial) {
+    const scale = `${r.elements.toLocaleString("en-US")} elements`;
+    within(`Cold paint, ${scale}`, r.coldPaint, "p95", BUDGET_120HZ_MS);
+    within(`Warm pan/zoom, ${scale}`, r.warmPanZoom, "p95", BUDGET_120HZ_MS);
+    within(`1-element edit repaint, ${scale}`, r.editRepaint, "p95", BUDGET_120HZ_MS);
+  }
+  within("Styled cold paint", uiPipelines.styledPaint.coldPaint, "p95", BUDGET_120HZ_MS);
+  within("Styled warm pan", uiPipelines.styledPaint.warmPan, "p95", BUDGET_120HZ_MS);
+  const { nodes, operations } = uiPipelines.uiAst[uiPipelines.uiAst.length - 1];
+  for (const [name, s] of Object.entries(operations)) {
+    within(`\`${name}\`, ${nodes} nodes`, s, "p95", BUDGET_120HZ_MS);
+    if (name.startsWith("emit")) within(`\`${name}\`, ${nodes} nodes`, s, "p50", EMITTER_P50_GOAL_MS);
+  }
+  return missed;
+}
+
+function readBaseline() {
+  return existsSync(BASELINE_PATH) ? JSON.parse(readFileSync(BASELINE_PATH, "utf8")) : null;
+}
+
+/** Workloads in both runs, with the speedup each was meant to get (null: none was set). */
+function comparisons(before, after) {
+  const rows = [];
+  const add = (name, goal, b, a) => { if (b && a) rows.push({ name, goal, before: b, after: a, speedup: a.p50 > 0 ? b.p50 / a.p50 : Infinity }); };
+  for (const r of after.renderSpatial) {
+    const b = before.renderSpatial.find(x => x.elements === r.elements), scale = `${r.elements.toLocaleString("en-US")} elements`;
+    add(`Cold paint, ${scale}`, null, b?.coldPaint, r.coldPaint);
+    add(`Warm pan/zoom with bound arrows, ${scale}`, GOALS.boundArrows, b?.warmPanZoom, r.warmPanZoom);
+    add(`1-element edit repaint, ${scale}`, null, b?.editRepaint, r.editRepaint);
+  }
+  const was = before.uiPipelines, now = after.uiPipelines;
+  add("Styled cold paint", GOALS.styledPaint, was.styledPaint.coldPaint, now.styledPaint.coldPaint);
+  add("Styled warm pan", GOALS.styledPaint, was.styledPaint.warmPan, now.styledPaint.warmPan);
+  const largest = now.uiAst[now.uiAst.length - 1], b = was.uiAst.find(x => x.nodes === largest.nodes);
+  for (const [name, s] of Object.entries(largest.operations)) add(`\`${name}\`, ${largest.nodes} nodes`, GOALS.uiAst, b?.operations[name], s);
+  for (const l of now.layoutChanges) add(`\`layoutChanges\`, ${l.frames} frames`, null, was.layoutChanges.find(x => x.frames === l.frames)?.latencyMs, l.latencyMs);
+  add(`\`checkBoardLayout\`, ${now.layoutCheck.elements} elements`, null, was.layoutCheck.latencyMs, now.layoutCheck.latencyMs);
+  return rows;
+}
+
+function formatComparison(report, baseline) {
+  const lines = ["", "---", "", "## 6. Before & After", ""];
+  const missed = missedTargets(report);
+  if (!baseline) lines.push("No baseline run to compare with.");
+  else {
+    const differs = ["platform", "arch", "cpuModel", "bunVersion", "mode"].filter(k => baseline.meta[k] !== report.meta[k]);
+    if (differs.length) lines.push(`Not compared with the baseline of \`${baseline.revision}\`: this run differs in ${differs.join(", ")}.`);
+    else {
+      lines.push(
+        `Baseline: revision \`${baseline.revision}\`, measured \`${baseline.meta.timestamp}\` with this same script and fixtures, CPU model and Bun version (\`docs/benchmarks/baseline-3f726f3.json\`). ${baseline.note}`, "",
+        "| Workload | Before p50 / p95 | After p50 / p95 | Speedup (p50) | Goal | Verdict |", "| :--- | ---: | ---: | ---: | ---: | :---: |",
+      );
+      for (const c of comparisons(baseline, report)) {
+        const met = c.goal === null || c.speedup >= c.goal;
+        lines.push(`| ${c.name} | ${fmtMs(c.before.p50)} / ${fmtMs(c.before.p95)} | ${fmtMs(c.after.p50)} / ${fmtMs(c.after.p95)} | **${c.speedup.toFixed(1)}×** | ${c.goal === null ? "—" : `${c.goal}×`} | ${c.goal === null ? "—" : met ? "MET" : "MISSED"} |`);
+        if (!met) missed.push(`${c.name}: ${c.speedup.toFixed(1)}× faster, goal ${c.goal}×`);
+      }
+    }
+  }
+  lines.push("", "### Missed Targets", "", ...(missed.length ? missed.map(m => `- ${m}`) : ["None."]));
+  return lines;
+}
+
+export function formatMarkdown(report, baseline = readBaseline()) {
   const { meta, renderSpatial, protocolSnapshot, presence, hotspots } = report;
   const r10k = renderSpatial.find(r => r.elements === 10_000) ?? renderSpatial[0];
   const r25k = renderSpatial.find(r => r.elements === 25_000) ?? renderSpatial[renderSpatial.length - 1];
@@ -955,7 +1273,7 @@ export function formatMarkdown(report) {
 
   lines.push(
     "",
-    "> **Note on 25,000-element 1-element edit repaint**: `Doc.apply()` patches in-place edits directly into `doc._sorted` and records a bounded dirty-edit log, letting `SpatialIndex` update only the modified element (and any bound container labels) instead of rebuilding all 25,000 elements. Single-edit repaints now track warm pan/zoom latency and stay well inside the 120 Hz budget.",
+    "> **Note on 25,000-element 1-element edit repaint**: `Doc.apply()` patches in-place edits directly into `doc._sorted` and records a bounded dirty-edit log, letting `SpatialIndex` update only the modified element (with the labels and arrows bound to it, and any elbow routes it may block) instead of rebuilding all 25,000 elements. Single-edit repaints now track warm pan/zoom latency and stay well inside the 120 Hz budget.",
     "",
     "### Spatial `hitTest` vs Linear Scan",
     "",
@@ -1038,6 +1356,8 @@ export function formatMarkdown(report) {
       `- **25,000-element 1-edit repaint heap allocation (uncollected delta / op across ${hotspots.memory.editRepaint25kIters} edits)**: **${fmtBytes(hotspots.memory.editRepaint25kHeapBytesPerOp)}**`,
     );
   }
+
+  if (report.uiPipelines) lines.push(...formatUiPipelines(report.uiPipelines), ...formatComparison(report, baseline));
 
   lines.push(
     "",

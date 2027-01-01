@@ -84,8 +84,9 @@ export function rotate(p, c, a) {
 export const angleOf = el => (isLinear(el) ? 0 : el.angle || 0);
 export const centerOf = el => center(bbox(el));
 // A scene point in the element's own unrotated frame.
-export const toLocal = (el, p) => rotate(p, centerOf(el), -angleOf(el));
-export const toWorld = (el, p) => rotate(p, centerOf(el), angleOf(el));
+// (Most are not turned: then there is no center to work out.)
+export const toLocal = (el, p) => (angleOf(el) ? rotate(p, centerOf(el), -angleOf(el)) : { x: p.x, y: p.y });
+export const toWorld = (el, p) => (angleOf(el) ? rotate(p, centerOf(el), angleOf(el)) : { x: p.x, y: p.y });
 
 // The four corners of the element's box, rotated.
 export function corners(el) {
@@ -632,6 +633,23 @@ export function edgePoint(el, tx, ty, gap = 6) {
   return [c.x + dx * t + (dx / len) * gap, c.y + dy * t + (dy / len) * gap];
 }
 
+/** What an elbow must route around: anything a line can bind to, but not frames, which hold the line. */
+export const isObstacle = el => bindable(el) && el.type !== "frame";
+
+/** @type {WeakMap<object, { rev: number, els: any[], shapes: any[], boxes: any[] }>} */
+const obstacleCache = new WeakMap();
+
+// The boxes of every obstacle but the two end shapes. Boxes are measured once per revision, not once per elbow.
+function obstacleBoxes(doc, start, end) {
+  const els = doc.visible();
+  let memo = obstacleCache.get(doc);
+  if (!memo || memo.rev !== doc.rev || memo.els !== els) {
+    const shapes = els.filter(isObstacle);
+    obstacleCache.set(doc, memo = { rev: doc.rev, els, shapes, boxes: shapes.map(o => bounds(o)) });
+  }
+  return memo.boxes.filter((_, i) => memo.shapes[i] !== start && memo.shapes[i] !== end);
+}
+
 // Absolute points of a linear element, with bound ends snapped to their
 // shapes' outlines. Agents set only startBinding/endBinding; this does the rest.
 export function resolvedPoints(doc, el) {
@@ -651,7 +669,7 @@ export function resolvedPoints(doc, el) {
       const side = worldSide(shape, binding?.side);
       return side ? { box, side } : { box };
     };
-    const obstacles = doc.visible().filter(o => bindable(o) && o.type !== "frame" && o !== s && o !== e).map(bounds);
+    const obstacles = obstacleBoxes(doc, s, e);
     const fromEnd = elbowEnd(s, el.startBinding, pts[0]);
     const toEnd = elbowEnd(e, el.endBinding, pts[pts.length - 1]);
     const r = elbowRoute(fromEnd, toEnd, el.startBinding?.gap ?? el.endBinding?.gap ?? 6, obstacles);
@@ -799,19 +817,17 @@ export function fileScene(doc, scene) {
 }
 
 export function labelBox(doc, label, host) {
-  const lh = label.lineHeight ?? 1.25;
+  const lh = label.lineHeight ?? 1.25, size = label.fontSize;
   const style = nativeTextStyleOf(label);
-  if (isLinear(host)) {
-    const m = labelAnchor(doc, host); if (!m) return null;
-    const lines = String(label.text ?? "").split("\n");
-    const width = Math.max(1, ...lines.map(l => textSize(l, label.fontSize, lh, label.fontFamily, style).w));
-    const height = lines.length * label.fontSize * lh;
-    return { x: m[0] - width / 2, y: m[1] - height / 2, width, height };
-  }
+  const linear = isLinear(host);
+  const m = linear ? labelAnchor(doc, host) : null;
+  if (linear && !m) return null;
+  const lines = linear ? String(label.text ?? "").split("\n") : labelLines(label, host, style);
+  let width = Math.max(1, size * 0.5);
+  for (let i = 0; i < lines.length; i++) width = Math.max(width, textWidth(lines[i], size, label.fontFamily, style));
+  const height = lines.length * size * lh;
+  if (linear) return { x: m[0] - width / 2, y: m[1] - height / 2, width, height };
   const area = labelArea(host);
-  const lines = labelLines(label, host, style);
-  const width = Math.max(1, ...lines.map(l => textSize(l, label.fontSize, lh, label.fontFamily, style).w));
-  const height = lines.length * label.fontSize * lh;
   const align = label.textAlign === "left" || label.textAlign === "right" ? label.textAlign : "center";
   const vAlign = label.verticalAlign === "top" || label.verticalAlign === "bottom" ? label.verticalAlign : "middle";
   const x = align === "left" ? area.x : align === "right" ? area.x + area.w - width : area.x + (area.w - width) / 2;

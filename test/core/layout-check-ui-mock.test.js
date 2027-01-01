@@ -247,3 +247,24 @@ describe("checkBoardLayout ui-mock mobile touch targets (B8)", () => {
     expect(report.clashes.some(c => c.kind === "touch-target" && c.ids[0] === "b1")).toBe(true);
   });
 });
+
+describe("checkBoardLayout lookups", () => {
+  const text = (/** @type {string} */ id, /** @type {number} */ x, /** @type {number} */ y) => makeElement("text", { id, x, y, width: 60, height: 20, text: "Caption", fontSize: 16, fontFamily: 2, strokeColor: "#999999" });
+  const contrast = (/** @type {any[]} */ els) => checkBoardLayout(els, [], { mode: "ui-mock", maxClashes: 1000 }).clashes.filter(c => c.kind === "contrast").flatMap(c => c.ids);
+
+  test("text is over a picture when its corner or its middle is, whichever picture that is", () => {
+    const image = (/** @type {string} */ id, /** @type {number} */ x, /** @type {number} */ width) => makeElement("image", { id, x, y: 0, width, height: 100 });
+    // The wide picture starts furthest left and reaches past the small ones that start after it.
+    const pictures = [image("p3", 400, 20), image("wide", 0, 1000), image("p1", 100, 20), image("p2", 300, 20)];
+    const els = [...pictures, text("over", 700, 40), text("edge", 1000, 100), text("middle", -20, 40), text("right", 1001, 40), text("below", 500, 101)];
+    expect(contrast(els).sort()).toEqual(["below", "right"]);
+    expect(contrast(els.toReversed()).sort()).toEqual(["below", "right"]);
+  });
+
+  test("a board with a bound elbow arrow is checked in every mode", () => {
+    const shape = (/** @type {string} */ id, /** @type {number} */ x) => makeElement("rectangle", { id, x, y: 0, width: 80, height: 60 });
+    const els = [shape("a", 0), shape("wall", 200), shape("b", 400),
+      makeElement("arrow", { id: "r", elbowed: true, points: [[0, 0], [9, 9]], startBinding: { elementId: "a", focus: 0, gap: 6 }, endBinding: { elementId: "b", focus: 0, gap: 6 } })];
+    for (const mode of /** @type {const} */ (["diagram", "ui-mock", "auto"])) expect(checkBoardLayout(els, [], { mode }).clashes).toEqual([]);
+  });
+});

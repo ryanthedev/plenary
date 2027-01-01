@@ -24,8 +24,14 @@ export function hexToRgb(hex) {
   return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 };
 }
 
+const HEX6_RE = /^#[0-9a-f]{6}$/i;
+
 // Parse #rgb, #rgba, #rrggbb, or #rrggbbaa (optional leading #, any case) into { r, g, b, a } with a in [0, 1].
 export function hexToRgba(hex) {
+  if (typeof hex === "string" && hex.length === 7 && HEX6_RE.test(hex)) {   // what nearly every color is
+    const n = parseInt(hex.slice(1), 16);
+    return { r: n >> 16, g: (n >> 8) & 255, b: n & 255, a: 1 };
+  }
   const s = String(hex ?? "").trim().toLowerCase();
   const m = /^#?([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/.exec(s);
   if (!m) return null;

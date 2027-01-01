@@ -1,0 +1,1291 @@
+{
+ "from": "3f726f3",
+ "cases": [
+  {
+   "name": "sibling ties",
+   "doc": {
+    "schema": "ui-ast-v1",
+    "rootId": "root",
+    "width": 800,
+    "height": 600,
+    "components": {},
+    "nodes": {
+     "root": {
+      "id": "root",
+      "type": "artboard",
+      "parentId": null,
+      "orderKey": "a0"
+     },
+     "z": {
+      "id": "z",
+      "type": "text",
+      "parentId": "root",
+      "orderKey": "a1",
+      "text": "z"
+     },
+     "B": {
+      "id": "B",
+      "type": "text",
+      "parentId": "root",
+      "orderKey": "a1",
+      "text": "B"
+     },
+     "a": {
+      "id": "a",
+      "type": "text",
+      "parentId": "root",
+      "orderKey": "a1",
+      "text": "a"
+     },
+     "first": {
+      "id": "first",
+      "type": "text",
+      "parentId": "root",
+      "orderKey": "a0",
+      "text": "first"
+     }
+    }
+   },
+   "html": {
+    "html": "<div data-node-id=\"root\" data-node-type=\"artboard\" class=\"ui-node ui-artboard ui-n-root\">\n  <p data-node-id=\"first\" data-node-type=\"text\" class=\"ui-node ui-text ui-n-first\">first</p>\n  <p data-node-id=\"B\" data-node-type=\"text\" class=\"ui-node ui-text ui-n-B\">B</p>\n  <p data-node-id=\"a\" data-node-type=\"text\" class=\"ui-node ui-text ui-n-a\">a</p>\n  <p data-node-id=\"z\" data-node-type=\"text\" class=\"ui-node ui-text ui-n-z\">z</p>\n</div>",
+    "css": "*, *::before, *::after { box-sizing: border-box; }\nhtml, body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, \"Inter\", \"Segoe UI\", Roboto, sans-serif; line-height: 1.4; -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }\n.ui-artboard { font-family: -apple-system, BlinkMacSystemFont, \"Inter\", \"Segoe UI\", Roboto, sans-serif; line-height: 1.4; }\np, h1, h2, h3, h4, h5, h6, hr { margin: 0; }\nbutton, input, textarea, select { font: inherit; color: inherit; margin: 0; }\nbutton.ui-button { border: none; background: transparent; padding: 0; appearance: none; cursor: pointer; }\na.ui-button, .ui-link { color: inherit; text-decoration: none; }\nsvg.ui-icon { display: block; flex-shrink: 0; }\ntable.ui-table { border-collapse: collapse; width: 100%; }\ntable.ui-table th, table.ui-table td { padding: 8px 12px; text-align: left; }\ntable.ui-table[data-striped=\"true\"] tbody tr:nth-child(even) { background: rgba(127,127,127,0.06); }\n\n.ui-node.ui-n-root {\n  display: flex;\n  flex-direction: column;\n  width: 800px;\n  min-height: 600px;\n  position: relative;\n}",
+    "document": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\" />\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" />\n  <title>UI-AST Export</title>\n  <style>\n*, *::before, *::after { box-sizing: border-box; }\nhtml, body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, \"Inter\", \"Segoe UI\", Roboto, sans-serif; line-height: 1.4; -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }\n.ui-artboard { font-family: -apple-system, BlinkMacSystemFont, \"Inter\", \"Segoe UI\", Roboto, sans-serif; line-height: 1.4; }\np, h1, h2, h3, h4, h5, h6, hr { margin: 0; }\nbutton, input, textarea, select { font: inherit; color: inherit; margin: 0; }\nbutton.ui-button { border: none; background: transparent; padding: 0; appearance: none; cursor: pointer; }\na.ui-button, .ui-link { color: inherit; text-decoration: none; }\nsvg.ui-icon { display: block; flex-shrink: 0; }\ntable.ui-table { border-collapse: collapse; width: 100%; }\ntable.ui-table th, table.ui-table td { padding: 8px 12px; text-align: left; }\ntable.ui-table[data-striped=\"true\"] tbody tr:nth-child(even) { background: rgba(127,127,127,0.06); }\n\n.ui-node.ui-n-root {\n  display: flex;\n  flex-direction: column;\n  width: 800px;\n  min-height: 600px;\n  position: relative;\n}\n  </style>\n</head>\n<body>\n<div data-node-id=\"root\" data-node-type=\"artboard\" class=\"ui-node ui-artboard ui-n-root\">\n  <p data-node-id=\"first\" data-node-type=\"text\" class=\"ui-node ui-text ui-n-first\">first</p>\n  <p data-node-id=\"B\" data-node-type=\"text\" class=\"ui-node ui-text ui-n-B\">B</p>\n  <p data-node-id=\"a\" data-node-type=\"text\" class=\"ui-node ui-text ui-n-a\">a</p>\n  <p data-node-id=\"z\" data-node-type=\"text\" class=\"ui-node ui-text ui-n-z\">z</p>\n</div>\n</body>\n</html>"
+   },
+   "react": {
+    "componentName": "GeneratedUi",
+    "jsx": "export function GeneratedUi() {\n  return (\n    <div data-node-id=\"root\" data-node-type=\"artboard\" className=\"flex flex-col w-[800px] min-h-[600px] relative\">\n      <p data-node-id=\"first\" data-node-type=\"text\">first</p>\n      <p data-node-id=\"B\" data-node-type=\"text\">B</p>\n      <p data-node-id=\"a\" data-node-type=\"text\">a</p>\n      <p data-node-id=\"z\" data-node-type=\"text\">z</p>\n    </div>\n  );\n}\n",
+    "css": ""
+   },
+   "resolved": {
+    "schema": "ui-ast-v1",
+    "rootId": "root",
+    "width": 800,
+    "height": 600,
+    "components": {},
+    "nodes": {
+     "B": {
+      "id": "B",
+      "type": "text",
+      "parentId": "root",
+      "orderKey": "a1",
+      "text": "B"
+     },
+     "a": {
+      "id": "a",
+      "type": "text",
+      "parentId": "root",
+      "orderKey": "a1",
+      "text": "a"
+     },
+     "first": {
+      "id": "first",
+      "type": "text",
+      "parentId": "root",
+      "orderKey": "a0",
+      "text": "first"
+     },
+     "root": {
+      "id": "root",
+      "type": "artboard",
+      "parentId": null,
+      "orderKey": "a0"
+     },
+     "z": {
+      "id": "z",
+      "type": "text",
+      "parentId": "root",
+      "orderKey": "a1",
+      "text": "z"
+     }
+    }
+   }
+  },
+  {
+   "name": "deleted nodes",
+   "doc": {
+    "schema": "ui-ast-v1",
+    "rootId": "root",
+    "width": 800,
+    "height": 600,
+    "components": {},
+    "nodes": {
+     "root": {
+      "id": "root",
+      "type": "artboard",
+      "parentId": null,
+      "orderKey": "a0"
+     },
+     "keep": {
+      "id": "keep",
+      "type": "box",
+      "parentId": "root",
+      "orderKey": "a1"
+     },
+     "dead": {
+      "id": "dead",
+      "type": "box",
+      "parentId": "root",
+      "orderKey": "a2",
+      "isDeleted": true
+     },
+     "under-dead": {
+      "id": "under-dead",
+      "type": "text",
+      "parentId": "dead",
+      "orderKey": "a0",
+      "text": "never shown"
+     },
+     "dead-leaf": {
+      "id": "dead-leaf",
+      "type": "text",
+      "parentId": "keep",
+      "orderKey": "a0",
+      "isDeleted": true,
+      "text": "x"
+     },
+     "leaf": {
+      "id": "leaf",
+      "type": "text",
+      "parentId": "keep",
+      "orderKey": "a1",
+      "text": "kept"
+     }
+    }
+   },
+   "html": {
+    "html": "<div data-node-id=\"root\" data-node-type=\"artboard\" class=\"ui-node ui-artboard ui-n-root\">\n  <div data-node-id=\"keep\" data-node-type=\"box\" class=\"ui-node ui-box ui-n-keep\">\n    <p data-node-id=\"leaf\" data-node-type=\"text\" class=\"ui-node ui-text ui-n-leaf\">kept</p>\n  </div>\n</div>",
+    "css": "*, *::before, *::after { box-sizing: border-box; }\nhtml, body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, \"Inter\", \"Segoe UI\", Roboto, sans-serif; line-height: 1.4; -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }\n.ui-artboard { font-family: -apple-system, BlinkMacSystemFont, \"Inter\", \"Segoe UI\", Roboto, sans-serif; line-height: 1.4; }\np, h1, h2, h3, h4, h5, h6, hr { margin: 0; }\nbutton, input, textarea, select { font: inherit; color: inherit; margin: 0; }\nbutton.ui-button { border: none; background: transparent; padding: 0; appearance: none; cursor: pointer; }\na.ui-button, .ui-link { color: inherit; text-decoration: none; }\nsvg.ui-icon { display: block; flex-shrink: 0; }\ntable.ui-table { border-collapse: collapse; width: 100%; }\ntable.ui-table th, table.ui-table td { padding: 8px 12px; text-align: left; }\ntable.ui-table[data-striped=\"true\"] tbody tr:nth-child(even) { background: rgba(127,127,127,0.06); }\n\n.ui-node.ui-n-root {\n  display: flex;\n  flex-direction: column;\n  width: 800px;\n  min-height: 600px;\n  position: relative;\n}\n\n.ui-node.ui-n-keep {\n  display: flex;\n  flex-direction: column;\n}",
+    "document": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\" />\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" />\n  <title>UI-AST Export</title>\n  <style>\n*, *::before, *::after { box-sizing: border-box; }\nhtml, body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, \"Inter\", \"Segoe UI\", Roboto, sans-serif; line-height: 1.4; -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }\n.ui-artboard { font-family: -apple-system, BlinkMacSystemFont, \"Inter\", \"Segoe UI\", Roboto, sans-serif; line-height: 1.4; }\np, h1, h2, h3, h4, h5, h6, hr { margin: 0; }\nbutton, input, textarea, select { font: inherit; color: inherit; margin: 0; }\nbutton.ui-button { border: none; background: transparent; padding: 0; appearance: none; cursor: pointer; }\na.ui-button, .ui-link { color: inherit; text-decoration: none; }\nsvg.ui-icon { display: block; flex-shrink: 0; }\ntable.ui-table { border-collapse: collapse; width: 100%; }\ntable.ui-table th, table.ui-table td { padding: 8px 12px; text-align: left; }\ntable.ui-table[data-striped=\"true\"] tbody tr:nth-child(even) { background: rgba(127,127,127,0.06); }\n\n.ui-node.ui-n-root {\n  display: flex;\n  flex-direction: column;\n  width: 800px;\n  min-height: 600px;\n  position: relative;\n}\n\n.ui-node.ui-n-keep {\n  display: flex;\n  flex-direction: column;\n}\n  </style>\n</head>\n<body>\n<div data-node-id=\"root\" data-node-type=\"artboard\" class=\"ui-node ui-artboard ui-n-root\">\n  <div data-node-id=\"keep\" data-node-type=\"box\" class=\"ui-node ui-box ui-n-keep\">\n    <p data-node-id=\"leaf\" data-node-type=\"text\" class=\"ui-node ui-text ui-n-leaf\">kept</p>\n  </div>\n</div>\n</body>\n</html>"
+   },
+   "react": {
+    "componentName": "GeneratedUi",
+    "jsx": "export function GeneratedUi() {\n  return (\n    <div data-node-id=\"root\" data-node-type=\"artboard\" className=\"flex flex-col w-[800px] min-h-[600px] relative\">\n      <div data-node-id=\"keep\" data-node-type=\"box\" className=\"flex flex-col\">\n        <p data-node-id=\"leaf\" data-node-type=\"text\">kept</p>\n      </div>\n    </div>\n  );\n}\n",
+    "css": ""
+   },
+   "resolved": {
+    "schema": "ui-ast-v1",
+    "rootId": "root",
+    "width": 800,
+    "height": 600,
+    "components": {},
+    "nodes": {
+     "dead": {
+      "id": "dead",
+      "type": "box",
+      "parentId": "root",
+      "orderKey": "a2",
+      "isDeleted": true
+     },
+     "dead-leaf": {
+      "id": "dead-leaf",
+      "type": "text",
+      "parentId": "keep",
+      "orderKey": "a0",
+      "isDeleted": true,
+      "text": "x"
+     },
+     "keep": {
+      "id": "keep",
+      "type": "box",
+      "parentId": "root",
+      "orderKey": "a1"
+     },
+     "leaf": {
+      "id": "leaf",
+      "type": "text",
+      "parentId": "keep",
+      "orderKey": "a1",
+      "text": "kept"
+     },
+     "root": {
+      "id": "root",
+      "type": "artboard",
+      "parentId": null,
+      "orderKey": "a0"
+     },
+     "under-dead": {
+      "id": "under-dead",
+      "type": "text",
+      "parentId": "dead",
+      "orderKey": "a0",
+      "text": "never shown"
+     }
+    }
+   }
+  },
+  {
+   "name": "nested instances, variants and overrides",
+   "doc": {
+    "schema": "ui-ast-v1",
+    "rootId": "root",
+    "width": 800,
+    "height": 600,
+    "components": {
+     "card": {
+      "id": "card",
+      "name": "Card",
+      "rootId": "c",
+      "defaultVariant": "default",
+      "variants": {
+       "default": {},
+       "wide": {
+        "c": {
+         "layout": {
+          "width": "fill"
+         }
+        }
+       }
+      },
+      "nodes": {
+       "c": {
+        "id": "c",
+        "type": "box",
+        "parentId": null,
+        "orderKey": "a0",
+        "layout": {
+         "direction": "column",
+         "gap": 8,
+         "padding": {
+          "top": 8,
+          "left": 12
+         }
+        },
+        "style": {
+         "fill": {
+          "type": "linear-gradient",
+          "angle": 45,
+          "stops": [
+           {
+            "color": "#fff"
+           },
+           {
+            "color": "#eee",
+            "position": "100%"
+           }
+          ]
+         },
+         "border": {
+          "bottom": {
+           "width": 1,
+           "color": "#d4d4d8"
+          }
+         },
+         "shadows": [
+          {
+           "x": 0,
+           "y": 1,
+           "blur": 2,
+           "color": "rgba(0,0,0,0.1)"
+          }
+         ]
+        }
+       },
+       "title": {
+        "id": "title",
+        "type": "text",
+        "parentId": "c",
+        "orderKey": "a1",
+        "slot": "title",
+        "text": "Title",
+        "props": {
+         "tag": "h2"
+        },
+        "style": {
+         "typography": {
+          "size": 18,
+          "weight": 700,
+          "ellipsis": true
+         }
+        }
+       },
+       "tag-b": {
+        "id": "tag-b",
+        "type": "instance",
+        "parentId": "c",
+        "orderKey": "a2",
+        "componentId": "badge",
+        "variant": "loud"
+       },
+       "tag-a": {
+        "id": "tag-a",
+        "type": "instance",
+        "parentId": "c",
+        "orderKey": "a2",
+        "componentId": "badge",
+        "overrides": {
+         "label": {
+          "text": "A & <b>"
+         }
+        }
+       }
+      }
+     },
+     "badge": {
+      "id": "badge",
+      "name": "Badge",
+      "rootId": "b",
+      "defaultVariant": "calm",
+      "variants": {
+       "calm": {},
+       "loud": {
+        "b": {
+         "style": {
+          "fill": "#dc2626"
+         }
+        },
+        "label": {
+         "text": "LOUD",
+         "style": {
+          "color": "#ffffff"
+         }
+        }
+       }
+      },
+      "nodes": {
+       "b": {
+        "id": "b",
+        "type": "badge",
+        "parentId": null,
+        "orderKey": "a0",
+        "style": {
+         "fill": "#e4e4e7",
+         "radius": 999
+        }
+       },
+       "t": {
+        "id": "t",
+        "type": "text",
+        "parentId": "b",
+        "orderKey": "a1",
+        "slot": "label",
+        "text": "calm",
+        "props": {
+         "tag": "span"
+        }
+       },
+       "gone": {
+        "id": "gone",
+        "type": "text",
+        "parentId": "b",
+        "orderKey": "a0",
+        "isDeleted": true,
+        "text": "deleted in component"
+       }
+      }
+     }
+    },
+    "nodes": {
+     "root": {
+      "id": "root",
+      "type": "artboard",
+      "parentId": null,
+      "orderKey": "a0",
+      "layout": {
+       "direction": "row",
+       "gap": "1rem"
+      }
+     },
+     "two": {
+      "id": "two",
+      "type": "instance",
+      "parentId": "root",
+      "orderKey": "a2",
+      "componentId": "card",
+      "variant": "wide",
+      "overrides": {
+       "title": {
+        "text": "Two \"quoted\""
+       },
+       "c": {
+        "style": {
+         "radius": 4
+        }
+       }
+      },
+      "link": "#frame=next"
+     },
+     "solo": {
+      "id": "solo",
+      "type": "instance",
+      "parentId": "root",
+      "orderKey": "a1",
+      "componentId": "card",
+      "visible": false
+     },
+     "solo__title": {
+      "id": "solo__title",
+      "type": "text",
+      "parentId": "root",
+      "orderKey": "a3",
+      "text": "takes an expanded id"
+     }
+    },
+    "tokens": {
+     "--accent": "#2563eb",
+     "--space": "8px"
+    }
+   },
+   "detach": "two",
+   "html": {
+    "html": "<div data-node-id=\"root\" data-node-type=\"artboard\" class=\"ui-node ui-artboard ui-n-root\">\n  <div data-node-id=\"solo\" data-node-type=\"box\" class=\"ui-node ui-box ui-n-solo\" hidden>\n    <h2 data-node-id=\"solo__title_2\" data-node-type=\"text\" class=\"ui-node ui-text ui-n-solo__title_2\">Title</h2>\n    <span data-node-id=\"solo__tag-a\" data-node-type=\"badge\" class=\"ui-node ui-badge ui-n-solo__tag-a\">\n      <span data-node-id=\"solo__tag-a__t\" data-node-type=\"text\" class=\"ui-node ui-text ui-n-solo__tag-a__t\">A &amp; &lt;b&gt;</span>\n    </span>\n    <span data-node-id=\"solo__tag-b\" data-node-type=\"badge\" class=\"ui-node ui-badge ui-n-solo__tag-b\">\n      <span data-node-id=\"solo__tag-b__t\" data-node-type=\"text\" class=\"ui-node ui-text ui-n-solo__tag-b__t\">LOUD</span>\n    </span>\n  </div>\n  <a class=\"ui-link\" href=\"#frame=next\">\n  <div data-node-id=\"two\" data-node-type=\"box\" class=\"ui-node ui-box ui-n-two\">\n    <h2 data-node-id=\"two__title\" data-node-type=\"text\" class=\"ui-node ui-text ui-n-two__title\">Two &quot;quoted&quot;</h2>\n    <span data-node-id=\"two__tag-a\" data-node-type=\"badge\" class=\"ui-node ui-badge ui-n-two__tag-a\">\n      <span data-node-id=\"two__tag-a__t\" data-node-type=\"text\" class=\"ui-node ui-text ui-n-two__tag-a__t\">A &amp; &lt;b&gt;</span>\n    </span>\n    <span data-node-id=\"two__tag-b\" data-node-type=\"badge\" class=\"ui-node ui-badge ui-n-two__tag-b\">\n      <span data-node-id=\"two__tag-b__t\" data-node-type=\"text\" class=\"ui-node ui-text ui-n-two__tag-b__t\">LOUD</span>\n    </span>\n  </div>\n  </a>\n  <p data-node-id=\"solo__title\" data-node-type=\"text\" class=\"ui-node ui-text ui-n-solo__title\">takes an expanded id</p>\n</div>",
+    "css": ":root {\n  --accent: #2563eb;\n  --space: 8px;\n}\n\n*, *::before, *::after { box-sizing: border-box; }\nhtml, body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, \"Inter\", \"Segoe UI\", Roboto, sans-serif; line-height: 1.4; -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }\n.ui-artboard { font-family: -apple-system, BlinkMacSystemFont, \"Inter\", \"Segoe UI\", Roboto, sans-serif; line-height: 1.4; }\np, h1, h2, h3, h4, h5, h6, hr { margin: 0; }\nbutton, input, textarea, select { font: inherit; color: inherit; margin: 0; }\nbutton.ui-button { border: none; background: transparent; padding: 0; appearance: none; cursor: pointer; }\na.ui-button, .ui-link { color: inherit; text-decoration: none; }\nsvg.ui-icon { display: block; flex-shrink: 0; }\ntable.ui-table { border-collapse: collapse; width: 100%; }\ntable.ui-table th, table.ui-table td { padding: 8px 12px; text-align: left; }\ntable.ui-table[data-striped=\"true\"] tbody tr:nth-child(even) { background: rgba(127,127,127,0.06); }\n\n.ui-node.ui-n-root {\n  display: flex;\n  flex-direction: row;\n  gap: 1rem;\n  width: 800px;\n  min-height: 600px;\n  position: relative;\n}\n\n.ui-node.ui-n-solo {\n  display: none;\n  flex-direction: column;\n  gap: 8px;\n  padding-top: 8px;\n  padding-left: 12px;\n  background: linear-gradient(45deg, #fff, #eee 100%);\n  border-bottom: 1px solid #d4d4d8;\n  box-shadow: 0px 1px 2px 0px rgba(0,0,0,0.1);\n}\n\n.ui-node.ui-n-solo__title_2 {\n  font-weight: 700;\n  font-size: 18px;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.ui-node.ui-n-solo__tag-a {\n  display: inline-flex;\n  background: #e4e4e7;\n  border-radius: 999px;\n}\n\n.ui-node.ui-n-solo__tag-b {\n  display: inline-flex;\n  background: #dc2626;\n  border-radius: 999px;\n}\n\n.ui-node.ui-n-solo__tag-b__t {\n  color: #ffffff;\n}\n\n.ui-node.ui-n-two {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  padding-top: 8px;\n  padding-left: 12px;\n  flex: 1 1 0%;\n  background: linear-gradient(45deg, #fff, #eee 100%);\n  border-bottom: 1px solid #d4d4d8;\n  border-radius: 4px;\n  box-shadow: 0px 1px 2px 0px rgba(0,0,0,0.1);\n}\n\n.ui-node.ui-n-two__title {\n  font-weight: 700;\n  font-size: 18px;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.ui-node.ui-n-two__tag-a {\n  display: inline-flex;\n  background: #e4e4e7;\n  border-radius: 999px;\n}\n\n.ui-node.ui-n-two__tag-b {\n  display: inline-flex;\n  background: #dc2626;\n  border-radius: 999px;\n}\n\n.ui-node.ui-n-two__tag-b__t {\n  color: #ffffff;\n}",
+    "document": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\" />\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" />\n  <title>UI-AST Export</title>\n  <style>\n:root {\n  --accent: #2563eb;\n  --space: 8px;\n}\n\n*, *::before, *::after { box-sizing: border-box; }\nhtml, body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, \"Inter\", \"Segoe UI\", Roboto, sans-serif; line-height: 1.4; -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }\n.ui-artboard { font-family: -apple-system, BlinkMacSystemFont, \"Inter\", \"Segoe UI\", Roboto, sans-serif; line-height: 1.4; }\np, h1, h2, h3, h4, h5, h6, hr { margin: 0; }\nbutton, input, textarea, select { font: inherit; color: inherit; margin: 0; }\nbutton.ui-button { border: none; background: transparent; padding: 0; appearance: none; cursor: pointer; }\na.ui-button, .ui-link { color: inherit; text-decoration: none; }\nsvg.ui-icon { display: block; flex-shrink: 0; }\ntable.ui-table { border-collapse: collapse; width: 100%; }\ntable.ui-table th, table.ui-table td { padding: 8px 12px; text-align: left; }\ntable.ui-table[data-striped=\"true\"] tbody tr:nth-child(even) { background: rgba(127,127,127,0.06); }\n\n.ui-node.ui-n-root {\n  display: flex;\n  flex-direction: row;\n  gap: 1rem;\n  width: 800px;\n  min-height: 600px;\n  position: relative;\n}\n\n.ui-node.ui-n-solo {\n  display: none;\n  flex-direction: column;\n  gap: 8px;\n  padding-top: 8px;\n  padding-left: 12px;\n  background: linear-gradient(45deg, #fff, #eee 100%);\n  border-bottom: 1px solid #d4d4d8;\n  box-shadow: 0px 1px 2px 0px rgba(0,0,0,0.1);\n}\n\n.ui-node.ui-n-solo__title_2 {\n  font-weight: 700;\n  font-size: 18px;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.ui-node.ui-n-solo__tag-a {\n  display: inline-flex;\n  background: #e4e4e7;\n  border-radius: 999px;\n}\n\n.ui-node.ui-n-solo__tag-b {\n  display: inline-flex;\n  background: #dc2626;\n  border-radius: 999px;\n}\n\n.ui-node.ui-n-solo__tag-b__t {\n  color: #ffffff;\n}\n\n.ui-node.ui-n-two {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  padding-top: 8px;\n  padding-left: 12px;\n  flex: 1 1 0%;\n  background: linear-gradient(45deg, #fff, #eee 100%);\n  border-bottom: 1px solid #d4d4d8;\n  border-radius: 4px;\n  box-shadow: 0px 1px 2px 0px rgba(0,0,0,0.1);\n}\n\n.ui-node.ui-n-two__title {\n  font-weight: 700;\n  font-size: 18px;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.ui-node.ui-n-two__tag-a {\n  display: inline-flex;\n  background: #e4e4e7;\n  border-radius: 999px;\n}\n\n.ui-node.ui-n-two__tag-b {\n  display: inline-flex;\n  background: #dc2626;\n  border-radius: 999px;\n}\n\n.ui-node.ui-n-two__tag-b__t {\n  color: #ffffff;\n}\n  </style>\n</head>\n<body>\n<div data-node-id=\"root\" data-node-type=\"artboard\" class=\"ui-node ui-artboard ui-n-root\">\n  <div data-node-id=\"solo\" data-node-type=\"box\" class=\"ui-node ui-box ui-n-solo\" hidden>\n    <h2 data-node-id=\"solo__title_2\" data-node-type=\"text\" class=\"ui-node ui-text ui-n-solo__title_2\">Title</h2>\n    <span data-node-id=\"solo__tag-a\" data-node-type=\"badge\" class=\"ui-node ui-badge ui-n-solo__tag-a\">\n      <span data-node-id=\"solo__tag-a__t\" data-node-type=\"text\" class=\"ui-node ui-text ui-n-solo__tag-a__t\">A &amp; &lt;b&gt;</span>\n    </span>\n    <span data-node-id=\"solo__tag-b\" data-node-type=\"badge\" class=\"ui-node ui-badge ui-n-solo__tag-b\">\n      <span data-node-id=\"solo__tag-b__t\" data-node-type=\"text\" class=\"ui-node ui-text ui-n-solo__tag-b__t\">LOUD</span>\n    </span>\n  </div>\n  <a class=\"ui-link\" href=\"#frame=next\">\n  <div data-node-id=\"two\" data-node-type=\"box\" class=\"ui-node ui-box ui-n-two\">\n    <h2 data-node-id=\"two__title\" data-node-type=\"text\" class=\"ui-node ui-text ui-n-two__title\">Two &quot;quoted&quot;</h2>\n    <span data-node-id=\"two__tag-a\" data-node-type=\"badge\" class=\"ui-node ui-badge ui-n-two__tag-a\">\n      <span data-node-id=\"two__tag-a__t\" data-node-type=\"text\" class=\"ui-node ui-text ui-n-two__tag-a__t\">A &amp; &lt;b&gt;</span>\n    </span>\n    <span data-node-id=\"two__tag-b\" data-node-type=\"badge\" class=\"ui-node ui-badge ui-n-two__tag-b\">\n      <span data-node-id=\"two__tag-b__t\" data-node-type=\"text\" class=\"ui-node ui-text ui-n-two__tag-b__t\">LOUD</span>\n    </span>\n  </div>\n  </a>\n  <p data-node-id=\"solo__title\" data-node-type=\"text\" class=\"ui-node ui-text ui-n-solo__title\">takes an expanded id</p>\n</div>\n</body>\n</html>"
+   },
+   "react": {
+    "componentName": "GeneratedUi",
+    "jsx": "export function GeneratedUi() {\n  return (\n    <div data-node-id=\"root\" data-node-type=\"artboard\" className=\"flex flex-row gap-[1rem] w-[800px] min-h-[600px] relative\">\n      <div data-node-id=\"solo\" data-node-type=\"box\" className=\"hidden flex-col gap-[8px] pt-[8px] pl-[12px] bg-[image:linear-gradient(45deg,_#fff,_#eee_100%)] border-b-[1px] border-b-[#d4d4d8] [border-bottom-style:solid] shadow-[0px_1px_2px_0px_rgba(0,0,0,0.1)]\">\n        <h2 data-node-id=\"solo__title_2\" data-node-type=\"text\" className=\"font-[700] text-[18px] truncate\">Title</h2>\n        <span data-node-id=\"solo__tag-a\" data-node-type=\"badge\" className=\"inline-flex bg-[#e4e4e7] rounded-[999px]\">\n          <span data-node-id=\"solo__tag-a__t\" data-node-type=\"text\">{\"A & <b>\"}</span>\n        </span>\n        <span data-node-id=\"solo__tag-b\" data-node-type=\"badge\" className=\"inline-flex bg-[#dc2626] rounded-[999px]\">\n          <span data-node-id=\"solo__tag-b__t\" data-node-type=\"text\" className=\"text-[#ffffff]\">LOUD</span>\n        </span>\n      </div>\n      <a href=\"#frame=next\" className=\"no-underline text-inherit\">\n      <div data-node-id=\"two\" data-node-type=\"box\" className=\"flex flex-col gap-[8px] pt-[8px] pl-[12px] flex-1 bg-[image:linear-gradient(45deg,_#fff,_#eee_100%)] border-b-[1px] border-b-[#d4d4d8] [border-bottom-style:solid] rounded-[4px] shadow-[0px_1px_2px_0px_rgba(0,0,0,0.1)]\">\n        <h2 data-node-id=\"two__title\" data-node-type=\"text\" className=\"font-[700] text-[18px] truncate\">{\"Two \\\"quoted\\\"\"}</h2>\n        <span data-node-id=\"two__tag-a\" data-node-type=\"badge\" className=\"inline-flex bg-[#e4e4e7] rounded-[999px]\">\n          <span data-node-id=\"two__tag-a__t\" data-node-type=\"text\">{\"A & <b>\"}</span>\n        </span>\n        <span data-node-id=\"two__tag-b\" data-node-type=\"badge\" className=\"inline-flex bg-[#dc2626] rounded-[999px]\">\n          <span data-node-id=\"two__tag-b__t\" data-node-type=\"text\" className=\"text-[#ffffff]\">LOUD</span>\n        </span>\n      </div>\n      </a>\n      <p data-node-id=\"solo__title\" data-node-type=\"text\">takes an expanded id</p>\n    </div>\n  );\n}\n",
+    "css": ":root {\n  --accent: #2563eb;\n  --space: 8px;\n}"
+   },
+   "resolved": {
+    "schema": "ui-ast-v1",
+    "rootId": "root",
+    "width": 800,
+    "height": 600,
+    "tokens": {
+     "--accent": "#2563eb",
+     "--space": "8px"
+    },
+    "components": {},
+    "nodes": {
+     "root": {
+      "id": "root",
+      "type": "artboard",
+      "parentId": null,
+      "orderKey": "a0",
+      "layout": {
+       "direction": "row",
+       "gap": "1rem"
+      }
+     },
+     "solo": {
+      "id": "solo",
+      "type": "box",
+      "parentId": "root",
+      "orderKey": "a1",
+      "layout": {
+       "direction": "column",
+       "gap": 8,
+       "padding": {
+        "top": 8,
+        "left": 12
+       }
+      },
+      "style": {
+       "fill": {
+        "type": "linear-gradient",
+        "angle": 45,
+        "stops": [
+         {
+          "color": "#fff"
+         },
+         {
+          "color": "#eee",
+          "position": "100%"
+         }
+        ]
+       },
+       "border": {
+        "bottom": {
+         "width": 1,
+         "color": "#d4d4d8"
+        }
+       },
+       "shadows": [
+        {
+         "x": 0,
+         "y": 1,
+         "blur": 2,
+         "color": "rgba(0,0,0,0.1)"
+        }
+       ]
+      },
+      "visible": false
+     },
+     "solo__tag-a": {
+      "id": "solo__tag-a",
+      "type": "badge",
+      "parentId": "solo",
+      "orderKey": "a2",
+      "style": {
+       "fill": "#e4e4e7",
+       "radius": 999
+      }
+     },
+     "solo__tag-a__gone": {
+      "id": "solo__tag-a__gone",
+      "type": "text",
+      "parentId": "solo__tag-a",
+      "orderKey": "a0",
+      "isDeleted": true,
+      "text": "deleted in component"
+     },
+     "solo__tag-a__t": {
+      "id": "solo__tag-a__t",
+      "type": "text",
+      "parentId": "solo__tag-a",
+      "orderKey": "a1",
+      "slot": "label",
+      "text": "A & <b>",
+      "props": {
+       "tag": "span"
+      }
+     },
+     "solo__tag-b": {
+      "id": "solo__tag-b",
+      "type": "badge",
+      "parentId": "solo",
+      "orderKey": "a2",
+      "style": {
+       "fill": "#dc2626",
+       "radius": 999
+      }
+     },
+     "solo__tag-b__gone": {
+      "id": "solo__tag-b__gone",
+      "type": "text",
+      "parentId": "solo__tag-b",
+      "orderKey": "a0",
+      "isDeleted": true,
+      "text": "deleted in component"
+     },
+     "solo__tag-b__t": {
+      "id": "solo__tag-b__t",
+      "type": "text",
+      "parentId": "solo__tag-b",
+      "orderKey": "a1",
+      "slot": "label",
+      "text": "LOUD",
+      "props": {
+       "tag": "span"
+      },
+      "style": {
+       "color": "#ffffff"
+      }
+     },
+     "solo__title": {
+      "id": "solo__title",
+      "type": "text",
+      "parentId": "root",
+      "orderKey": "a3",
+      "text": "takes an expanded id"
+     },
+     "solo__title_2": {
+      "id": "solo__title_2",
+      "type": "text",
+      "parentId": "solo",
+      "orderKey": "a1",
+      "slot": "title",
+      "text": "Title",
+      "props": {
+       "tag": "h2"
+      },
+      "style": {
+       "typography": {
+        "size": 18,
+        "weight": 700,
+        "ellipsis": true
+       }
+      }
+     },
+     "two": {
+      "id": "two",
+      "type": "box",
+      "parentId": "root",
+      "orderKey": "a2",
+      "layout": {
+       "direction": "column",
+       "gap": 8,
+       "padding": {
+        "top": 8,
+        "left": 12
+       },
+       "width": "fill"
+      },
+      "style": {
+       "fill": {
+        "type": "linear-gradient",
+        "angle": 45,
+        "stops": [
+         {
+          "color": "#fff"
+         },
+         {
+          "color": "#eee",
+          "position": "100%"
+         }
+        ]
+       },
+       "border": {
+        "bottom": {
+         "width": 1,
+         "color": "#d4d4d8"
+        }
+       },
+       "shadows": [
+        {
+         "x": 0,
+         "y": 1,
+         "blur": 2,
+         "color": "rgba(0,0,0,0.1)"
+        }
+       ],
+       "radius": 4
+      },
+      "link": "#frame=next"
+     },
+     "two__tag-a": {
+      "id": "two__tag-a",
+      "type": "badge",
+      "parentId": "two",
+      "orderKey": "a2",
+      "style": {
+       "fill": "#e4e4e7",
+       "radius": 999
+      }
+     },
+     "two__tag-a__gone": {
+      "id": "two__tag-a__gone",
+      "type": "text",
+      "parentId": "two__tag-a",
+      "orderKey": "a0",
+      "isDeleted": true,
+      "text": "deleted in component"
+     },
+     "two__tag-a__t": {
+      "id": "two__tag-a__t",
+      "type": "text",
+      "parentId": "two__tag-a",
+      "orderKey": "a1",
+      "slot": "label",
+      "text": "A & <b>",
+      "props": {
+       "tag": "span"
+      }
+     },
+     "two__tag-b": {
+      "id": "two__tag-b",
+      "type": "badge",
+      "parentId": "two",
+      "orderKey": "a2",
+      "style": {
+       "fill": "#dc2626",
+       "radius": 999
+      }
+     },
+     "two__tag-b__gone": {
+      "id": "two__tag-b__gone",
+      "type": "text",
+      "parentId": "two__tag-b",
+      "orderKey": "a0",
+      "isDeleted": true,
+      "text": "deleted in component"
+     },
+     "two__tag-b__t": {
+      "id": "two__tag-b__t",
+      "type": "text",
+      "parentId": "two__tag-b",
+      "orderKey": "a1",
+      "slot": "label",
+      "text": "LOUD",
+      "props": {
+       "tag": "span"
+      },
+      "style": {
+       "color": "#ffffff"
+      }
+     },
+     "two__title": {
+      "id": "two__title",
+      "type": "text",
+      "parentId": "two",
+      "orderKey": "a1",
+      "slot": "title",
+      "text": "Two \"quoted\"",
+      "props": {
+       "tag": "h2"
+      },
+      "style": {
+       "typography": {
+        "size": 18,
+        "weight": 700,
+        "ellipsis": true
+       }
+      }
+     }
+    }
+   },
+   "detached": {
+    "schema": "ui-ast-v1",
+    "rootId": "root",
+    "width": 800,
+    "height": 600,
+    "tokens": {
+     "--accent": "#2563eb",
+     "--space": "8px"
+    },
+    "components": {
+     "card": {
+      "id": "card",
+      "name": "Card",
+      "rootId": "c",
+      "defaultVariant": "default",
+      "variants": {
+       "default": {},
+       "wide": {
+        "c": {
+         "layout": {
+          "width": "fill"
+         }
+        }
+       }
+      },
+      "nodes": {
+       "c": {
+        "id": "c",
+        "type": "box",
+        "parentId": null,
+        "orderKey": "a0",
+        "layout": {
+         "direction": "column",
+         "gap": 8,
+         "padding": {
+          "top": 8,
+          "left": 12
+         }
+        },
+        "style": {
+         "fill": {
+          "type": "linear-gradient",
+          "angle": 45,
+          "stops": [
+           {
+            "color": "#fff"
+           },
+           {
+            "color": "#eee",
+            "position": "100%"
+           }
+          ]
+         },
+         "border": {
+          "bottom": {
+           "width": 1,
+           "color": "#d4d4d8"
+          }
+         },
+         "shadows": [
+          {
+           "x": 0,
+           "y": 1,
+           "blur": 2,
+           "color": "rgba(0,0,0,0.1)"
+          }
+         ]
+        }
+       },
+       "title": {
+        "id": "title",
+        "type": "text",
+        "parentId": "c",
+        "orderKey": "a1",
+        "slot": "title",
+        "text": "Title",
+        "props": {
+         "tag": "h2"
+        },
+        "style": {
+         "typography": {
+          "size": 18,
+          "weight": 700,
+          "ellipsis": true
+         }
+        }
+       },
+       "tag-b": {
+        "id": "tag-b",
+        "type": "instance",
+        "parentId": "c",
+        "orderKey": "a2",
+        "componentId": "badge",
+        "variant": "loud"
+       },
+       "tag-a": {
+        "id": "tag-a",
+        "type": "instance",
+        "parentId": "c",
+        "orderKey": "a2",
+        "componentId": "badge",
+        "overrides": {
+         "label": {
+          "text": "A & <b>"
+         }
+        }
+       }
+      }
+     },
+     "badge": {
+      "id": "badge",
+      "name": "Badge",
+      "rootId": "b",
+      "defaultVariant": "calm",
+      "variants": {
+       "calm": {},
+       "loud": {
+        "b": {
+         "style": {
+          "fill": "#dc2626"
+         }
+        },
+        "label": {
+         "text": "LOUD",
+         "style": {
+          "color": "#ffffff"
+         }
+        }
+       }
+      },
+      "nodes": {
+       "b": {
+        "id": "b",
+        "type": "badge",
+        "parentId": null,
+        "orderKey": "a0",
+        "style": {
+         "fill": "#e4e4e7",
+         "radius": 999
+        }
+       },
+       "t": {
+        "id": "t",
+        "type": "text",
+        "parentId": "b",
+        "orderKey": "a1",
+        "slot": "label",
+        "text": "calm",
+        "props": {
+         "tag": "span"
+        }
+       },
+       "gone": {
+        "id": "gone",
+        "type": "text",
+        "parentId": "b",
+        "orderKey": "a0",
+        "isDeleted": true,
+        "text": "deleted in component"
+       }
+      }
+     }
+    },
+    "nodes": {
+     "root": {
+      "id": "root",
+      "type": "artboard",
+      "parentId": null,
+      "orderKey": "a0",
+      "layout": {
+       "direction": "row",
+       "gap": "1rem"
+      }
+     },
+     "solo": {
+      "id": "solo",
+      "type": "instance",
+      "parentId": "root",
+      "orderKey": "a1",
+      "componentId": "card",
+      "visible": false
+     },
+     "solo__title": {
+      "id": "solo__title",
+      "type": "text",
+      "parentId": "root",
+      "orderKey": "a3",
+      "text": "takes an expanded id"
+     },
+     "two": {
+      "id": "two",
+      "type": "box",
+      "parentId": "root",
+      "orderKey": "a2",
+      "layout": {
+       "direction": "column",
+       "gap": 8,
+       "padding": {
+        "top": 8,
+        "left": 12
+       },
+       "width": "fill"
+      },
+      "style": {
+       "fill": {
+        "type": "linear-gradient",
+        "angle": 45,
+        "stops": [
+         {
+          "color": "#fff"
+         },
+         {
+          "color": "#eee",
+          "position": "100%"
+         }
+        ]
+       },
+       "border": {
+        "bottom": {
+         "width": 1,
+         "color": "#d4d4d8"
+        }
+       },
+       "shadows": [
+        {
+         "x": 0,
+         "y": 1,
+         "blur": 2,
+         "color": "rgba(0,0,0,0.1)"
+        }
+       ],
+       "radius": 4
+      },
+      "link": "#frame=next"
+     },
+     "two__tag-a": {
+      "id": "two__tag-a",
+      "type": "badge",
+      "parentId": "two",
+      "orderKey": "a2",
+      "style": {
+       "fill": "#e4e4e7",
+       "radius": 999
+      }
+     },
+     "two__tag-a__gone": {
+      "id": "two__tag-a__gone",
+      "type": "text",
+      "parentId": "two__tag-a",
+      "orderKey": "a0",
+      "isDeleted": true,
+      "text": "deleted in component"
+     },
+     "two__tag-a__t": {
+      "id": "two__tag-a__t",
+      "type": "text",
+      "parentId": "two__tag-a",
+      "orderKey": "a1",
+      "slot": "label",
+      "text": "A & <b>",
+      "props": {
+       "tag": "span"
+      }
+     },
+     "two__tag-b": {
+      "id": "two__tag-b",
+      "type": "badge",
+      "parentId": "two",
+      "orderKey": "a2",
+      "style": {
+       "fill": "#dc2626",
+       "radius": 999
+      }
+     },
+     "two__tag-b__gone": {
+      "id": "two__tag-b__gone",
+      "type": "text",
+      "parentId": "two__tag-b",
+      "orderKey": "a0",
+      "isDeleted": true,
+      "text": "deleted in component"
+     },
+     "two__tag-b__t": {
+      "id": "two__tag-b__t",
+      "type": "text",
+      "parentId": "two__tag-b",
+      "orderKey": "a1",
+      "slot": "label",
+      "text": "LOUD",
+      "props": {
+       "tag": "span"
+      },
+      "style": {
+       "color": "#ffffff"
+      }
+     },
+     "two__title": {
+      "id": "two__title",
+      "type": "text",
+      "parentId": "two",
+      "orderKey": "a1",
+      "slot": "title",
+      "text": "Two \"quoted\"",
+      "props": {
+       "tag": "h2"
+      },
+      "style": {
+       "typography": {
+        "size": 18,
+        "weight": 700,
+        "ellipsis": true
+       }
+      }
+     }
+    }
+   }
+  },
+  {
+   "name": "every type, with options",
+   "doc": {
+    "schema": "ui-ast-v1",
+    "rootId": "root",
+    "width": 800,
+    "height": 600,
+    "components": {},
+    "nodes": {
+     "root": {
+      "id": "root",
+      "type": "artboard",
+      "parentId": null,
+      "orderKey": "a0",
+      "props": {
+       "tag": "main"
+      }
+     },
+     "g": {
+      "id": "g",
+      "type": "grid",
+      "parentId": "root",
+      "orderKey": "a1",
+      "layout": {
+       "columns": 3,
+       "gap": 4
+      }
+     },
+     "btn": {
+      "id": "btn",
+      "type": "button",
+      "parentId": "g",
+      "orderKey": "a1",
+      "text": "Go",
+      "link": {
+       "href": "#view=v1"
+      }
+     },
+     "btn2": {
+      "id": "btn2",
+      "type": "button",
+      "parentId": "g",
+      "orderKey": "a2",
+      "text": "No",
+      "props": {
+       "disabled": true
+      }
+     },
+     "in": {
+      "id": "in",
+      "type": "input",
+      "parentId": "g",
+      "orderKey": "a3",
+      "props": {
+       "placeholder": "Name <x>",
+       "value": "v",
+       "label": "Name"
+      }
+     },
+     "img": {
+      "id": "img",
+      "type": "image",
+      "parentId": "g",
+      "orderKey": "a4",
+      "props": {
+       "src": "data:image/png;base64,AAAA",
+       "alt": "Pic",
+       "objectFit": "cover"
+      }
+     },
+     "av": {
+      "id": "av",
+      "type": "avatar",
+      "parentId": "g",
+      "orderKey": "a5",
+      "props": {
+       "initials": "RT",
+       "size": 32
+      }
+     },
+     "ic": {
+      "id": "ic",
+      "type": "icon",
+      "parentId": "g",
+      "orderKey": "a6",
+      "props": {
+       "path": "M0 0L4 4"
+      }
+     },
+     "hr": {
+      "id": "hr",
+      "type": "divider",
+      "parentId": "root",
+      "orderKey": "a2",
+      "props": {
+       "orientation": "vertical"
+      }
+     },
+     "tb": {
+      "id": "tb",
+      "type": "table",
+      "parentId": "root",
+      "orderKey": "a3",
+      "props": {
+       "columns": [
+        "A",
+        "B"
+       ],
+       "rows": [
+        [
+         "1",
+         "{2}"
+        ]
+       ],
+       "caption": "T",
+       "striped": true
+      }
+     }
+    }
+   },
+   "options": {
+    "title": "My <Title>",
+    "componentName": "Everything",
+    "tokens": {
+     "--extra": "12px"
+    }
+   },
+   "html": {
+    "html": "<main data-node-id=\"root\" data-node-type=\"artboard\" class=\"ui-node ui-artboard ui-n-root\">\n  <div data-node-id=\"g\" data-node-type=\"grid\" class=\"ui-node ui-grid ui-n-g\">\n    <a href=\"#view=v1\" role=\"button\" data-node-id=\"btn\" data-node-type=\"button\" class=\"ui-node ui-button ui-n-btn\">Go</a>\n    <button type=\"button\" data-node-id=\"btn2\" data-node-type=\"button\" class=\"ui-node ui-button ui-n-btn2\" disabled>No</button>\n    <input type=\"text\" data-node-id=\"in\" data-node-type=\"input\" class=\"ui-node ui-input ui-n-in\" placeholder=\"Name &lt;x&gt;\" value=\"v\" aria-label=\"Name\" />\n    <img data-node-id=\"img\" data-node-type=\"image\" class=\"ui-node ui-image ui-n-img\" src=\"data:image/png;base64,AAAA\" alt=\"Pic\" />\n    <div data-node-id=\"av\" data-node-type=\"avatar\" class=\"ui-node ui-avatar ui-n-av\"><span>RT</span></div>\n    <svg viewBox=\"0 0 24 24\" width=\"20\" height=\"20\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\" data-node-id=\"ic\" data-node-type=\"icon\" class=\"ui-node ui-icon ui-n-ic\"><path d=\"M0 0L4 4\" /></svg>\n  </div>\n  <hr data-node-id=\"hr\" data-node-type=\"divider\" class=\"ui-node ui-divider ui-n-hr\" />\n  <table data-node-id=\"tb\" data-node-type=\"table\" class=\"ui-node ui-table ui-n-tb\" data-striped=\"true\">\n    <caption>T</caption>\n    <thead><tr><th>A</th><th>B</th></tr></thead>\n    <tbody><tr><td>1</td><td>{2}</td></tr></tbody>\n  </table>\n</main>",
+    "css": ":root {\n  --extra: 12px;\n}\n\n*, *::before, *::after { box-sizing: border-box; }\nhtml, body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, \"Inter\", \"Segoe UI\", Roboto, sans-serif; line-height: 1.4; -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }\n.ui-artboard { font-family: -apple-system, BlinkMacSystemFont, \"Inter\", \"Segoe UI\", Roboto, sans-serif; line-height: 1.4; }\np, h1, h2, h3, h4, h5, h6, hr { margin: 0; }\nbutton, input, textarea, select { font: inherit; color: inherit; margin: 0; }\nbutton.ui-button { border: none; background: transparent; padding: 0; appearance: none; cursor: pointer; }\na.ui-button, .ui-link { color: inherit; text-decoration: none; }\nsvg.ui-icon { display: block; flex-shrink: 0; }\ntable.ui-table { border-collapse: collapse; width: 100%; }\ntable.ui-table th, table.ui-table td { padding: 8px 12px; text-align: left; }\ntable.ui-table[data-striped=\"true\"] tbody tr:nth-child(even) { background: rgba(127,127,127,0.06); }\n\n.ui-node.ui-n-root {\n  display: flex;\n  flex-direction: column;\n  width: 800px;\n  min-height: 600px;\n  position: relative;\n}\n\n.ui-node.ui-n-g {\n  display: grid;\n  grid-template-columns: repeat(3, minmax(0, 1fr));\n  gap: 4px;\n}\n\n.ui-node.ui-n-btn {\n  display: inline-flex;\n}\n\n.ui-node.ui-n-btn2 {\n  display: inline-flex;\n}\n\n.ui-node.ui-n-img {\n  object-fit: cover;\n}\n\n.ui-node.ui-n-av {\n  display: inline-flex;\n  width: 32px;\n  height: 32px;\n  border-radius: 9999px;\n  align-items: center;\n  justify-content: center;\n  overflow: hidden;\n}\n\n.ui-node.ui-n-hr {\n  border: none;\n  width: 1px;\n  align-self: stretch;\n}",
+    "document": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\" />\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" />\n  <title>My &lt;Title&gt;</title>\n  <style>\n:root {\n  --extra: 12px;\n}\n\n*, *::before, *::after { box-sizing: border-box; }\nhtml, body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, \"Inter\", \"Segoe UI\", Roboto, sans-serif; line-height: 1.4; -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }\n.ui-artboard { font-family: -apple-system, BlinkMacSystemFont, \"Inter\", \"Segoe UI\", Roboto, sans-serif; line-height: 1.4; }\np, h1, h2, h3, h4, h5, h6, hr { margin: 0; }\nbutton, input, textarea, select { font: inherit; color: inherit; margin: 0; }\nbutton.ui-button { border: none; background: transparent; padding: 0; appearance: none; cursor: pointer; }\na.ui-button, .ui-link { color: inherit; text-decoration: none; }\nsvg.ui-icon { display: block; flex-shrink: 0; }\ntable.ui-table { border-collapse: collapse; width: 100%; }\ntable.ui-table th, table.ui-table td { padding: 8px 12px; text-align: left; }\ntable.ui-table[data-striped=\"true\"] tbody tr:nth-child(even) { background: rgba(127,127,127,0.06); }\n\n.ui-node.ui-n-root {\n  display: flex;\n  flex-direction: column;\n  width: 800px;\n  min-height: 600px;\n  position: relative;\n}\n\n.ui-node.ui-n-g {\n  display: grid;\n  grid-template-columns: repeat(3, minmax(0, 1fr));\n  gap: 4px;\n}\n\n.ui-node.ui-n-btn {\n  display: inline-flex;\n}\n\n.ui-node.ui-n-btn2 {\n  display: inline-flex;\n}\n\n.ui-node.ui-n-img {\n  object-fit: cover;\n}\n\n.ui-node.ui-n-av {\n  display: inline-flex;\n  width: 32px;\n  height: 32px;\n  border-radius: 9999px;\n  align-items: center;\n  justify-content: center;\n  overflow: hidden;\n}\n\n.ui-node.ui-n-hr {\n  border: none;\n  width: 1px;\n  align-self: stretch;\n}\n  </style>\n</head>\n<body>\n<main data-node-id=\"root\" data-node-type=\"artboard\" class=\"ui-node ui-artboard ui-n-root\">\n  <div data-node-id=\"g\" data-node-type=\"grid\" class=\"ui-node ui-grid ui-n-g\">\n    <a href=\"#view=v1\" role=\"button\" data-node-id=\"btn\" data-node-type=\"button\" class=\"ui-node ui-button ui-n-btn\">Go</a>\n    <button type=\"button\" data-node-id=\"btn2\" data-node-type=\"button\" class=\"ui-node ui-button ui-n-btn2\" disabled>No</button>\n    <input type=\"text\" data-node-id=\"in\" data-node-type=\"input\" class=\"ui-node ui-input ui-n-in\" placeholder=\"Name &lt;x&gt;\" value=\"v\" aria-label=\"Name\" />\n    <img data-node-id=\"img\" data-node-type=\"image\" class=\"ui-node ui-image ui-n-img\" src=\"data:image/png;base64,AAAA\" alt=\"Pic\" />\n    <div data-node-id=\"av\" data-node-type=\"avatar\" class=\"ui-node ui-avatar ui-n-av\"><span>RT</span></div>\n    <svg viewBox=\"0 0 24 24\" width=\"20\" height=\"20\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\" data-node-id=\"ic\" data-node-type=\"icon\" class=\"ui-node ui-icon ui-n-ic\"><path d=\"M0 0L4 4\" /></svg>\n  </div>\n  <hr data-node-id=\"hr\" data-node-type=\"divider\" class=\"ui-node ui-divider ui-n-hr\" />\n  <table data-node-id=\"tb\" data-node-type=\"table\" class=\"ui-node ui-table ui-n-tb\" data-striped=\"true\">\n    <caption>T</caption>\n    <thead><tr><th>A</th><th>B</th></tr></thead>\n    <tbody><tr><td>1</td><td>{2}</td></tr></tbody>\n  </table>\n</main>\n</body>\n</html>"
+   },
+   "react": {
+    "componentName": "Everything",
+    "jsx": "export function Everything() {\n  return (\n    <main data-node-id=\"root\" data-node-type=\"artboard\" className=\"flex flex-col w-[800px] min-h-[600px] relative\">\n      <div data-node-id=\"g\" data-node-type=\"grid\" className=\"grid grid-cols-3 gap-[4px]\">\n        <a href=\"#view=v1\" role=\"button\" data-node-id=\"btn\" data-node-type=\"button\" className=\"inline-flex no-underline\">Go</a>\n        <button type=\"button\" data-node-id=\"btn2\" data-node-type=\"button\" className=\"inline-flex\" disabled>No</button>\n        <input type=\"text\" data-node-id=\"in\" data-node-type=\"input\" placeholder={\"Name <x>\"} defaultValue=\"v\" aria-label=\"Name\" />\n        <img data-node-id=\"img\" data-node-type=\"image\" className=\"object-cover\" src=\"data:image/png;base64,AAAA\" alt=\"Pic\" />\n        <div data-node-id=\"av\" data-node-type=\"avatar\" className=\"inline-flex w-[32px] h-[32px] rounded-full items-center justify-center overflow-hidden\"><span>RT</span></div>\n        <svg viewBox=\"0 0 24 24\" width={20} height={20} fill=\"none\" stroke=\"currentColor\" strokeWidth={2} strokeLinecap=\"round\" strokeLinejoin=\"round\" aria-hidden=\"true\" data-node-id=\"ic\" data-node-type=\"icon\" className=\"block shrink-0\"><path d=\"M0 0L4 4\" /></svg>\n      </div>\n      <hr data-node-id=\"hr\" data-node-type=\"divider\" className=\"border-0 w-px self-stretch\" />\n      <table data-node-id=\"tb\" data-node-type=\"table\">\n        <caption>T</caption>\n        <thead><tr><th>A</th><th>B</th></tr></thead>\n        <tbody><tr className=\"even:bg-[rgba(127,127,127,0.06)]\"><td>1</td><td>{\"{2}\"}</td></tr></tbody>\n      </table>\n    </main>\n  );\n}\n",
+    "css": ":root {\n  --extra: 12px;\n}"
+   },
+   "resolved": {
+    "schema": "ui-ast-v1",
+    "rootId": "root",
+    "width": 800,
+    "height": 600,
+    "components": {},
+    "nodes": {
+     "av": {
+      "id": "av",
+      "type": "avatar",
+      "parentId": "g",
+      "orderKey": "a5",
+      "props": {
+       "initials": "RT",
+       "size": 32
+      }
+     },
+     "btn": {
+      "id": "btn",
+      "type": "button",
+      "parentId": "g",
+      "orderKey": "a1",
+      "text": "Go",
+      "link": {
+       "href": "#view=v1"
+      }
+     },
+     "btn2": {
+      "id": "btn2",
+      "type": "button",
+      "parentId": "g",
+      "orderKey": "a2",
+      "text": "No",
+      "props": {
+       "disabled": true
+      }
+     },
+     "g": {
+      "id": "g",
+      "type": "grid",
+      "parentId": "root",
+      "orderKey": "a1",
+      "layout": {
+       "columns": 3,
+       "gap": 4
+      }
+     },
+     "hr": {
+      "id": "hr",
+      "type": "divider",
+      "parentId": "root",
+      "orderKey": "a2",
+      "props": {
+       "orientation": "vertical"
+      }
+     },
+     "ic": {
+      "id": "ic",
+      "type": "icon",
+      "parentId": "g",
+      "orderKey": "a6",
+      "props": {
+       "path": "M0 0L4 4"
+      }
+     },
+     "img": {
+      "id": "img",
+      "type": "image",
+      "parentId": "g",
+      "orderKey": "a4",
+      "props": {
+       "src": "data:image/png;base64,AAAA",
+       "alt": "Pic",
+       "objectFit": "cover"
+      }
+     },
+     "in": {
+      "id": "in",
+      "type": "input",
+      "parentId": "g",
+      "orderKey": "a3",
+      "props": {
+       "placeholder": "Name <x>",
+       "value": "v",
+       "label": "Name"
+      }
+     },
+     "root": {
+      "id": "root",
+      "type": "artboard",
+      "parentId": null,
+      "orderKey": "a0",
+      "props": {
+       "tag": "main"
+      }
+     },
+     "tb": {
+      "id": "tb",
+      "type": "table",
+      "parentId": "root",
+      "orderKey": "a3",
+      "props": {
+       "columns": [
+        "A",
+        "B"
+       ],
+       "rows": [
+        [
+         "1",
+         "{2}"
+        ]
+       ],
+       "caption": "T",
+       "striped": true
+      }
+     }
+    }
+   }
+  }
+ ]
+}

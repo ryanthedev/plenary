@@ -9,7 +9,7 @@ import {
   isValidCssShadow,
   isIconName,
   resolveUiAst,
-  getOrderedChildren,
+  buildChildrenMap,
   isValidTokenName,
   isValidCssColor,
   isValidCssLength,
@@ -68,6 +68,7 @@ function hasControlChar(s) {
  * @returns {string}
  */
 function escapeHtmlText(s) {
+  if (!/[&<>"']/.test(s)) return s;
   return s
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
@@ -509,6 +510,7 @@ function getLinkHref(node) {
  */
 export function emitHtmlCss(doc, options = {}) {
   const resolved = resolveUiAst(doc, options);
+  const childrenOf = buildChildrenMap(resolved.nodes);
   const tokens = resolveTokens(resolved, options);
 
   /** @type {string[]} */
@@ -544,7 +546,7 @@ table.ui-table[data-striped="true"] tbody tr:nth-child(even) { background: rgba(
     }
 
     const props = node.props ?? {};
-    const children = getOrderedChildren(resolved.nodes, node.id).filter(child => !child.isDeleted);
+    const children = (childrenOf.get(node.id) ?? []).filter(child => !child.isDeleted);
     const hiddenAttr = node.visible === false ? " hidden" : "";
     const commonAttrs =
       'data-node-id="' + escapeHtmlAttr(node.id) + '"' +
@@ -951,6 +953,7 @@ function computeTailwindClasses(node, doc) {
  */
 export function emitReactTailwind(doc, options = {}) {
   const resolved = resolveUiAst(doc, options);
+  const childrenOf = buildChildrenMap(resolved.nodes);
   const tokens = resolveTokens(resolved, options);
   const componentName = options.componentName ?? "GeneratedUi";
   if (!SAFE_COMPONENT_NAME_RE.test(componentName)) {
@@ -966,7 +969,7 @@ export function emitReactTailwind(doc, options = {}) {
     const node = resolved.nodes[nodeId];
     const pad = "  ".repeat(indent);
     const props = node.props ?? {};
-    const children = getOrderedChildren(resolved.nodes, node.id).filter(child => !child.isDeleted);
+    const children = (childrenOf.get(node.id) ?? []).filter(child => !child.isDeleted);
     const classes = computeTailwindClasses(node, resolved);
     const attrs = [
       formatJsxAttr("data-node-id", node.id),

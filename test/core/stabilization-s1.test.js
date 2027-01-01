@@ -376,8 +376,16 @@ describe("LOW hygiene: link schemes, unsafe URL chars, and blob-http !ok guards"
     });
     const routes = blobRoutes({ access: fakeAccess });
 
-    const rGet = await routes.handle(new Request("http://localhost/blobs/tok1", { method: "GET" }), new URL("http://localhost/blobs/tok1"));
+    // A GET checks its token first, and only then reads the blob.
+    const fakeAccessGetFail = /** @type {any} */ ({
+      async verify() { return { ok: true, tenant: "t1", sha1: "a".repeat(40) }; },
+      async peek() { return null; },
+      async getVerified() { return { ok: false }; },
+    });
+    const rGet = await blobRoutes({ access: fakeAccessGetFail }).handle(new Request("http://localhost/blobs/tok1", { method: "GET" }), new URL("http://localhost/blobs/tok1"));
     expect(rGet.status).toBe(503);
+    const rGetVerify = await routes.handle(new Request("http://localhost/blobs/tok1", { method: "GET" }), new URL("http://localhost/blobs/tok1"));
+    expect(rGetVerify.status).toBe(401);
 
     const rPutVerify = await routes.handle(new Request("http://localhost/blobs/tok1", { method: "PUT", headers: { "content-length": "3" }, body: "abc" }), new URL("http://localhost/blobs/tok1"));
     expect(rPutVerify.status).toBe(401);

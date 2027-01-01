@@ -1,0 +1,53 @@
+{
+ "from": "3f726f3",
+ "inks": {
+  "light": {
+   "none": "#1e1e1e #1e1e1e #F4F4F5 #1e1e1e #1971c2 #1971c2 #1971c2 #1971c2 #1e1e1e #1e1e1e #F4F4F5 #000000 #868e96 #868e96 #868e96 #868e96 #ffffff #ffffff #ffffff #ffffff #1e1e1e #1e1e1e #F4F4F5 #000000",
+   "dark": "#F4F4F5 #F4F4F5 #F4F4F5 #1e1e1e #1971c2 #1971c2 #1971c2 #1971c2 #F4F4F5 #F4F4F5 #F4F4F5 #000000 #868e96 #868e96 #868e96 #868e96 #ffffff #ffffff #ffffff #ffffff #F4F4F5 #F4F4F5 #F4F4F5 #000000",
+   "light": "#1e1e1e #1e1e1e #F4F4F5 #1e1e1e #1971c2 #1971c2 #1971c2 #1971c2 #000000 #000000 #F4F4F5 #000000 #868e96 #868e96 #868e96 #868e96 #ffffff #ffffff #ffffff #ffffff #000000 #000000 #F4F4F5 #000000",
+   "mid": "#1e1e1e #1e1e1e #F4F4F5 #1e1e1e #1971c2 #1971c2 #1971c2 #1971c2 #000000 #000000 #F4F4F5 #000000 #868e96 #868e96 #868e96 #868e96 #ffffff #ffffff #ffffff #ffffff #000000 #000000 #F4F4F5 #000000",
+   "translucent": "#1e1e1e #1e1e1e #F4F4F5 #1e1e1e #1971c2 #1971c2 #1971c2 #1971c2 #000000 #000000 #F4F4F5 #000000 #868e96 #868e96 #868e96 #868e96 #ffffff #ffffff #ffffff #ffffff #000000 #000000 #F4F4F5 #000000",
+   "faint": "#1e1e1e #1e1e1e #F4F4F5 #1e1e1e #1971c2 #1971c2 #1971c2 #1971c2 #000000 #000000 #F4F4F5 #000000 #868e96 #868e96 #868e96 #868e96 #ffffff #ffffff #ffffff #ffffff #000000 #000000 #F4F4F5 #000000",
+   "heavy": "#F4F4F5 #F4F4F5 #F4F4F5 #1e1e1e #1971c2 #1971c2 #1971c2 #1971c2 #F4F4F5 #F4F4F5 #F4F4F5 #000000 #868e96 #868e96 #868e96 #868e96 #ffffff #ffffff #ffffff #ffffff #F4F4F5 #F4F4F5 #F4F4F5 #000000",
+   "stacked": "#F4F4F5 #F4F4F5 #F4F4F5 #1e1e1e #1971c2 #1971c2 #1971c2 #1971c2 #F4F4F5 #F4F4F5 #F4F4F5 #000000 #868e96 #868e96 #868e96 #868e96 #ffffff #ffffff #ffffff #ffffff #F4F4F5 #F4F4F5 #F4F4F5 #000000",
+   "lightOnDark": "#1e1e1e #1e1e1e #F4F4F5 #1e1e1e #1971c2 #1971c2 #1971c2 #1971c2 #000000 #000000 #F4F4F5 #000000 #868e96 #868e96 #868e96 #868e96 #ffffff #ffffff #ffffff #ffffff #000000 #000000 #F4F4F5 #000000",
+   "darkOnLight": "#F4F4F5 #F4F4F5 #F4F4F5 #1e1e1e #1971c2 #1971c2 #1971c2 #1971c2 #F4F4F5 #F4F4F5 #F4F4F5 #000000 #868e96 #868e96 #868e96 #868e96 #ffffff #ffffff #ffffff #ffffff #F4F4F5 #F4F4F5 #F4F4F5 #000000",
+   "half": "#1e1e1e #F4F4F5 #F4F4F5 #1e1e1e #1971c2 #1971c2 #1971c2 #1971c2 #000000 #F4F4F5 #F4F4F5 #000000 #868e96 #868e96 #868e96 #868e96 #ffffff #ffffff #ffffff #ffffff #000000 #F4F4F5 #F4F4F5 #000000",
+   "tiny": "#1e1e1e #1e1e1e #F4F4F5 #1e1e1e #1971c2 #1971c2 #1971c2 #1971c2 #1e1e1e #1e1e1e #F4F4F5 #000000 #868e96 #868e96 #868e96 #868e96 #ffffff #ffffff #ffffff #ffffff #1e1e1e #1e1e1e #F4F4F5 #000000",
+   "ellipse": "#F4F4F5 #F4F4F5 #F4F4F5 #1e1e1e #1971c2 #1971c2 #1971c2 #1971c2 #F4F4F5 #F4F4F5 #F4F4F5 #000000 #868e96 #868e96 #868e96 #868e96 #ffffff #ffffff #ffffff #ffffff #F4F4F5 #F4F4F5 #F4F4F5 #000000",
+   "rotated": "#F4F4F5 #F4F4F5 #F4F4F5 #1e1e1e #1971c2 #1971c2 #1971c2 #1971c2 #F4F4F5 #F4F4F5 #F4F4F5 #000000 #868e96 #868e96 #868e96 #868e96 #ffffff #ffffff #ffffff #ffffff #F4F4F5 #F4F4F5 #F4F4F5 #000000",
+   "darkFrame": "#F4F4F5 #F4F4F5 #F4F4F5 #1e1e1e #1971c2 #1971c2 #1971c2 #1971c2 #F4F4F5 #F4F4F5 #F4F4F5 #000000 #868e96 #868e96 #868e96 #868e96 #ffffff #ffffff #ffffff #ffffff #F4F4F5 #F4F4F5 #F4F4F5 #000000",
+   "clippedAway": "#1e1e1e #1e1e1e #F4F4F5 #1e1e1e #1971c2 #1971c2 #1971c2 #1971c2 #1e1e1e #1e1e1e #F4F4F5 #000000 #868e96 #868e96 #868e96 #868e96 #ffffff #ffffff #ffffff #ffffff #1e1e1e #1e1e1e #F4F4F5 #000000",
+   "clippedIn": "#F4F4F5 #F4F4F5 #F4F4F5 #1e1e1e #1971c2 #1971c2 #1971c2 #1971c2 #F4F4F5 #F4F4F5 #F4F4F5 #000000 #868e96 #868e96 #868e96 #868e96 #ffffff #ffffff #ffffff #ffffff #F4F4F5 #F4F4F5 #F4F4F5 #000000",
+   "gradient": "#F4F4F5 #F4F4F5 #F4F4F5 #1e1e1e #1971c2 #1971c2 #1971c2 #1971c2 #F4F4F5 #F4F4F5 #F4F4F5 #000000 #868e96 #868e96 #868e96 #868e96 #ffffff #ffffff #ffffff #ffffff #F4F4F5 #F4F4F5 #F4F4F5 #000000",
+   "gradientLight": "#1e1e1e #1e1e1e #F4F4F5 #1e1e1e #1971c2 #1971c2 #1971c2 #1971c2 #000000 #000000 #F4F4F5 #000000 #868e96 #868e96 #868e96 #868e96 #ffffff #ffffff #ffffff #ffffff #000000 #000000 #F4F4F5 #000000",
+   "image": "#1e1e1e #1e1e1e #F4F4F5 #1e1e1e #1971c2 #1971c2 #1971c2 #1971c2 #1e1e1e #1e1e1e #F4F4F5 #000000 #868e96 #868e96 #868e96 #868e96 #ffffff #ffffff #ffffff #ffffff #1e1e1e #1e1e1e #F4F4F5 #000000",
+   "imageOverDark": "#F4F4F5 #F4F4F5 #F4F4F5 #1e1e1e #1971c2 #1971c2 #1971c2 #1971c2 #F4F4F5 #F4F4F5 #F4F4F5 #000000 #868e96 #868e96 #868e96 #868e96 #ffffff #ffffff #ffffff #ffffff #F4F4F5 #F4F4F5 #F4F4F5 #000000",
+   "arrowOver": "#F4F4F5 #F4F4F5 #F4F4F5 #1e1e1e #1971c2 #1971c2 #1971c2 #1971c2 #F4F4F5 #F4F4F5 #F4F4F5 #000000 #868e96 #868e96 #868e96 #868e96 #ffffff #ffffff #ffffff #ffffff #F4F4F5 #F4F4F5 #F4F4F5 #000000"
+  },
+  "dark": {
+   "none": "#e4e4e7 #e4e4e7 #e4e4e7 #1e1e1e #1971c2 #1971c2 #1971c2 #1971c2 #e4e4e7 #e4e4e7 #e4e4e7 #000000 #868e96 #868e96 #868e96 #868e96 #ffffff #ffffff #ffffff #ffffff #e4e4e7 #e4e4e7 #e4e4e7 #000000",
+   "dark": "#e4e4e7 #e4e4e7 #e4e4e7 #1e1e1e #1971c2 #1971c2 #1971c2 #1971c2 #e4e4e7 #e4e4e7 #e4e4e7 #000000 #868e96 #868e96 #868e96 #868e96 #ffffff #ffffff #ffffff #ffffff #e4e4e7 #e4e4e7 #e4e4e7 #000000",
+   "light": "#1e1e1e #1e1e1e #e4e4e7 #1e1e1e #1971c2 #1971c2 #1971c2 #1971c2 #000000 #000000 #e4e4e7 #000000 #868e96 #868e96 #868e96 #868e96 #ffffff #ffffff #ffffff #ffffff #000000 #000000 #e4e4e7 #000000",
+   "mid": "#1e1e1e #1e1e1e #e4e4e7 #1e1e1e #1971c2 #1971c2 #1971c2 #1971c2 #000000 #000000 #e4e4e7 #000000 #868e96 #868e96 #868e96 #868e96 #ffffff #ffffff #ffffff #ffffff #000000 #000000 #e4e4e7 #000000",
+   "translucent": "#e4e4e7 #e4e4e7 #e4e4e7 #1e1e1e #1971c2 #1971c2 #1971c2 #1971c2 #e4e4e7 #e4e4e7 #e4e4e7 #000000 #868e96 #868e96 #868e96 #868e96 #ffffff #ffffff #ffffff #ffffff #e4e4e7 #e4e4e7 #e4e4e7 #000000",
+   "faint": "#e4e4e7 #e4e4e7 #e4e4e7 #1e1e1e #1971c2 #1971c2 #1971c2 #1971c2 #e4e4e7 #e4e4e7 #e4e4e7 #000000 #868e96 #868e96 #868e96 #868e96 #ffffff #ffffff #ffffff #ffffff #e4e4e7 #e4e4e7 #e4e4e7 #000000",
+   "heavy": "#e4e4e7 #e4e4e7 #e4e4e7 #1e1e1e #1971c2 #1971c2 #1971c2 #1971c2 #e4e4e7 #e4e4e7 #e4e4e7 #000000 #868e96 #868e96 #868e96 #868e96 #ffffff #ffffff #ffffff #ffffff #e4e4e7 #e4e4e7 #e4e4e7 #000000",
+   "stacked": "#e4e4e7 #e4e4e7 #e4e4e7 #1e1e1e #1971c2 #1971c2 #1971c2 #1971c2 #e4e4e7 #e4e4e7 #e4e4e7 #000000 #868e96 #868e96 #868e96 #868e96 #ffffff #ffffff #ffffff #ffffff #e4e4e7 #e4e4e7 #e4e4e7 #000000",
+   "lightOnDark": "#1e1e1e #1e1e1e #e4e4e7 #1e1e1e #1971c2 #1971c2 #1971c2 #1971c2 #000000 #000000 #e4e4e7 #000000 #868e96 #868e96 #868e96 #868e96 #ffffff #ffffff #ffffff #ffffff #000000 #000000 #e4e4e7 #000000",
+   "darkOnLight": "#e4e4e7 #e4e4e7 #e4e4e7 #1e1e1e #1971c2 #1971c2 #1971c2 #1971c2 #e4e4e7 #e4e4e7 #e4e4e7 #000000 #868e96 #868e96 #868e96 #868e96 #ffffff #ffffff #ffffff #ffffff #e4e4e7 #e4e4e7 #e4e4e7 #000000",
+   "half": "#e4e4e7 #e4e4e7 #e4e4e7 #1e1e1e #1971c2 #1971c2 #1971c2 #1971c2 #e4e4e7 #e4e4e7 #e4e4e7 #000000 #868e96 #868e96 #868e96 #868e96 #ffffff #ffffff #ffffff #ffffff #e4e4e7 #e4e4e7 #e4e4e7 #000000",
+   "tiny": "#e4e4e7 #e4e4e7 #e4e4e7 #1e1e1e #1971c2 #1971c2 #1971c2 #1971c2 #e4e4e7 #e4e4e7 #e4e4e7 #000000 #868e96 #868e96 #868e96 #868e96 #ffffff #ffffff #ffffff #ffffff #e4e4e7 #e4e4e7 #e4e4e7 #000000",
+   "ellipse": "#e4e4e7 #e4e4e7 #e4e4e7 #1e1e1e #1971c2 #1971c2 #1971c2 #1971c2 #e4e4e7 #e4e4e7 #e4e4e7 #000000 #868e96 #868e96 #868e96 #868e96 #ffffff #ffffff #ffffff #ffffff #e4e4e7 #e4e4e7 #e4e4e7 #000000",
+   "rotated": "#e4e4e7 #e4e4e7 #e4e4e7 #1e1e1e #1971c2 #1971c2 #1971c2 #1971c2 #e4e4e7 #e4e4e7 #e4e4e7 #000000 #868e96 #868e96 #868e96 #868e96 #ffffff #ffffff #ffffff #ffffff #e4e4e7 #e4e4e7 #e4e4e7 #000000",
+   "darkFrame": "#e4e4e7 #e4e4e7 #e4e4e7 #1e1e1e #1971c2 #1971c2 #1971c2 #1971c2 #e4e4e7 #e4e4e7 #e4e4e7 #000000 #868e96 #868e96 #868e96 #868e96 #ffffff #ffffff #ffffff #ffffff #e4e4e7 #e4e4e7 #e4e4e7 #000000",
+   "clippedAway": "#e4e4e7 #e4e4e7 #e4e4e7 #1e1e1e #1971c2 #1971c2 #1971c2 #1971c2 #e4e4e7 #e4e4e7 #e4e4e7 #000000 #868e96 #868e96 #868e96 #868e96 #ffffff #ffffff #ffffff #ffffff #e4e4e7 #e4e4e7 #e4e4e7 #000000",
+   "clippedIn": "#e4e4e7 #e4e4e7 #e4e4e7 #1e1e1e #1971c2 #1971c2 #1971c2 #1971c2 #e4e4e7 #e4e4e7 #e4e4e7 #000000 #868e96 #868e96 #868e96 #868e96 #ffffff #ffffff #ffffff #ffffff #e4e4e7 #e4e4e7 #e4e4e7 #000000",
+   "gradient": "#e4e4e7 #e4e4e7 #e4e4e7 #1e1e1e #1971c2 #1971c2 #1971c2 #1971c2 #e4e4e7 #e4e4e7 #e4e4e7 #000000 #868e96 #868e96 #868e96 #868e96 #ffffff #ffffff #ffffff #ffffff #e4e4e7 #e4e4e7 #e4e4e7 #000000",
+   "gradientLight": "#1e1e1e #1e1e1e #e4e4e7 #1e1e1e #1971c2 #1971c2 #1971c2 #1971c2 #000000 #000000 #e4e4e7 #000000 #868e96 #868e96 #868e96 #868e96 #ffffff #ffffff #ffffff #ffffff #000000 #000000 #e4e4e7 #000000",
+   "image": "#e4e4e7 #e4e4e7 #e4e4e7 #1e1e1e #1971c2 #1971c2 #1971c2 #1971c2 #e4e4e7 #e4e4e7 #e4e4e7 #000000 #868e96 #868e96 #868e96 #868e96 #ffffff #ffffff #ffffff #ffffff #e4e4e7 #e4e4e7 #e4e4e7 #000000",
+   "imageOverDark": "#e4e4e7 #e4e4e7 #e4e4e7 #1e1e1e #1971c2 #1971c2 #1971c2 #1971c2 #e4e4e7 #e4e4e7 #e4e4e7 #000000 #868e96 #868e96 #868e96 #868e96 #ffffff #ffffff #ffffff #ffffff #e4e4e7 #e4e4e7 #e4e4e7 #000000",
+   "arrowOver": "#e4e4e7 #e4e4e7 #e4e4e7 #1e1e1e #1971c2 #1971c2 #1971c2 #1971c2 #e4e4e7 #e4e4e7 #e4e4e7 #000000 #868e96 #868e96 #868e96 #868e96 #ffffff #ffffff #ffffff #ffffff #e4e4e7 #e4e4e7 #e4e4e7 #000000"
+  }
+ }
+}

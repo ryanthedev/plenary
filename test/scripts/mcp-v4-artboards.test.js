@@ -1068,8 +1068,8 @@ describe("Slice A & B: patch parity, schema lists, blob checks, poster scale, Ch
     }
   });
 
-  test("layout and style key lists match packages/core/ui-ast.js", () => {
-    const source = readFileSync(join(REPO_ROOT, "packages/core/ui-ast.js"), "utf8");
+  test("layout and style key lists match packages/core/ui-ast-validate.js", () => {
+    const source = readFileSync(join(REPO_ROOT, "packages/core/ui-ast-validate.js"), "utf8");
     const keysOf = name => {
       const body = new RegExp(`const ${name} = new Set\\(\\[([^\\]]*)\\]`).exec(source)?.[1] ?? "";
       return [...body.matchAll(/"([^"]+)"/g)].map(m => m[1]).sort();

@@ -28,6 +28,7 @@ export const BLOBS_METHODS = Object.freeze(["put", "get", "usage", "quarantine",
  * }} Blobs
  */
 
+import { PLAST1_PREFIX } from "../../packages/core/artboard.js";
 import { isSha1, isSha256, PortError } from "../core/ids.js";
 import { BLOB_PENDING_MS } from "../../packages/protocol/envelope.js";
 
@@ -83,8 +84,6 @@ export function videoKind(b) {
   }
   return null;
 }
-
-const PLAST1_PREFIX = [0x50, 0x4c, 0x41, 0x53, 0x54, 0x31, 0x00]; // "PLAST1\0"
 
 /** "ast" | null, from the PLAST1\0 binary prefix. */
 export function astKind(b) {

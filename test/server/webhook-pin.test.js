@@ -155,3 +155,45 @@ test("DNS time is charged to the attempt timeout", async () => {
   expect((await adapter.deliver(sub, event)).error).toBe("timeout");
   expect(dialed).toBe(false);
 });
+
+for (const outcome of ["success", "rejection", "abort"]) {
+  test(`DNS abort listener is removed on ${outcome} before fetching or returning`, async () => {
+    const proto = AbortSignal.prototype;
+    const added = [], removed = [];
+    const controller = new AbortController();
+    let atFetch;
+    const restore = [];
+    try {
+      for (const [method, calls] of [["addEventListener", added], ["removeEventListener", removed]]) {
+        const descriptor = Object.getOwnPropertyDescriptor(proto, method);
+        const original = proto[method];
+        restore.push(() => descriptor ? Object.defineProperty(proto, method, descriptor) : delete proto[method]);
+        proto[method] = function (type, listener, options) {
+          if (type === "abort") calls.push([this, listener]);
+          return original.call(this, type, listener, options);
+        };
+      }
+      const adapter = httpWebhookDelivery({
+        proxy: "", maxRetries: 0, signal: controller.signal,
+        lookup: async () => {
+          if (outcome === "rejection") throw Error("DNS failed");
+          if (outcome === "abort") {
+            queueMicrotask(() => controller.abort());
+            return new Promise(() => {});
+          }
+          return [publicAnswer];
+        },
+        fetchImpl: async () => {
+          atFetch = removed.length;
+          return new Response();
+        },
+      });
+      expect((await adapter.deliver(sub, event)).ok).toBe(outcome === "success");
+      expect(added.length).toBeGreaterThan(0);
+      expect(removed).toEqual(added);
+      expect(atFetch).toBe(outcome === "success" ? added.length : undefined);
+    } finally {
+      for (const reset of restore) reset();
+    }
+  });
+}

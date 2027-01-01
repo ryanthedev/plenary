@@ -3,7 +3,6 @@
 // overlay evaluation for diagrams bound to metrics and Kubernetes state (#8).
 // Strictly pure: no DOM, Node, Bun, or host globals. Never mutates elements or writes ops.
 
-export const LIVE_BINDING_KINDS = Object.freeze(["metric", "k8s"]);
 export const LIVE_THRESHOLD_OPS = Object.freeze([">", ">=", "<", "<=", "==", "!="]);
 export const LIVE_STATUSES = Object.freeze(["ok", "warn", "crit", "unknown"]);
 
@@ -16,7 +15,6 @@ export const MAX_BADGE_LENGTH = 32;
 export const MAX_THRESHOLDS = 16;
 export const MIN_REFRESH_MS = 5_000;
 export const MAX_REFRESH_MS = 300_000;
-export const DEFAULT_REFRESH_MS = 15_000;
 export const DEFAULT_STALE_MS = 45_000;
 
 const CONTROL_CHAR_RE = /[\u0000-\u001F\u007F-\u009F]/;

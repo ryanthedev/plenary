@@ -5,7 +5,7 @@
 // No imports from Herdr, the DOM, or Node: this module runs everywhere.
 
 import { ancestorFrames } from "./frame-tree.js";
-export { ancestorFrames, clippingAncestors } from "./frame-tree.js";
+export { clippingAncestors } from "./frame-tree.js";
 import { BASE_LAYER, isLabel, isLinear, makeElement, newId } from "./model.js";
 import { insideFrames, outlineDistance, angleOf, bbox, bounds, center, centerOf, corners, rotate, unionBox } from "./geometry.js";
 

@@ -2,7 +2,8 @@ import { test, expect } from "bun:test";
 import { makeElement } from "../../packages/core/model.js";
 import { Editor } from "../../packages/core/editor.js";
 import { bbox, hitTest } from "../../packages/core/geometry.js";
-import { ancestorFrames, clippingAncestors, findContainingFrame } from "../../packages/core/containers.js";
+import { ancestorFrames, clippingAncestors } from "../../packages/core/frame-tree.js";
+import { findContainingFrame } from "../../packages/core/containers.js";
 import { paintScene } from "../../packages/core/render.js";
 import { LIGHT } from "../../packages/core/export.js";
 

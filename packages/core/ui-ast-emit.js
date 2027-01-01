@@ -212,6 +212,33 @@ export function validateToken(k, val) {
   }
 }
 
+/** @param {unknown} raw @returns {Record<string, string>} */
+export function extractDesignTokens(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  /** @type {Record<string,string>} */
+  const tokens = {};
+  /** @param {object} group @param {string[]} path */
+  function walk(group, path) {
+    for (const [name, value] of Object.entries(group)) {
+      if (name === "__proto__" || name === "constructor" || name === "prototype") continue;
+      if (!path.length && name === "designMd") continue;   // the DESIGN.md text lives beside the tokens
+      if (value && typeof value === "object" && !Array.isArray(value)) { walk(value, [...path, name]); continue; }
+      if (typeof value !== "string") continue;
+      const slug = [...path, name].join("-").replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "");
+      const key = !path.length && isValidTokenName(name) ? name : "--" + slug;
+      const text = value.trim();
+      try {
+        validateToken(key, text);
+        tokens[key] = text;
+      } catch {
+        // Unsupported leaves do not invalidate neighboring tokens.
+      }
+    }
+  }
+  walk(raw, []);
+  return tokens;
+}
+
 /**
  * Resolve & validate merged tokens from `doc.tokens` and `options.tokens`.
  * @param {UiAstDocument} doc

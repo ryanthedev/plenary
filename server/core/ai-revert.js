@@ -4,12 +4,9 @@ import { PROTOCOL_VERSION, OP_TIMEOUT_MS, W } from "../../packages/protocol/enve
 import { jsonCodec } from "../../packages/protocol/codec.js";
 import { wins } from "../../packages/core/doc.js";
 import { mergeUiAst } from "../../packages/core/ui-ast.js";
-import { astKind, checkBlob, BLOB_PENDING_MS } from "../ports/blobs.js";
+import { PLAST1_PREFIX, decodeAstBytes, encodeAstBytes } from "../../packages/core/artboard.js";
+import { checkBlob, BLOB_PENDING_MS } from "../ports/blobs.js";
 import { isSha256 } from "./ids.js";
-
-const PLAST1_PREFIX = new Uint8Array([0x50, 0x4c, 0x41, 0x53, 0x54, 0x31, 0x00]); // "PLAST1\0"
-const utf8Enc = new TextEncoder();
-const utf8Fatal = new TextDecoder("utf-8", { fatal: true });
 
 /** @param {Uint8Array} bytes */
 async function sha256Hex(bytes) {
@@ -33,10 +30,10 @@ function artboardAstSha(el) {
 
 /** @param {any} bytes @param {string} expectedSha */
 async function decodeVerifiedAst(bytes, expectedSha) {
-  if (!(bytes instanceof Uint8Array) || astKind(bytes) !== "ast") return null;
+  if (!(bytes instanceof Uint8Array) || !PLAST1_PREFIX.every((byte, i) => bytes[i] === byte)) return null;
   if ((await sha256Hex(bytes)) !== expectedSha) return null;
   try {
-    return JSON.parse(utf8Fatal.decode(bytes.subarray(PLAST1_PREFIX.length)));
+    return decodeAstBytes(bytes);
   } catch {
     return null;
   }
@@ -44,10 +41,7 @@ async function decodeVerifiedAst(bytes, expectedSha) {
 
 /** @param {any} doc */
 async function encodeAstBlob(doc) {
-  const jsonBytes = utf8Enc.encode(JSON.stringify(doc));
-  const bytes = new Uint8Array(PLAST1_PREFIX.length + jsonBytes.byteLength);
-  bytes.set(PLAST1_PREFIX, 0);
-  bytes.set(jsonBytes, PLAST1_PREFIX.length);
+  const bytes = encodeAstBytes(doc);
   const sha256 = await sha256Hex(bytes);
   checkBlob(sha256, bytes);
   return { sha256, bytes };
@@ -102,17 +96,6 @@ async function loadBoardHistory(store, tenant, board) {
     next = page[page.length - 1].seq + 1;
   }
   return { latest, versions };
-}
-
-/**
- * Reconstruct the latest committed element map per stream for a board from the Store.
- * @param {Pick<import("../ports/store.js").Store, "getCheckpoint"|"read">} store
- * @param {string} tenant
- * @param {string} board
- * @returns {Promise<Map<string, Map<string, any>>>}
- */
-export async function loadBoardElements(store, tenant, board) {
-  return (await loadBoardHistory(store, tenant, board)).latest;
 }
 
 /**

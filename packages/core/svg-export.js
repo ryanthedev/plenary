@@ -4,7 +4,7 @@
 
 import { exportScene, paintedBox, boardTheme, LIGHT, DARK } from "./export.js";
 import { paintElement, project } from "./render.js";
-import { ancestorFrames } from "./containers.js";
+import { ancestorFrames } from "./frame-tree.js";
 import { bounds } from "./geometry.js";
 import { toSvgBlendMode, clipPathCommands } from "./effects.js";
 

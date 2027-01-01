@@ -62,7 +62,15 @@ export function makeElement(type, fields = {}) {
   };
   if (type === "arrow" || type === "line") Object.assign(base, { points: [[0, 0]], lastCommittedPoint: null, startBinding: null, endBinding: null, startArrowhead: null, endArrowhead: type === "arrow" ? "arrow" : null });
   if (type === "freedraw") Object.assign(base, { points: [[0, 0]], pressures: [], simulatePressure: true, lastCommittedPoint: null });
-  if (type === "text") Object.assign(base, { text: "", originalText: "", fontSize: 28, fontFamily: 1, textAlign: "left", verticalAlign: "top", containerId: null, lineHeight: 1.25, autoResize: true });
+  if (type === "text") {
+    const bound = !!fields.containerId;
+    Object.assign(base, {
+      text: "", originalText: "", fontSize: 28, fontFamily: 1,
+      textAlign: bound ? "center" : "left",
+      verticalAlign: bound ? "middle" : "top",
+      containerId: null, lineHeight: 1.25, autoResize: true,
+    });
+  }
   if (type === "frame") Object.assign(base, { name: null, strokeWidth: 1 });
   if (type === "image") Object.assign(base, { fileId: null, status: "saved", scale: [1, 1], crop: null, strokeColor: "transparent", roughness: 0 });
   if (type === "video") Object.assign(base, { fileId: null, mimeType: "video/mp4", status: "saved", scale: [1, 1], posterDataUrl: null, loop: false, muted: true, autoplay: false, strokeColor: "transparent", roughness: 0 });
@@ -116,9 +124,9 @@ export function layersOf(appState) {
 }
 
 // Text size estimate: there is no text measuring that works in every adapter.
-export function textSize(text, fontSize, lineHeight = 1.25, fontFamily = 2) {
+export function textSize(text, fontSize, lineHeight = 1.25, fontFamily = 2, style = null) {
   const lines = String(text ?? "").split("\n");
-  return { w: Math.max(fontSize * 0.5, ...lines.map(l => textWidth(l, fontSize, fontFamily))), h: lines.length * fontSize * lineHeight };
+  return { w: Math.max(fontSize * 0.5, ...lines.map(l => textWidth(l, fontSize, fontFamily, style))), h: lines.length * fontSize * lineHeight };
 }
 
 /** Pure UTF-8 byte length of a string (no TextEncoder dependency). */

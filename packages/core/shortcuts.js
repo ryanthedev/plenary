@@ -46,6 +46,10 @@ export const SHORTCUTS = [
     ["W", "Stroke width", ["w", {}]],
     ["G", "Sketchy or clean", ["g", {}]],
     ["=  -", "Bigger, smaller text", ["=", {}]],
+    ["⌘B", "Bold text", ["b", { cmd: true }]],
+    ["⌘I", "Italic text", ["i", { cmd: true }]],
+    ["⌘U", "Underline text", ["u", { cmd: true }]],
+    ["⌘⇧X", "Strikethrough text", ["x", { cmd: true, shift: true }]],
   ]],
   ["Arrange", [
     ["⇧A", "Toggle auto layout", ["a", { shift:true }, "frame"]],

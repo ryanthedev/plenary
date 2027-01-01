@@ -494,6 +494,18 @@ textarea.field { resize: vertical; }
     border-radius: 6px;
     background: transparent;
   }
+  .panel .sec[data-sec="properties"] .ribbon-size-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .panel .sec[data-sec="properties"] .ribbon-size-num {
+    width: 52px;
+    height: var(--control-h);
+    padding: 0 6px;
+    font-size: 11.5px;
+    text-align: center;
+  }
   .panel .sec[data-sec="properties"] .ribbon-segments .ico { width: 18px; height: 18px; }
   .panel .sec[data-sec="properties"] .ribbon-segments .c:hover:not(:disabled, .on) { background: var(--surface-hover); color: var(--fg); }
   .panel .sec[data-sec="properties"] .ribbon-segments .c.on {

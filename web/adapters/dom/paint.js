@@ -223,25 +223,53 @@ export function paint(ctx, items, view) {
             const nativeSpacing = Reflect.has(ctx, "letterSpacing");
             if (nativeSpacing) ctx.letterSpacing = spacing + "px";
             ctx.font = `${it.italic ? "italic " : ""}${it.weight ? num(it.weight, 400) + " " : ""}${size.toFixed(1)}px ${face}`;
-            ctx.fillStyle = color(it.color);
+            const textColor = color(it.color);
+            ctx.fillStyle = textColor;
             ctx.textBaseline = "alphabetic";
+            const drawDec = (l, anchorX, y, align, lineW) => {
+              if (!l || (!it.underline && !it.strikethrough) || !(lineW > 0)) return;
+              const x0 = align === "center" ? anchorX - lineW / 2 : align === "right" ? anchorX - lineW : anchorX;
+              ctx.strokeStyle = textColor;
+              ctx.lineWidth = Math.max(1, size * 0.065);
+              ctx.setLineDash([]);
+              if (it.underline) {
+                const uy = y + size * 0.14;
+                ctx.beginPath(); ctx.moveTo(x0, uy); ctx.lineTo(x0 + lineW, uy); ctx.stroke();
+              }
+              if (it.strikethrough) {
+                const sy = y - size * 0.28;
+                ctx.beginPath(); ctx.moveTo(x0, sy); ctx.lineTo(x0 + lineW, sy); ctx.stroke();
+              }
+            };
+            const drawLine = (l, anchorX, y, align) => {
+              if (nativeSpacing || !spacing) {
+                ctx.textAlign = align;
+                ctx.fillText(l, anchorX, y);
+                if (l && (it.underline || it.strikethrough)) {
+                  const lineW = typeof ctx.measureText === "function" ? ctx.measureText(l).width : l.length * size * 0.6;
+                  drawDec(l, anchorX, y, align, lineW);
+                }
+                return;
+              }
+              ctx.textAlign = "left";
+              const chars = [...l], widths = chars.map(c => ctx.measureText(c).width);
+              const width = chars.length ? widths.reduce((a, w) => a + w + spacing, -spacing) : 0;
+              let x = anchorX - (align === "center" ? width / 2 : align === "right" ? width : 0);
+              chars.forEach((c, j) => { ctx.fillText(c, x, y); x += widths[j] + spacing; });
+              drawDec(l, anchorX, y, align, width);
+            };
             rotated(ctx, it, () => {
               if (it.box) {
-                const cx = num(it.box.x) + num(it.box.w) / 2, top = num(it.box.y) + num(it.box.h) / 2 - (lines.length * lh) / 2;
-                ctx.textAlign = "center";
-                lines.forEach((l, i) => ctx.fillText(l, cx, top + lh * (i + 0.75)));
+                const align = it.align === "left" || it.align === "right" ? it.align : "center";
+                const vAlign = it.verticalAlign === "top" || it.verticalAlign === "bottom" ? it.verticalAlign : "middle";
+                const bx = num(it.box.x), by = num(it.box.y), bw = num(it.box.w), bh = num(it.box.h);
+                const anchorX = align === "left" ? bx : align === "right" ? bx + bw : bx + bw / 2;
+                const blockH = lines.length * lh;
+                const top = vAlign === "top" ? by : vAlign === "bottom" ? by + bh - blockH : by + (bh - blockH) / 2;
+                lines.forEach((l, i) => drawLine(l, anchorX, top + lh * (i + 0.75), align));
               } else {
                 const align = it.align === "center" || it.align === "right" ? it.align : "left";
-                ctx.textAlign = align;
-                lines.forEach((l, i) => {
-                  const y = num(it.y) + lh * (i + 0.75);
-                  if (nativeSpacing || !spacing) return ctx.fillText(l, num(it.x), y);
-                  ctx.textAlign = "left";
-                  const chars = [...l], widths = chars.map(c => ctx.measureText(c).width);
-                  const width = widths.reduce((a, w) => a + w + spacing, -spacing);
-                  let x = num(it.x) - (align === "center" ? width / 2 : align === "right" ? width : 0);
-                  chars.forEach((c, j) => { ctx.fillText(c, x, y); x += widths[j] + spacing; });
-                });
+                lines.forEach((l, i) => drawLine(l, num(it.x), num(it.y) + lh * (i + 0.75), align));
               }
             });
           } else if (it.t === "image") {

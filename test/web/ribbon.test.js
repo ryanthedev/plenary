@@ -70,6 +70,11 @@ describe("web/core/ribbon (pure)", () => {
       "opacity",
       "fontFamily",
       "fontSize",
+      "textAlign",
+      "verticalAlign",
+      "textFormat",
+      "textColor",
+      "lineHeight",
     ]);
 
     // Arrow or line selection

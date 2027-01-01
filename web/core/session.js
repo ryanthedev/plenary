@@ -444,8 +444,10 @@ export function createSession({ join, fetchSnapshot = null, uploadBlob = null, f
   function holdTool(id) {
     s.tool = id;
     if (s.penStyle && id !== "highlighter") {
-      const { ed, style } = s.penStyle, sel = ed.sel;
-      s.penStyle = null; ed.sel = new Set(); ed.setStyle({ ...style }); ed.sel = sel;   // the pen's style, not the selection's
+      const { ed, style } = s.penStyle;
+      s.penStyle = null;
+      for (const k of Object.keys(HIGHLIGHT)) ed.style[k] = style[k];
+      ed.changed();
     }
     for (const ed of Object.values(eds)) ed.setTool(coreTool(id));
   }

@@ -14,6 +14,11 @@ export const ALL_PROP_KEYS = Object.freeze([
   "roundness",
   "fontFamily",
   "fontSize",
+  "textAlign",
+  "verticalAlign",
+  "textFormat",
+  "textColor",
+  "lineHeight",
   "effects",
   "meta",
   "arrow",
@@ -26,6 +31,11 @@ const TEXT_PROP_KEYS = Object.freeze([
   "opacity",
   "fontFamily",
   "fontSize",
+  "textAlign",
+  "verticalAlign",
+  "textFormat",
+  "textColor",
+  "lineHeight",
 ]);
 
 const ARROW_PROP_KEYS = Object.freeze([
@@ -39,6 +49,15 @@ const ARROW_PROP_KEYS = Object.freeze([
   "bends",
 ]);
 
+const ARROW_LABEL_EXTRA_KEYS = Object.freeze([
+  "fontFamily",
+  "fontSize",
+  "textAlign",
+  "textFormat",
+  "textColor",
+  "lineHeight",
+]);
+
 const SHAPE_PROP_KEYS = Object.freeze([
   "strokeColor",
   "backgroundColor",
@@ -50,6 +69,11 @@ const SHAPE_PROP_KEYS = Object.freeze([
   "roundness",
   "fontFamily",
   "fontSize",
+  "textAlign",
+  "verticalAlign",
+  "textFormat",
+  "textColor",
+  "lineHeight",
   "effects",
   "meta",
 ]);
@@ -58,10 +82,16 @@ const isArrowType = t => t === "arrow" || t === "line";
 
 /**
  * Determine which property groups are visible in the contextual Properties ribbon.
- * @param {{ selectionTypes?: readonly string[], tool?: string, showAll?: boolean }} [opts]
+ * @param {{ selectionTypes?: readonly string[], tool?: string, showAll?: boolean, hasArrowLabel?: boolean, showVerticalAlign?: boolean }} [opts]
  * @returns {string[]}
  */
-export function contextualPropKeys({ selectionTypes = [], tool = "select", showAll = false } = {}) {
+export function contextualPropKeys({
+  selectionTypes = [],
+  tool = "select",
+  showAll = false,
+  hasArrowLabel = false,
+  showVerticalAlign = true,
+} = {}) {
   if (showAll) return [...ALL_PROP_KEYS];
   const types = Array.isArray(selectionTypes) ? selectionTypes.filter(Boolean) : [];
   const arrowTool = isArrowType(tool);
@@ -69,11 +99,14 @@ export function contextualPropKeys({ selectionTypes = [], tool = "select", showA
   const onlyArrow = types.length > 0 && types.every(isArrowType);
   const onlyText = types.length > 0 && types.every(t => t === "text");
 
-  if (onlyArrow || (types.length === 0 && arrowTool)) {
+  if (onlyArrow) {
+    return hasArrowLabel ? [...ARROW_PROP_KEYS, ...ARROW_LABEL_EXTRA_KEYS] : [...ARROW_PROP_KEYS];
+  }
+  if (types.length === 0 && arrowTool) {
     return [...ARROW_PROP_KEYS];
   }
   if (onlyText && !arrowTool) {
-    return [...TEXT_PROP_KEYS];
+    return showVerticalAlign ? [...TEXT_PROP_KEYS] : TEXT_PROP_KEYS.filter(k => k !== "verticalAlign");
   }
   if (hasArrow || arrowTool) {
     return [...ALL_PROP_KEYS];

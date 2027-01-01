@@ -60,7 +60,12 @@ export function viewKey(key, m = {}) {
 
 // Keys the session handles itself (never forwarded to an Editor as-is): clipboard keys come through the
 // browser's copy/cut/paste events, or paste would run twice.
-export const clipboardKey = (key, m = {}) => !!(m.cmd || m.ctrl) && ["c", "x", "v"].includes(String(key).toLowerCase());
+export const clipboardKey = (key, m = {}) => {
+  if (!(m.cmd || m.ctrl)) return false;
+  const k = String(key).toLowerCase();
+  if (k === "x" && m.shift) return false;
+  return k === "c" || k === "x" || k === "v";
+};
 
 // Keys that change a stream's settings (appState): only presenters (the room refuses others).
 export const settingsKey = (key, m = {}) => !!(m.cmd || m.ctrl) && String(key) === "'";

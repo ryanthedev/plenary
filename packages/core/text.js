@@ -128,25 +128,68 @@ function letters(s, maxW, W) {
   return even.length === greedy.length && even.every(p => W(p) <= maxW) ? even : greedy;
 }
 
+/**
+ * Resolve native text style properties from `customData.textStyle`, falling back to
+ * `customData.style.typography`, then flat `customData.style`, per property.
+ * @param {any} el
+ * @returns {{ weight: number | undefined, italic: boolean, underline: boolean, strikethrough: boolean, letterSpacing: number, color: string | undefined, maxLines: number | undefined }}
+ */
+export function nativeTextStyleOf(el) {
+  const cd = el?.customData;
+  const sources = [cd?.textStyle, cd?.style?.typography, cd?.style];
+  const pick = fn => {
+    for (const src of sources) {
+      if (!src || typeof src !== "object") continue;
+      const v = fn(src);
+      if (v !== undefined) return v;
+    }
+    return undefined;
+  };
+  const weight = pick(s =>
+    s.weight === "bold" ? 700 : Number.isFinite(s.weight) ? Math.max(1, Math.min(1000, s.weight)) : undefined
+  );
+  const italic = pick(s => (typeof s.italic === "boolean" ? s.italic : undefined)) ?? false;
+  const underline = pick(s => (typeof s.underline === "boolean" ? s.underline : undefined)) ?? false;
+  const strikethrough = pick(s => (typeof s.strikethrough === "boolean" ? s.strikethrough : undefined)) ?? false;
+  const letterSpacing = pick(s => (Number.isFinite(s.letterSpacing) ? Math.max(-1000, Math.min(1000, s.letterSpacing)) : undefined)) ?? 0;
+  const color = pick(s => (typeof s.color === "string" && s.color.trim() ? s.color : undefined));
+  const maxLines = pick(s => (Number.isInteger(s.maxLines) && s.maxLines > 0 ? s.maxLines : undefined));
+  return { weight, italic, underline, strikethrough, letterSpacing, color, maxLines };
+}
+
+/** Usable padded label area inside a shape host (unrotated scene coords). */
+export function labelArea(host) {
+  const bw = Math.abs(host.width), bh = Math.abs(host.height);
+  const bx = host.width < 0 ? host.x + host.width : host.x;
+  const by = host.height < 0 ? host.y + host.height : host.y;
+  const cx = bx + bw / 2, cy = by + bh / 2;
+  const f = labelWidthFactor(host.type);
+  const w = Math.max(1, bw * f - LABEL_PAD * 2);
+  const h = Math.max(1, (bh - LABEL_PAD * 2) * f);
+  return { x: cx - w / 2, y: cy - h / 2, w, h };
+}
+
 // The lines a shape's label shows at the shape's current width.
-export function labelLines(label, host) {
+export function labelLines(label, host, style = null) {
+  const st = style ?? nativeTextStyleOf(label);
   const usable = Math.max(label.fontSize, Math.abs(host.width) * labelWidthFactor(host.type) - LABEL_PAD * 2);
-  return wrapLines(label.text, usable, label.fontSize, label.fontFamily);
+  return wrapLines(label.text, usable, label.fontSize, label.fontFamily, st);
 }
 
 // The width a shape needs so no word of its label has to break or spill: the widest word
 // (or line, when nothing can wrap) plus padding, over the share of the width a label may use.
 // A little slack, since widths are estimates. Wider shapes keep their width.
-export function labelHostWidth(label, type = "rectangle") {
+export function labelHostWidth(label, type = "rectangle", style = null) {
   if (!label?.text || !(label.fontSize > 0)) return 0;
+  const st = style ?? nativeTextStyleOf(label);
   const words = String(label.text).split(/[ \n]+/).filter(Boolean);
-  const widest = Math.max(0, ...words.map(w => textWidth(w, label.fontSize, label.fontFamily)));
+  const widest = Math.max(0, ...words.map(w => textWidth(w, label.fontSize, label.fontFamily, st)));
   return Math.ceil((widest + LABEL_PAD * 2) / labelWidthFactor(type) + 4);
 }
 
 // The height a shape needs so its wrapped label fits inside.
-export function labelHostHeight(label, host) {
-  const lines = labelLines(label, host).length;
+export function labelHostHeight(label, host, style = null) {
+  const lines = labelLines(label, host, style).length;
   const textH = lines * label.fontSize * (label.lineHeight ?? 1.25);
   const f = host.type === "diamond" ? 0.5 : host.type === "ellipse" ? Math.SQRT1_2 : 1;
   return textH / f + LABEL_PAD * 2;
@@ -158,9 +201,9 @@ export function labelHostHeight(label, host) {
  * unless a single word already exceeds usable width at `min`). Pure & deterministic.
  * @param {string} text
  * @param {{ type?: string, width: number, height: number }} host
- * @param {{ fontFamily?: number, lineHeight?: number, min?: number, max?: number }} [opts]
+ * @param {{ fontFamily?: number, lineHeight?: number, min?: number, max?: number, style?: any }} [opts]
  */
-export function fitLabelFontSize(text, host, { fontFamily = 2, lineHeight = 1.25, min = 16, max = 44 } = {}) {
+export function fitLabelFontSize(text, host, { fontFamily = 2, lineHeight = 1.25, min = 16, max = 44, style = null } = {}) {
   const raw = String(text ?? "").trim();
   const loBound = Math.max(8, Math.floor(min));
   const hiBound = Math.max(loBound, Math.floor(max));
@@ -171,12 +214,11 @@ export function fitLabelFontSize(text, host, { fontFamily = 2, lineHeight = 1.25
   const usableW = Math.max(16, Math.abs(host.width) * wFactor - LABEL_PAD * 2);
   const usableH = Math.max(16, (Math.abs(host.height) - LABEL_PAD * 2) * hFactor);
   const words = raw.split(/[ \n]+/).filter(Boolean);
-  const longestWordAt1 = words.reduce((m, w) => Math.max(m, textWidth(w, 1, fontFamily)), 0);
-  const wordFitsAtMin = longestWordAt1 * loBound <= usableW;
+  const wordFitsAtMin = words.every(w => textWidth(w, loBound, fontFamily, style) <= usableW);
 
   const fits = fs => {
-    if (wordFitsAtMin && longestWordAt1 * fs > usableW) return false;
-    const lines = wrapLines(raw, usableW, fs, fontFamily);
+    if (wordFitsAtMin && words.some(w => textWidth(w, fs, fontFamily, style) > usableW)) return false;
+    const lines = wrapLines(raw, usableW, fs, fontFamily, style);
     return lines.length * fs * lineHeight <= usableH;
   };
 
@@ -191,17 +233,14 @@ export function fitLabelFontSize(text, host, { fontFamily = 2, lineHeight = 1.25
 
 /** Resolve wrapping and anchors once for painting, export and link hit tests. */
 export function standaloneLayout(el) {
-  const s = el.customData?.style;
-  const weight =
-    s?.weight === "bold" ? 700 : Number.isFinite(s?.weight) ? Math.max(1, Math.min(1000, s.weight)) : undefined;
-  const letterSpacing = Number.isFinite(s?.letterSpacing) ? Math.max(-1000, Math.min(1000, s.letterSpacing)) : 0;
-  const style = { weight, letterSpacing };
+  const s = nativeTextStyleOf(el);
+  const style = { weight: s.weight, letterSpacing: s.letterSpacing };
   const align = el.textAlign === "center" || el.textAlign === "right" ? el.textAlign : "left";
   const limit = el.autoResize === false ? el.width : Infinity;
   const lines = Number.isFinite(limit)
     ? wrapLines(el.text, limit, el.fontSize, el.fontFamily, style)
     : String(el.text ?? "").split("\n");
-  if (Number.isInteger(s?.maxLines) && s.maxLines > 0 && lines.length > s.maxLines) {
+  if (s.maxLines && lines.length > s.maxLines) {
     lines.length = s.maxLines;
     const chars = [...lines.at(-1).trimEnd()];
     while (chars.length && textWidth(chars.join("") + "…", el.fontSize, el.fontFamily, style) > limit) chars.pop();
@@ -215,8 +254,10 @@ export function standaloneLayout(el) {
     align,
     dx,
     dy,
-    ...(weight ? { weight } : {}),
-    ...(s?.italic === true ? { italic: true } : {}),
-    ...(letterSpacing ? { letterSpacing } : {}),
+    ...(s.weight ? { weight: s.weight } : {}),
+    ...(s.italic ? { italic: true } : {}),
+    ...(s.underline ? { underline: true } : {}),
+    ...(s.strikethrough ? { strikethrough: true } : {}),
+    ...(s.letterSpacing ? { letterSpacing: s.letterSpacing } : {}),
   };
 }

@@ -44,6 +44,7 @@ const COALESCEABLE_FIELDS = new Set([
   "roundness",
   "fontSize",
   "fontFamily",
+  "lineHeight",
   "textAlign",
   "verticalAlign",
   "startArrowhead",

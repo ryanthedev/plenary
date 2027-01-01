@@ -19,7 +19,8 @@ import { parseLinkCardUrl, parseLinkCardFromElement, elementLinkTarget, parsePro
 import { parseEmbedFromElement, embedPlayButtonRect } from "../../../packages/core/embed.js";
 import { buildTemplateScene, getTemplate } from "../../../packages/core/templates.js";
 import { buildTableElements } from "../../../packages/core/metadata.js";
-import { paint, imageCache, THEMES, color as safeColor, cappedDpr } from "./paint.js";
+import { paint, imageCache, THEMES, FACES, color as safeColor, cappedDpr } from "./paint.js";
+import { ink as resolveInk } from "../../../packages/core/render.js";
 import { applyThemeToDom, prefersDarkScheme } from "./theme.js";
 import { RASTER, VIDEO_MIME, createImporters } from "./importers.js";
 import { createBoardDialogs } from "./board-dialogs.js";
@@ -1226,8 +1227,20 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     ink.focus();
     ink.select();
   }
+  function resetInkTypography() {
+    Object.assign(ink.style, {
+      fontFamily: "",
+      fontWeight: "",
+      fontStyle: "",
+      textDecoration: "",
+      lineHeight: "",
+      letterSpacing: "",
+      color: "",
+    });
+  }
   function syncText() {
     if (draft) {
+      resetInkTypography();
       const ed = S.eds.board, el = ed.doc.get(draft.id);
       if (el) {
         const r = artboards.nodeRectOf("board", draft.id, draft.nodeId) ?? draft.rect;
@@ -1245,6 +1258,7 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
       if (ink.style.display !== "none") {
         document.body.classList.remove("ink-field");
         ink.style.display = "none"; ink.value = "";
+        resetInkTypography();
       }
       return;
     }
@@ -1253,7 +1267,26 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
     const oldHeight = ink.style.height;
     const wasHidden = ink.style.display === "none" || !ink.style.display;
     const fontSize = isCoarse() ? Math.max(16, box.size) : box.size;
-    Object.assign(ink.style, { display: "block", left: `${box.x}px`, top: `${box.y}px`, width: `${box.w}px`, height: `${box.h}px`, fontSize: `${fontSize}px`, textAlign: box.align });
+    const decs = [box.underline ? "underline" : "", box.strikethrough ? "line-through" : ""].filter(Boolean).join(" ") || "none";
+    const theme = THEMES[ui.theme] ?? THEMES.light;
+    const inkColor = box.color ? safeColor(resolveInk(box.color, theme) ?? theme.fg) : "";
+    const fontFace = box.font && Object.prototype.hasOwnProperty.call(FACES, box.font) ? FACES[box.font] : "";
+    Object.assign(ink.style, {
+      display: "block",
+      left: `${box.x}px`,
+      top: `${box.y}px`,
+      width: `${box.w}px`,
+      height: `${box.h}px`,
+      fontSize: `${fontSize}px`,
+      textAlign: box.align,
+      fontFamily: fontFace,
+      fontWeight: box.weight ? String(box.weight) : "",
+      fontStyle: box.italic ? "italic" : "normal",
+      textDecoration: decs,
+      lineHeight: box.lineHeight ? String(box.lineHeight) : "",
+      letterSpacing: box.letterSpacing ? `${box.letterSpacing}px` : "",
+      color: inkColor,
+    });
     if (ink.value !== ed.text.value) ink.value = ed.text.value;
     // Soft wrapping can add lines beyond the explicit newlines in textBox().
     if ((isCoarse() || lastPointerTouch) && ink.scrollHeight > box.h) ink.style.height = `${ink.scrollHeight + 4}px`;
@@ -1264,7 +1297,30 @@ export function mountApp({ startSession, net, board, me, prefs, theme: theme0 = 
   ink.addEventListener("input", () => { if (draft) draft.text = ink.value; else S.textEditor()?.setText(ink.value); syncText(); });
   ink.addEventListener("keydown", e => {
     e.stopPropagation();
-    if (e.key === "Escape" || (e.key === "Enter" && (e.metaKey || e.ctrlKey))) { e.preventDefault(); if (draft) void saveDraft(); else S.textEditor()?.commitText(); canvas.focus(); }
+    if (e.key === "Escape" || (e.key === "Enter" && (e.metaKey || e.ctrlKey))) { e.preventDefault(); if (draft) void saveDraft(); else S.textEditor()?.commitText(); canvas.focus(); return; }
+    if (draft || !S.may()) return;
+    const mod = e.metaKey || e.ctrlKey;
+    if (mod && !e.altKey) {
+      const k = String(e.key).toLowerCase();
+      const flag = !e.shiftKey && k === "b" ? "bold"
+        : !e.shiftKey && k === "i" ? "italic"
+        : !e.shiftKey && k === "u" ? "underline"
+        : e.shiftKey && k === "x" ? "strikethrough"
+        : null;
+      if (flag) {
+        const ed = S.textEditor();
+        if (!ed || ed.text?.frame) return;
+        e.preventDefault();
+        const start = ink.selectionStart, end = ink.selectionEnd;
+        ed.toggleTextFormat(flag);
+        dirty = true;
+        chromeDirty = true;
+        syncText();
+        if (typeof start === "number" && typeof end === "number" && typeof ink.setSelectionRange === "function") {
+          ink.setSelectionRange(start, end);
+        }
+      }
+    }
   });
   ink.addEventListener("blur", () => {
     if (draft) { void saveDraft(); return; }

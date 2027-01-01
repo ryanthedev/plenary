@@ -14,7 +14,7 @@ import { layoutChanges } from "./auto-layout.js";
 import { Doc } from "./doc.js";
 import {
   bbox, unionBox, inBox, center, normalize, hits, hitTest, shapeAt, bindTargetAt, bindingAt as resolveBindingAt, resolvedPoints, drawnPoints, curveThrough, settle, fileScene, portAt, mapIntoBox, segmentsIntersect,
-  bounds, corners, rotate, rotateAbout, angleOf, centerOf, toLocal, toWorld as elToWorld, normAngle,
+  bounds, corners, rotate, rotateAbout, angleOf, centerOf, toLocal, toWorld as elToWorld, normAngle, labelAnchor,
 } from "./geometry.js";
 import { RegionPick } from "./region.js";
 import { paintScene, cardSurfaceAt, topPaintAt, textLinkOf, shapeLinkOf, linkChipAt, paintedHitTest, project, rectCmds, withAlpha, paintSnapIndicator, paintHoverHighlight, outlineBoxCmds } from "./render.js";
@@ -24,7 +24,8 @@ import {
   timelineTracks, reorderTrackOrder, cascadeTracks, alignTracks,
   normalizeCues, cuesOf, nextCueAfter, prevCueBefore,
 } from "./anim.js";
-import { labelHostHeight, labelHostWidth, fitLabelFontSize } from "./text.js";
+import { labelArea, labelHostHeight, labelHostWidth, fitLabelFontSize, nativeTextStyleOf, wrapLines } from "./text.js";
+import { fontClass } from "./style.js";
 import { isMermaid, mermaidToElements } from "./mermaid.js";
 import { itemFromElements } from "./library.js";
 import { parseExcalidraw, toExcalidrawClipboard, remapExcalidrawIds } from "./excalidraw.js";
@@ -90,7 +91,14 @@ export class Editor {
     this.markup = false;
     this.sel = new Set();
     this.view = { x: 40, y: 40, scale: 1 }; this.size = { w: 800, h: 600 };
-    this.style = { strokeColor: DEFAULT_STROKE, backgroundColor: "transparent", fillStyle: "solid", strokeWidth: 2, strokeStyle: "solid", roughness: 1, opacity: 100, fontSize: 28, fontFamily: 2, roundness: null, elbowed: false };
+    this.style = {
+      strokeColor: DEFAULT_STROKE, backgroundColor: "transparent", fillStyle: "solid",
+      strokeWidth: 2, strokeStyle: "solid", roughness: 1, opacity: 100,
+      fontSize: 28, fontFamily: 2, lineHeight: 1.25,
+      textAlign: null, verticalAlign: null,
+      bold: false, italic: false, underline: false, strikethrough: false, textColor: null,
+      roundness: null, elbowed: false,
+    };
     this.activeLayer = this.doc.layers[this.doc.layers.length - 1].id;
     this.scopeStack = [];
     this.undoStack = []; this.redoStack = [];
@@ -321,7 +329,10 @@ export class Editor {
     // The rotate handle: out from the top edge's middle, away from the center.
     const c = mid(nw, se), len = Math.hypot(n.x - c.x, n.y - c.y) || 1;
     const rot = { kind: "rotate", x: n.x + (n.x - c.x) / len * ROT_GAP, y: n.y + (n.y - c.y) / len * ROT_GAP };
-    if (els.length === 1 && els[0].type === "text") return [rot];
+    if (els.length === 1 && els[0].type === "text") {
+      const e = mid(ne, se), w = mid(sw, nw);
+      return [{ kind: "resize", dir: "w", x: w.x, y: w.y }, { kind: "resize", dir: "e", x: e.x, y: e.y }, rot];
+    }
     /** @type {[string, { x: number, y: number }][]} */
     const corners = [["nw", nw], ["n", n], ["ne", ne], ["e", mid(ne, se)], ["se", se], ["s", mid(se, sw)], ["sw", sw], ["w", mid(sw, nw)]];
     return [...corners.map(([dir, p]) => ({ kind: "resize", dir, x: p.x, y: p.y })), rot];
@@ -585,7 +596,9 @@ export class Editor {
         this.g = { kind: "point", h: { kind: "point", i: h.i + 1 }, start: w, orig: new Map([[c.id, clone(c)]]), before: new Map([[el.id, before.get(el.id)]]) };
         return;
       }
-      this.g = { kind: h.kind === "point" ? "point" : "resize", h, start: w, box: this.selBox(), solo: this.soloRotated(), orig, before };
+      const nonLabels = els.filter(e => !isLabel(e));
+      const soloText = h.kind === "resize" && nonLabels.length === 1 && nonLabels[0].type === "text" && (h.dir === "w" || h.dir === "e") ? nonLabels[0] : null;
+      this.g = { kind: h.kind === "point" ? "point" : "resize", h, start: w, box: this.selBox(), solo: this.soloRotated(), soloText, orig, before };
       if (h.kind === "point") {
         const el = els[0];
         if (el && (h.i === 0 || h.i === el.points.length - 1)) {
@@ -769,7 +782,7 @@ export class Editor {
       }
       case "marquee": return this.dragSelect(g, p, w, m);
       case "move": return this.moveSel(g, p, w, m);
-      case "resize": return g.solo ? this.resizeRotated(g, w, m) : this.resizeSel(g, w, m);
+      case "resize": return g.soloText ? this.resizeSoloText(g, w) : g.solo ? this.resizeRotated(g, w, m) : this.resizeSel(g, w, m);
       case "rotate": return this.rotateSel(g, w, m);
       case "point": return this.movePoint(g, w, m);
       case "create": return this.dragCreate(g, w, m);
@@ -1200,6 +1213,34 @@ export class Editor {
     return !!m.shift !== media;
   }
 
+  // Resize a single standalone text box horizontally (w/e): sets autoResize: false,
+  // keeps fontSize, rewraps text, updates height to wrapped lines, and keeps the opposite edge fixed.
+  resizeSoloText(g, w) {
+    const o = g.soloText, orig = g.orig.get(o.id), b = bbox(orig), a = angleOf(orig), d = g.h.dir;
+    const p = toLocal(orig, w), s = toLocal(orig, g.start);
+    const dx = p.x - s.x;
+    const minW = Math.max(20, orig.fontSize || 16);
+    let x0 = b.x, x1 = b.x + b.w;
+    if (d === "e") x1 += dx;
+    else if (d === "w") x0 += dx;
+    const newW = Math.max(minW, x1 - x0);
+    const newX0 = d === "w" ? x1 - newW : x0;
+    const ts = nativeTextStyleOf(orig);
+    const lh = orig.lineHeight ?? 1.25;
+    const lines = wrapLines(orig.text, newW, orig.fontSize, orig.fontFamily, ts);
+    const newH = Math.max(1, lines.length) * orig.fontSize * lh;
+    const c0 = center(b);
+    const localCenter = { x: newX0 + newW / 2, y: b.y + newH / 2 };
+    const worldCenter = a ? rotate(localCenter, c0, a) : localCenter;
+    const el = clone(orig);
+    el.autoResize = false;
+    el.width = newW;
+    el.height = newH;
+    el.x = worldCenter.x - newW / 2;
+    el.y = worldCenter.y - newH / 2;
+    this.livePut(el);
+  }
+
   // Resize one rotated shape in its own frame, keeping the opposite handle fixed on screen.
   resizeRotated(g, w, m) {
     const o = g.solo, orig = g.orig.get(o.id), b = bbox(orig), a = angleOf(orig), d = g.h.dir;
@@ -1228,8 +1269,10 @@ export class Editor {
     if (l) {
       if (!l.customData?.fixedFontSize && l.text) {
         const l2 = clone(l);
-        l2.fontSize = fitLabelFontSize(l2.text, el, { fontFamily: l2.fontFamily, lineHeight: l2.lineHeight, min: 16, max: 44 });
-        const sz = textSize(l2.text, l2.fontSize, l2.lineHeight, l2.fontFamily);
+        const ts = nativeTextStyleOf(l2);
+        const lh = l2.lineHeight ?? 1.25;
+        l2.fontSize = fitLabelFontSize(l2.text, el, { fontFamily: l2.fontFamily, lineHeight: lh, min: 16, max: 44, style: ts });
+        const sz = textSize(l2.text, l2.fontSize, lh, l2.fontFamily, ts);
         l2.width = sz.w; l2.height = sz.h;
         this.fitHost(el, l2);
         this.livePut(el, l2);
@@ -1437,6 +1480,16 @@ export class Editor {
 
   // ── text ───────────────────────────────────────────────────────────────
 
+  _nextTextStyle() {
+    const ts = {};
+    if (this.style.bold) ts.weight = 700;
+    if (this.style.italic) ts.italic = true;
+    if (this.style.underline) ts.underline = true;
+    if (this.style.strikethrough) ts.strikethrough = true;
+    if (this.style.textColor) ts.color = this.style.textColor;
+    return Object.keys(ts).length ? ts : null;
+  }
+
   beginText(target, w) {
     let el, isNew = false;
     if (target && (isShape(target) || isLinear(target)) && target.type !== "freedraw" && target.type !== "frame") {
@@ -1444,12 +1497,36 @@ export class Editor {
       if (!el) {
         isNew = true;
         const c = center(bbox(target));
-        el = this.newEl("text", { x: c.x, y: c.y, containerId: target.id, textAlign: "center", verticalAlign: "middle", strokeColor: target.strokeColor, fontSize: this.style.fontSize, fontFamily: this.style.fontFamily });
+        const ts = this._nextTextStyle();
+        el = this.newEl("text", {
+          x: c.x, y: c.y, containerId: target.id,
+          textAlign: this.style.textAlign ?? "center",
+          verticalAlign: this.style.verticalAlign ?? "middle",
+          strokeColor: target.strokeColor,
+          fontSize: this.style.fontSize,
+          fontFamily: this.style.fontFamily,
+          lineHeight: this.style.lineHeight ?? 1.25,
+          ...(ts ? { customData: { textStyle: ts } } : {}),
+        });
       }
     } else if (target?.type === "frame") {
       this.text = { id: target.id, value: target.name ?? "", isNew: false, frame: true }; this.select([target.id]); return this.changed();
     } else if (target?.type === "text") el = target;
-    else { isNew = true; el = this.newEl("text", { x: w.x, y: w.y - this.style.fontSize * 0.6, strokeColor: this.style.strokeColor, fontSize: this.style.fontSize, fontFamily: this.style.fontFamily, opacity: this.style.opacity }); }
+    else {
+      isNew = true;
+      const ts = this._nextTextStyle();
+      el = this.newEl("text", {
+        x: w.x, y: w.y - this.style.fontSize * 0.6,
+        textAlign: this.style.textAlign ?? "left",
+        verticalAlign: this.style.verticalAlign ?? "top",
+        strokeColor: this.style.strokeColor,
+        fontSize: this.style.fontSize,
+        fontFamily: this.style.fontFamily,
+        lineHeight: this.style.lineHeight ?? 1.25,
+        opacity: this.style.opacity,
+        ...(ts ? { customData: { textStyle: ts } } : {}),
+      });
+    }
     this.text = { id: el.id, value: el.text ?? "", isNew, draft: isNew ? el : null };
     if (!this.markup && !this.toolLock) this.tool = "select";
     this.changed();
@@ -1460,11 +1537,88 @@ export class Editor {
     const t = this.text; if (!t) return null;
     const el = t.draft ?? this.doc.get(t.id); if (!el) return null;
     const host = el.containerId ? this.doc.get(el.containerId) : t.frame ? el : null;
-    const b = host ? bbox(host) : { x: el.x, y: el.y, w: Math.max(200, textSize(t.value || "M", el.fontSize, 1.25, el.fontFamily).w), h: el.fontSize * 1.4 };
-    const a = this.toScreen(b), s = this.view.scale;
-    if (t.frame) return { x: a.x, y: a.y - 26, w: Math.max(160, b.w * s), h: 24, size: 13, align: "left" };
-    const lines = Math.max(1, String(t.value).split("\n").length), h = Math.max(36, lines * el.fontSize * s * 1.3 + 14);
-    return { x: a.x, y: host ? a.y + (b.h * s) / 2 - h / 2 : a.y, w: Math.max(160, b.w * s), h, size: Math.max(12, el.fontSize * s), align: host ? "center" : "left", lines };
+    const s = this.view.scale;
+    if (t.frame) {
+      const b = bbox(el), a = this.toScreen(b);
+      return { x: a.x, y: a.y - 26, w: Math.max(160, b.w * s), h: 24, size: 13, align: "left" };
+    }
+    const ts = nativeTextStyleOf(el);
+    const lh = el.lineHeight ?? 1.25;
+    const align = el.textAlign === "left" || el.textAlign === "center" || el.textAlign === "right"
+      ? el.textAlign
+      : (host ? "center" : "left");
+    const verticalAlign = el.verticalAlign === "top" || el.verticalAlign === "middle" || el.verticalAlign === "bottom"
+      ? el.verticalAlign
+      : (host ? "middle" : "top");
+    let b;
+    if (host && isLinear(host)) {
+      const m = labelAnchor(this.doc, host) ?? [center(bbox(host)).x, center(bbox(host)).y];
+      const sz = textSize(t.value || "M", el.fontSize, lh, el.fontFamily, ts);
+      const lw = Math.max(160 / s, sz.w + 20 / s);
+      const lhBox = Math.max(sz.h, el.fontSize * lh);
+      b = { x: m[0] - lw / 2, y: m[1] - lhBox / 2, w: lw, h: lhBox };
+    } else if (host) {
+      b = labelArea(host);
+    } else {
+      const w0 = el.autoResize === false
+        ? el.width
+        : Math.max(200, textSize(t.value || "M", el.fontSize, lh, el.fontFamily, ts).w);
+      const h0 = el.autoResize === false ? el.height : el.fontSize * lh;
+      b = { x: el.x, y: el.y, w: w0, h: h0 };
+    }
+    const a = this.toScreen(b);
+    const wrappedLines = host && isShape(host)
+      ? wrapLines(t.value ?? "", Math.max(el.fontSize, b.w), el.fontSize, el.fontFamily, ts)
+      : (!host && el.autoResize === false)
+        ? wrapLines(t.value ?? "", Math.max(el.fontSize, b.w), el.fontSize, el.fontFamily, ts)
+        : String(t.value ?? "").split("\n");
+    const lines = Math.max(1, wrappedLines.length);
+    const boxW = Math.max(host && isShape(host) ? 40 : 160, b.w * s);
+    const boxH = host && isShape(host)
+      ? Math.max(36, b.h * s)
+      : Math.max(36, lines * el.fontSize * s * lh + 14);
+    const textH = lines * el.fontSize * s * lh;
+    let y = a.y;
+    let h = boxH;
+    if (host && isShape(host)) {
+      const contentH = Math.min(boxH, Math.max(36, textH + 10));
+      if (verticalAlign === "top") {
+        y = a.y;
+        h = contentH;
+      } else if (verticalAlign === "bottom") {
+        y = a.y + boxH - contentH;
+        h = contentH;
+      } else {
+        y = a.y + (boxH - contentH) / 2;
+        h = contentH;
+      }
+    } else if (!host && el.autoResize === false && el.height * s > boxH) {
+      const fullH = el.height * s;
+      if (verticalAlign === "middle") y = a.y + (fullH - boxH) / 2;
+      else if (verticalAlign === "bottom") y = a.y + fullH - boxH;
+    }
+    const rawColor = (ts.color && ts.color !== "transparent")
+      ? ts.color
+      : (el.strokeColor && el.strokeColor !== "transparent" ? el.strokeColor : null);
+    return {
+      x: a.x,
+      y,
+      w: boxW,
+      h,
+      size: Math.max(12, el.fontSize * s),
+      align,
+      verticalAlign,
+      lines,
+      fontFamily: el.fontFamily,
+      font: fontClass(el.fontFamily),
+      weight: ts.weight ?? 400,
+      italic: ts.italic,
+      underline: ts.underline,
+      strikethrough: ts.strikethrough,
+      lineHeight: lh,
+      letterSpacing: ts.letterSpacing ? ts.letterSpacing * s : 0,
+      color: rawColor,
+    };
   }
 
   setText(v) { if (this.text) { this.text.value = v; this.changed(); } }
@@ -1483,20 +1637,25 @@ export class Editor {
       if (!el) return;
       el.link = linkAfterTextEdit(el, value);
       el.text = el.originalText = value;
+      const ts = nativeTextStyleOf(el);
+      const lh = el.lineHeight ?? 1.25;
       if (el.containerId) {
         const host = tx.get(el.containerId);
         if (host && t.isNew) host.boundElements = (host.boundElements ?? []).concat([{ id: el.id, type: "text" }]);
         if (host && isShape(host)) {
           if (!el.customData?.fixedFontSize) {
-            el.fontSize = fitLabelFontSize(value, host, { fontFamily: el.fontFamily, lineHeight: el.lineHeight, min: 16, max: 44 });
+            el.fontSize = fitLabelFontSize(value, host, { fontFamily: el.fontFamily, lineHeight: lh, min: 16, max: 44, style: ts });
           }
-          const s = textSize(value, el.fontSize, el.lineHeight, el.fontFamily); el.width = s.w; el.height = s.h;
+          const s = textSize(value, el.fontSize, lh, el.fontFamily, ts); el.width = s.w; el.height = s.h;
           this.fitHost(host, el);
         } else {
-          const s = textSize(value, el.fontSize, el.lineHeight, el.fontFamily); el.width = s.w; el.height = s.h;
+          const s = textSize(value, el.fontSize, lh, el.fontFamily, ts); el.width = s.w; el.height = s.h;
         }
-      } else if (el.autoResize !== false) {
-        const s = textSize(value, el.fontSize, el.lineHeight, el.fontFamily); el.width = s.w; el.height = s.h;
+      } else if (el.autoResize === false) {
+        const lines = wrapLines(value, el.width, el.fontSize, el.fontFamily, ts);
+        el.height = Math.max(1, lines.length) * el.fontSize * lh;
+      } else {
+        const s = textSize(value, el.fontSize, lh, el.fontFamily, ts); el.width = s.w; el.height = s.h;
       }
     });
     if (!this.markup) this.select([this.text?.id ?? (this.doc.get(t.id)?.containerId ?? t.id)]);
@@ -2138,31 +2297,123 @@ export class Editor {
     return ids;
   }
 
+  _applyTextStylePatch(t, patch) {
+    let needsReflow = false;
+    let tsDirty = false;
+    const nextTs = { ...(t.customData?.textStyle ?? {}) };
+    for (const [k, v] of Object.entries(patch)) {
+      if (k === "fontSize") {
+        t.fontSize = v;
+        t.customData = { ...(t.customData ?? {}), fixedFontSize: true };
+        needsReflow = true;
+      } else if (k === "fontFamily" || k === "lineHeight") {
+        t[k] = v;
+        needsReflow = true;
+      } else if (k === "textAlign" || k === "verticalAlign") {
+        t[k] = v;
+      } else if (k === "bold" || k === "fontWeight") {
+        const w = k === "bold" ? (v ? 700 : 400) : (v === "bold" ? 700 : v === "normal" ? 400 : v);
+        const hasStyleWeight = t.customData?.style?.typography?.weight != null || t.customData?.style?.weight != null;
+        if (Number.isFinite(w) && w !== 400) nextTs.weight = Math.max(1, Math.min(1000, w));
+        else if (hasStyleWeight) nextTs.weight = 400;
+        else delete nextTs.weight;
+        tsDirty = true;
+        needsReflow = true;
+      } else if (k === "italic" || k === "fontStyle") {
+        const on = k === "italic" ? !!v : v === "italic";
+        const hasStyleItalic = t.customData?.style?.typography?.italic === true || t.customData?.style?.italic === true;
+        if (on) nextTs.italic = true;
+        else if (hasStyleItalic) nextTs.italic = false;
+        else delete nextTs.italic;
+        tsDirty = true;
+      } else if (k === "underline") {
+        if (v) nextTs.underline = true;
+        else delete nextTs.underline;
+        tsDirty = true;
+      } else if (k === "strikethrough") {
+        if (v) nextTs.strikethrough = true;
+        else delete nextTs.strikethrough;
+        tsDirty = true;
+      } else if (k === "textColor") {
+        if (v && v !== "transparent") nextTs.color = v;
+        else delete nextTs.color;
+        tsDirty = true;
+      }
+    }
+    if (tsDirty) {
+      const cd = { ...(t.customData ?? {}) };
+      if (Object.keys(nextTs).length) cd.textStyle = nextTs;
+      else delete cd.textStyle;
+      t.customData = cd;
+    }
+    return needsReflow;
+  }
+
+  _reflowTextElement(tx, t) {
+    const ts = nativeTextStyleOf(t);
+    const lh = t.lineHeight ?? 1.25;
+    if (t.containerId) {
+      const host = tx.get(t.containerId);
+      const sz = textSize(t.text, t.fontSize, lh, t.fontFamily, ts);
+      t.width = sz.w; t.height = sz.h;
+      if (host && isShape(host)) this.fitHost(host, t);
+    } else if (t.autoResize === false) {
+      const lines = wrapLines(t.text, t.width, t.fontSize, t.fontFamily, ts);
+      t.height = Math.max(1, lines.length) * t.fontSize * lh;
+    } else {
+      const sz = textSize(t.text, t.fontSize, lh, t.fontFamily, ts);
+      t.width = sz.w; t.height = sz.h;
+    }
+  }
+
   // Style the selection, and remember it for the next element drawn.
   setStyle(patch) {
-    Object.assign(this.style, patch);
+    const TEXT_ONLY = new Set(["fontSize", "fontFamily", "textAlign", "verticalAlign", "lineHeight", "fontWeight", "bold", "fontStyle", "italic", "underline", "strikethrough", "textColor"]);
+    for (const [k, v] of Object.entries(patch)) {
+      if (k === "fontWeight") this.style.bold = v === "bold" || (Number.isFinite(v) && v >= 600);
+      else if (k === "bold") this.style.bold = !!v;
+      else if (k === "fontStyle") this.style.italic = v === "italic";
+      else if (k === "italic") this.style.italic = !!v;
+      else if (k === "underline") this.style.underline = !!v;
+      else if (k === "strikethrough") this.style.strikethrough = !!v;
+      else if (k === "textColor") this.style.textColor = v && v !== "transparent" ? v : null;
+      else this.style[k] = v;
+    }
+    const textPatch = {};
+    let hasTextKeys = false;
+    for (const [k, v] of Object.entries(patch)) {
+      if (TEXT_ONLY.has(k)) { textPatch[k] = v; hasTextKeys = true; }
+    }
+    if (this.text && !this.text.frame && hasTextKeys) {
+      if (this.text.draft) {
+        this._applyTextStylePatch(this.text.draft, textPatch);
+        return this.changed();
+      }
+      const id = this.text.id;
+      this.transact(tx => {
+        const c = tx.get(id);
+        if (!c) return;
+        if (this._applyTextStylePatch(c, textPatch)) this._reflowTextElement(tx, c);
+      });
+      return;
+    }
     const els = this.selected(); if (!els.length) return this.changed();
     this.transact(tx => {
       for (const e of els) {
         const c = tx.get(e.id);
-        for (const [k, v] of Object.entries(patch)) {
-          if (k === "fontSize" || k === "fontFamily") {   // text takes its new size; a shape grows to fit its label
-            if (c.type === "text") {
-              c[k] = v;
-              if (k === "fontSize") c.customData = { ...(c.customData ?? {}), fixedFontSize: true };
-              const host = c.containerId && tx.get(c.containerId);
-              if (host && isShape(host)) this.fitHost(host, c);
-              else if (!c.containerId) { const sz = textSize(c.text, c.fontSize, c.lineHeight, c.fontFamily); c.width = sz.w; c.height = sz.h; }
-            }
-            const l = isShape(e) && this.doc.labelOf(e);
+        if (hasTextKeys) {
+          if (c.type === "text") {
+            if (this._applyTextStylePatch(c, textPatch)) this._reflowTextElement(tx, c);
+          } else if (isShape(e) || isLinear(e)) {
+            const l = this.doc.labelOf(e);
             if (l) {
               const cl = tx.get(l.id);
-              cl[k] = v;
-              if (k === "fontSize") cl.customData = { ...(cl.customData ?? {}), fixedFontSize: true };
-              this.fitHost(c, cl);
+              if (this._applyTextStylePatch(cl, textPatch)) this._reflowTextElement(tx, cl);
             }
-            continue;
           }
+        }
+        for (const [k, v] of Object.entries(patch)) {
+          if (TEXT_ONLY.has(k)) continue;
           if ((k === "backgroundColor" || k === "fillStyle") && !isShape(c)) continue;
           if (k === "roundness" && !["rectangle", "diamond", "arrow", "line"].includes(c.type)) continue;
           if (k === "elbowed") {   // arrow type: elbow arrows are routed; turning it off keeps the current bends
@@ -2170,9 +2421,9 @@ export class Editor {
             if (!v && c.elbowed) {
               const pts = resolvedPoints(this.doc, e); c.x = pts[0][0]; c.y = pts[0][1]; c.points = pts.map(p => [p[0] - c.x, p[1] - c.y]);
               // An elbow's legacy auto-routed fixedPoints (outside [0, 1]) aren't user-chosen; keep explicit port & perimeter pins.
-              for (const k of ["startBinding", "endBinding"]) {
-                const fp = c[k]?.fixedPoint;
-                if (fp && !c[k]?.side && (fp[0] < 0 || fp[0] > 1 || fp[1] < 0 || fp[1] > 1)) { const { fixedPoint, ...rest } = c[k]; c[k] = rest; }
+              for (const k2 of ["startBinding", "endBinding"]) {
+                const fp = c[k2]?.fixedPoint;
+                if (fp && !c[k2]?.side && (fp[0] < 0 || fp[0] > 1 || fp[1] < 0 || fp[1] > 1)) { const { fixedPoint, ...rest } = c[k2]; c[k2] = rest; }
               }
             }
             c.elbowed = v; if (v) c.roundness = null;
@@ -2181,10 +2432,42 @@ export class Editor {
           if (k === "endArrowhead" || k === "startArrowhead") { if (c.type === "arrow" || c.type === "line") c[k] = v; continue; }
           c[k] = v;
           if (k === "roundness" && v && isLinear(c) && !c.elbowed && c.points.length === 2) bow(c);   // a straight line made a curve: show it
-          if (k === "strokeColor") { const l = isShape(e) && this.doc.labelOf(e); if (l) tx.get(l.id).strokeColor = v; }
+          if (k === "strokeColor") {
+            if (c.type === "text" && c.customData?.textStyle?.color) {
+              const nextTs = { ...c.customData.textStyle };
+              delete nextTs.color;
+              const cd = { ...c.customData };
+              if (Object.keys(nextTs).length) cd.textStyle = nextTs;
+              else delete cd.textStyle;
+              c.customData = cd;
+            }
+            const l = isShape(e) && this.doc.labelOf(e);
+            if (l && !nativeTextStyleOf(l).color) tx.get(l.id).strokeColor = v;
+          }
         }
       }
     });
+  }
+
+  toggleTextFormat(flag) {
+    if (this.readOnly) return false;
+    let cur = Boolean(this.style[flag]);
+    if (this.text && !this.text.frame) {
+      const el = this.text.draft ?? this.doc.get(this.text.id);
+      if (el) {
+        const ts = nativeTextStyleOf(el);
+        cur = flag === "bold" ? (ts.weight ?? 400) >= 600 : Boolean(ts[flag]);
+      }
+    } else {
+      const e = this.selected().find(x => !isLabel(x));
+      const txt = e?.type === "text" ? e : (e && (isShape(e) || isLinear(e)) ? this.doc.labelOf(e) : null);
+      if (txt) {
+        const ts = nativeTextStyleOf(txt);
+        cur = flag === "bold" ? (ts.weight ?? 400) >= 600 : Boolean(ts[flag]);
+      }
+    }
+    this.setStyle({ [flag]: !cur });
+    return true;
   }
   // Bends: one in the middle of each straight selected line, all of them gone, or one gone.
   addBend() {
@@ -2625,12 +2908,23 @@ export class Editor {
   key(key, m = {}) {
     if (this.text) {
       if (key === "escape") { this.commitText(); return true; }
+      const k = key.toLowerCase(), mod = m.cmd || m.ctrl;
+      if (mod && !m.alt && !this.text.frame) {
+        if (!m.shift && k === "b") return this.toggleTextFormat("bold");
+        if (!m.shift && k === "i") return this.toggleTextFormat("italic");
+        if (!m.shift && k === "u") return this.toggleTextFormat("underline");
+        if (m.shift && k === "x") return this.toggleTextFormat("strikethrough");
+      }
       return false;   // the adapter's text input owns typing
     }
     const k = key.toLowerCase(), mod = m.cmd || m.ctrl;
     if (mod) {
       if (m.alt && !m.shift && k==="g") { this.wrapFrame(); return true; }
       if (m.alt) return false;
+      if (!m.shift && k === "b") return this.toggleTextFormat("bold");
+      if (!m.shift && k === "i") return this.toggleTextFormat("italic");
+      if (!m.shift && k === "u") return this.toggleTextFormat("underline");
+      if (m.shift && k === "x") return this.toggleTextFormat("strikethrough");
       const act = {
         z: () => (m.shift ? this.redo() : this.undo()), y: () => this.redo(),
         a: () => this.select(this.doc.visible().filter(e => !isLabel(e)).map(e => e.id)),
@@ -2687,7 +2981,12 @@ export class Editor {
     }
     return false;
   }
-  selectedFont() { const e = this.selected()[0]; if (!e) return null; if (e.type === "text") return e.fontSize; const l = isShape(e) && this.doc.labelOf(e); return l?.fontSize ?? null; }
+  selectedFont() {
+    const e = this.selected()[0]; if (!e) return null;
+    if (e.type === "text") return e.fontSize;
+    const l = (isShape(e) || isLinear(e)) && this.doc.labelOf(e);
+    return l?.fontSize ?? null;
+  }
 
   // Picking a drawing tool clears the selection (as in Excalidraw): its handles would cover the
   // connection points an arrow aims at, and style changes then go to the next shape.

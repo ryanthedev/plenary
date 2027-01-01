@@ -5,11 +5,11 @@ import { strokeWidthOf, isShape, isLinear, isLabel, isMedia, textSize } from "./
 import { elbowRoute } from "./elbow.js";
 import { clippingAncestors } from "./frame-tree.js";
 import { radiiOf, linearFill, hexColor } from "./style.js";
-import { labelLines, standaloneLayout, textWidth } from "./text.js";
+import { labelArea, labelLines, nativeTextStyleOf, standaloneLayout, textWidth } from "./text.js";
 import { spatialIndex } from "./spatial.js";
 
 function needsTextLayout(el) {
-  return el.autoResize === false || el.customData?.style ||
+  return el.autoResize === false || el.customData?.textStyle || el.customData?.style ||
     el.textAlign === "center" || el.textAlign === "right" ||
     el.verticalAlign === "bottom" || el.verticalAlign === "middle";
 }
@@ -272,15 +272,16 @@ export function loopTouches(loop, pts) {
 const ELLIPSE_STEPS = 32;
 export function outlinePoints(doc, el) {
   if (isLinear(el)) return drawnPoints(doc, el);
-  let b, c, a;
+  let b, pivot, a;
   if (isLabel(el)) {
     const host = doc.get(el.containerId), box = host && el.text ? labelBox(doc, el, host) : null;
     if (!box) return null;
-    b = { x: box.x, y: box.y, w: box.width, h: box.height }; a = angleOf(host);
-  } else { b = bbox(el); a = angleOf(el); }
-  c = center(b);
-  const rx = b.w / 2, ry = b.h / 2, out = [];
-  const add = (x, y) => { const p = rotate({ x: c.x + x, y: c.y + y }, c, a); out.push([p.x, p.y]); };
+    b = { x: box.x, y: box.y, w: box.width, h: box.height };
+    a = isLinear(host) ? 0 : angleOf(host);
+    pivot = isLinear(host) ? center(b) : center(bbox(host));
+  } else { b = bbox(el); a = angleOf(el); pivot = center(b); }
+  const c = center(b), rx = b.w / 2, ry = b.h / 2, out = [];
+  const add = (x, y) => { const p = rotate({ x: c.x + x, y: c.y + y }, pivot, a); out.push([p.x, p.y]); };
   if (el.type === "ellipse") for (let i = 0; i < ELLIPSE_STEPS; i++) { const t = i / ELLIPSE_STEPS * Math.PI * 2; add(Math.cos(t) * rx, Math.sin(t) * ry); }
   else if (el.type === "diamond") { add(0, -ry); add(rx, 0); add(0, ry); add(-rx, 0); }
   else { add(-rx, -ry); add(rx, -ry); add(rx, ry); add(-rx, ry); }
@@ -799,13 +800,23 @@ export function fileScene(doc, scene) {
 
 export function labelBox(doc, label, host) {
   const lh = label.lineHeight ?? 1.25;
-  let c, lines;
+  const style = nativeTextStyleOf(label);
   if (isLinear(host)) {
     const m = labelAnchor(doc, host); if (!m) return null;
-    c = { x: m[0], y: m[1] }; lines = String(label.text ?? "").split("\n");
-  } else { c = center(bbox({ ...host, angle: 0 })); lines = labelLines(label, host); }
-  const width = Math.max(1, ...lines.map(l => textSize(l, label.fontSize, lh, label.fontFamily).w)), height = lines.length * label.fontSize * lh;
-  return { x: c.x - width / 2, y: c.y - height / 2, width, height };
+    const lines = String(label.text ?? "").split("\n");
+    const width = Math.max(1, ...lines.map(l => textSize(l, label.fontSize, lh, label.fontFamily, style).w));
+    const height = lines.length * label.fontSize * lh;
+    return { x: m[0] - width / 2, y: m[1] - height / 2, width, height };
+  }
+  const area = labelArea(host);
+  const lines = labelLines(label, host, style);
+  const width = Math.max(1, ...lines.map(l => textSize(l, label.fontSize, lh, label.fontFamily, style).w));
+  const height = lines.length * label.fontSize * lh;
+  const align = label.textAlign === "left" || label.textAlign === "right" ? label.textAlign : "center";
+  const vAlign = label.verticalAlign === "top" || label.verticalAlign === "bottom" ? label.verticalAlign : "middle";
+  const x = align === "left" ? area.x : align === "right" ? area.x + area.w - width : area.x + (area.w - width) / 2;
+  const y = vAlign === "top" ? area.y : vAlign === "bottom" ? area.y + area.h - height : area.y + (area.h - height) / 2;
+  return { x, y, width, height };
 }
 
 // Map an element from box `from` into box `to` (resizing a selection).

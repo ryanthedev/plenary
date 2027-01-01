@@ -236,7 +236,9 @@ export function toSvg(items, { width, height, background, files = {}, scale = 1,
       const p3 = `${(cx - r * 0.32).toFixed(1)},${(cy + r * 0.45).toFixed(1)}`;
       seg.push(`<g opacity="${op.toFixed(3)}"${turn}><rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${h.toFixed(1)}" fill="#18181b" stroke="#52525b" stroke-width="1"/><circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${r.toFixed(1)}" fill="#ffffff" fill-opacity="0.22"/><polygon points="${p1} ${p2} ${p3}" fill="#ffffff"/></g>`);
     } else if (it.t === "text") {
-      const text = String(it.text ?? ""); if (!text) continue;
+      let text = String(it.text ?? "");
+      if (it.reveal != null && it.reveal < 1) text = text.slice(0, Math.round(text.length * Math.max(0, it.reveal)));
+      if (!text) continue;
       const deg = num(it.angle) * 180 / Math.PI;
       if (deg) seg.push(`<g transform="rotate(${deg.toFixed(2)} ${num(it.cx).toFixed(1)} ${num(it.cy).toFixed(1)})">`);
       const size = num(it.size, 16), lines = text.split("\n"), lh = size * num(it.lineHeight, 1.25), [c, o] = color(it.color, op);
@@ -244,12 +246,24 @@ export function toSvg(items, { width, height, background, files = {}, scale = 1,
       if (it.weight) attrs += ` font-weight="${num(it.weight, 400)}"`;
       if (it.italic) attrs += ' font-style="italic"';
       if (it.letterSpacing) attrs += ` letter-spacing="${num(it.letterSpacing)}"`;
-      if (!it.box && it.align === "center") attrs += ' text-anchor="middle"';
-      if (!it.box && it.align === "right") attrs += ' text-anchor="end"';
+      const decs = [];
+      if (it.underline) decs.push("underline");
+      if (it.strikethrough) decs.push("line-through");
+      const decAttr = decs.length ? ` text-decoration="${decs.join(" ")}"` : "";
       if (it.box) {
-        const cx = num(it.box.x) + num(it.box.w) / 2, top = num(it.box.y) + num(it.box.h) / 2 - (lines.length * lh) / 2;
-        lines.forEach((l, i) => seg.push(`<text x="${cx.toFixed(1)}" y="${(top + lh * (i + 0.75)).toFixed(1)}" ${attrs} text-anchor="middle">${esc(l)}</text>`));
-      } else lines.forEach((l, i) => seg.push(`<text x="${num(it.x).toFixed(1)}" y="${(num(it.y) + lh * (i + 0.75)).toFixed(1)}" ${attrs}>${esc(l)}</text>`));
+        const align = it.align === "left" || it.align === "right" ? it.align : "center";
+        const vAlign = it.verticalAlign === "top" || it.verticalAlign === "bottom" ? it.verticalAlign : "middle";
+        const bx = num(it.box.x), by = num(it.box.y), bw = num(it.box.w), bh = num(it.box.h);
+        const ax = align === "left" ? bx : align === "right" ? bx + bw : bx + bw / 2;
+        const blockH = lines.length * lh;
+        const top = vAlign === "top" ? by : vAlign === "bottom" ? by + bh - blockH : by + (bh - blockH) / 2;
+        const anchorAttr = align === "center" ? ' text-anchor="middle"' : align === "right" ? ' text-anchor="end"' : "";
+        lines.forEach((l, i) => seg.push(`<text x="${ax.toFixed(1)}" y="${(top + lh * (i + 0.75)).toFixed(1)}" ${attrs}${anchorAttr}${l ? decAttr : ""}>${esc(l)}</text>`));
+      } else {
+        const align = it.align === "center" || it.align === "right" ? it.align : "left";
+        const anchorAttr = align === "center" ? ' text-anchor="middle"' : align === "right" ? ' text-anchor="end"' : "";
+        lines.forEach((l, i) => seg.push(`<text x="${num(it.x).toFixed(1)}" y="${(num(it.y) + lh * (i + 0.75)).toFixed(1)}" ${attrs}${anchorAttr}${l ? decAttr : ""}>${esc(l)}</text>`));
+      }
       if (deg) seg.push("</g>");
     }
     if (!seg.length) continue;

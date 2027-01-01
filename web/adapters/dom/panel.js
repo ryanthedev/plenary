@@ -10,7 +10,8 @@ import { STROKES, FILLS, WIDTHS, STYLES } from "../../../packages/core/editor.js
 import { panelSections, applyPanel } from "../../../packages/core/panel.js";
 import { PRESETS, getPreset, EASING_META, canonicalEasing, presetsByCategory } from "../../../packages/core/anim.js";
 import { FONT_FAMILY, fontClass } from "../../../packages/core/style.js";
-import { isShape, isLabel, layerOf } from "../../../packages/core/model.js";
+import { isShape, isLinear, isLabel, layerOf } from "../../../packages/core/model.js";
+import { nativeTextStyleOf } from "../../../packages/core/text.js";
 import { listNamedFrames } from "../../../packages/core/views.js";
 import { parseLibrary, mergeLibrary } from "../../../packages/core/library.js";
 import { BLEND_MODES, CLIP_SHAPES, effectsOf, normalizeEffects } from "../../../packages/core/effects.js";
@@ -33,24 +34,46 @@ import { ALL_PROP_KEYS, contextualPropKeys } from "../../core/ribbon.js";
 export const HEADS = [["none", null, null], ["→", null, "arrow"], ["↔", "arrow", "arrow"], ["▶", null, "triangle"], ["▷", null, "triangle_outline"], ["●", null, "dot"], ["◆", null, "diamond"], ["⊣", null, "bar"]];
 export const OPACITIES = [100, 75, 50, 25];
 export const SIZES = [20, 28, 36, 48];
+export const LINE_HEIGHTS = [1, 1.25, 1.5, 1.75];
 
 /**
  * Compute what the Properties section shows as active: the first selected element's values, else the next-shape style.
  * @param {any} ed
- * @returns {{ count: number, strokeColor: any, backgroundColor: any, strokeWidth: any, strokeStyle: any, roughness: any, opacity: any, fillStyle: any, round: boolean, font: string, fontSize: number, arrowType: string, heads: [any, any], blendMode: string, clipShape: string }}
  */
 export function propsModel(ed) {
   const sel = ed.selected().filter(e => !isLabel(e)), e = sel[0], st = ed.style;
-  const label = e && isShape(e) ? ed.doc.labelOf(e) : null;
+  const label = e && (isShape(e) || isLinear(e)) ? ed.doc.labelOf(e) : null;
   const txt = e?.type === "text" ? e : label;
+  const ts = txt ? nativeTextStyleOf(txt) : null;
   const v = k => (e && e[k] !== undefined ? e[k] : st[k]);
   const arrow = sel.find(x => x.type === "arrow" || x.type === "line");
   const fx = effectsOf(e);
+  const hasArrowLabel = sel.some(x => (x.type === "arrow" || x.type === "line") && !!ed.doc.labelOf(x));
+  const onlyAutoText = sel.length > 0 && sel.every(x => x.type === "text" && x.autoResize !== false);
+  const onlyArrows = sel.length > 0 && sel.every(x => x.type === "arrow" || x.type === "line");
+  const showVerticalAlign = !onlyAutoText && !onlyArrows;
+  const defaultAlign = txt ? (txt.containerId ? "center" : "left") : (st.textAlign ?? (e && (isShape(e) || isLinear(e)) ? "center" : "left"));
+  const defaultVAlign = txt ? (txt.containerId ? "middle" : "top") : (st.verticalAlign ?? (e && (isShape(e) || isLinear(e)) ? "middle" : "top"));
+  const resolvedTextColor = (ts?.color && ts.color !== "transparent")
+    ? ts.color
+    : (txt
+        ? (txt.strokeColor && txt.strokeColor !== "transparent" ? txt.strokeColor : null)
+        : (st.textColor ?? st.strokeColor));
   return {
     count: sel.length,
     strokeColor: v("strokeColor"), backgroundColor: v("backgroundColor"), strokeWidth: v("strokeWidth"), strokeStyle: v("strokeStyle"),
     roughness: v("roughness"), opacity: v("opacity"), fillStyle: v("fillStyle"), round: !!v("roundness"),
     font: fontClass(txt?.fontFamily ?? st.fontFamily), fontSize: txt?.fontSize ?? st.fontSize,
+    lineHeight: txt?.lineHeight ?? st.lineHeight ?? 1.25,
+    textAlign: txt?.textAlign ?? defaultAlign,
+    verticalAlign: txt?.verticalAlign ?? defaultVAlign,
+    bold: ts ? (ts.weight ?? 400) >= 600 : Boolean(st.bold),
+    italic: ts ? Boolean(ts.italic) : Boolean(st.italic),
+    underline: ts ? Boolean(ts.underline) : Boolean(st.underline),
+    strikethrough: ts ? Boolean(ts.strikethrough) : Boolean(st.strikethrough),
+    textColor: resolvedTextColor,
+    hasArrowLabel,
+    showVerticalAlign,
     arrowType: arrow ? (arrow.elbowed ? "elbow" : arrow.roundness ? "curve" : "sharp") : st.elbowed ? "elbow" : st.roundness ? "curve" : "sharp",
     heads: arrow ? [arrow.startArrowhead ?? null, arrow.endArrowhead ?? null] : [null, "arrow"],
     blendMode: fx.blendMode,
@@ -90,7 +113,7 @@ export const STYLE_ROWS = [
   ["Font", "", "fontFamily", Object.entries(FONT_FAMILY).map(([k, v]) => [k, v])],
   ["Text", "= -", "fontSize", SIZES.map(s => [String(s), s])],
 ];
-const NOTE_ROWS = new Set(["strokeColor", "backgroundColor", "strokeWidth", "strokeStyle", "opacity", "fontFamily", "fontSize"]);
+const NOTE_ROWS = new Set(["strokeColor", "backgroundColor", "strokeWidth", "strokeStyle", "opacity", "fontFamily", "fontSize", "textAlign", "verticalAlign", "textFormat", "textColor", "lineHeight"]);
 const isOn = (m, key, val) => {
   if (key === "roundness") return m.round === !!val;
   if (key === "fontFamily") return m.font === fontClass(val);
@@ -238,11 +261,23 @@ export function renderPanel(_root, ctx) {
     const out = [];
     const selNonLabels = ed.selected().filter(e => e && !isLabel(e));
     const selTypes = selNonLabels.map(e => e.type);
-    const allowed = ribbonMode
-      ? new Set(contextualPropKeys({ selectionTypes: selTypes, tool: S.tool, showAll: ribbonShowAll }))
-      : null;
+    const contextKeys = new Set(contextualPropKeys({
+      selectionTypes: selTypes,
+      tool: S.tool,
+      showAll: ribbonMode ? ribbonShowAll : false,
+      hasArrowLabel: m.hasArrowLabel,
+      showVerticalAlign: m.showVerticalAlign,
+    }));
+    const allowed = ribbonMode ? contextKeys : null;
+    const sheetAllowText = k => (!notesOnly || NOTE_ROWS.has(k)) && contextKeys.has(k);
     const hasHiddenProps = ribbonMode
-      ? contextualPropKeys({ selectionTypes: selTypes, tool: S.tool, showAll: false }).length < ALL_PROP_KEYS.length
+      ? contextualPropKeys({
+          selectionTypes: selTypes,
+          tool: S.tool,
+          showAll: false,
+          hasArrowLabel: m.hasArrowLabel,
+          showVerticalAlign: m.showVerticalAlign,
+        }).length < ALL_PROP_KEYS.length
       : false;
     const styleRowByProp = new Map(STYLE_ROWS.map(entry => [entry[2], entry]));
     const buildColorPill = (lab, prop, opts) => {
@@ -256,6 +291,7 @@ export function renderPanel(_root, ctx) {
             type: "button",
             title: val === "transparent" ? "No fill" : val,
             "aria-label": val,
+            "aria-pressed": String(on),
             disabled: dis,
             "data-fk": `chip:${prop}:${val}`,
             style: val === "transparent" ? {} : { background: val },
@@ -368,23 +404,119 @@ export function renderPanel(_root, ctx) {
         if (arrowGroup) out.push(arrowGroup);
       }
 
-      // 5. Text group: Font (Row 1), Size (Row 2)
+      // 5. Text group: Font, Size (+ numeric), Format (B/I/U/S), Text color, Align, V-Align, Line height
+      const allowProp = k => (!notesOnly || NOTE_ROWS.has(k)) && (!allowed || allowed.has(k));
+      const sizeRow = allowProp("fontSize") ? (() => {
+        const presetBtns = SIZES.map(sz =>
+          choice(String(sz), m.fontSize === sz, () => style({ fontSize: sz }), `Font size ${sz}`, `chip:fontSize:${sz}`, null, `Font size ${sz}`)
+        );
+        const numIn = h("input.field.ribbon-size-num", {
+          type: "number",
+          min: "8",
+          max: "256",
+          step: "1",
+          value: String(Math.round(m.fontSize || 28)),
+          title: "Font size",
+          "aria-label": "Font size",
+          "data-fk": "input:fontSize",
+          disabled: dis,
+          onchange: ev => {
+            const val = Number(ev.target.value);
+            if (Number.isFinite(val)) style({ fontSize: Math.max(8, Math.min(256, Math.round(val))) });
+          },
+        });
+        return h("div.row.ribbon-row", {},
+          h("span.lab", { title: "Size (= -)" }, "Size"),
+          h("span.opts.ribbon-size-wrap", {},
+            h("span.ribbon-segments", { role: "group", "aria-label": "Size presets" }, presetBtns),
+            numIn));
+      })() : null;
+      const formatRow = allowProp("textFormat") ? ribbonChoices("Format", "", [
+        choice("B", m.bold, () => style({ bold: !m.bold }), "Bold (⌘B)", "chip:bold", null, "Bold"),
+        choice("I", m.italic, () => style({ italic: !m.italic }), "Italic (⌘I)", "chip:italic", null, "Italic"),
+        choice("U", m.underline, () => style({ underline: !m.underline }), "Underline (⌘U)", "chip:underline", null, "Underline"),
+        choice("S", m.strikethrough, () => style({ strikethrough: !m.strikethrough }), "Strikethrough (⌘⇧X)", "chip:strikethrough", null, "Strikethrough"),
+      ]) : null;
+      const alignRow = allowProp("textAlign") ? ribbonChoices("Align", "", [
+        choice("Left", m.textAlign === "left", () => style({ textAlign: "left" }), "Align left", "chip:textAlign:left", null, "Align left"),
+        choice("Center", m.textAlign === "center", () => style({ textAlign: "center" }), "Align center", "chip:textAlign:center", null, "Align center"),
+        choice("Right", m.textAlign === "right", () => style({ textAlign: "right" }), "Align right", "chip:textAlign:right", null, "Align right"),
+      ]) : null;
+      const vAlignRow = allowProp("verticalAlign") ? ribbonChoices("V-Align", "", [
+        choice("Top", m.verticalAlign === "top", () => style({ verticalAlign: "top" }), "Align top", "chip:verticalAlign:top", null, "Align top"),
+        choice("Mid", m.verticalAlign === "middle", () => style({ verticalAlign: "middle" }), "Align middle", "chip:verticalAlign:middle", null, "Align middle"),
+        choice("Bot", m.verticalAlign === "bottom", () => style({ verticalAlign: "bottom" }), "Align bottom", "chip:verticalAlign:bottom", null, "Align bottom"),
+      ]) : null;
+      const lineHeightRow = allowProp("lineHeight") ? ribbonChoices("Line H", "", LINE_HEIGHTS.map(lh => {
+        const label = lh === 1 ? "1.0" : String(lh);
+        return choice(label, Math.abs((m.lineHeight ?? 1.25) - lh) < 0.01, () => style({ lineHeight: lh }),
+          `Line height ${label}`, `chip:lineHeight:${label}`, null, `Line height ${label}`);
+      })) : null;
+      const textColorRow = allowProp("textColor")
+        ? h("div.row.ribbon-row.ribbon-color-pair", {}, h("span.opts", {}, buildColorPill("Text", "textColor", STROKES.map(c => [c, c]))))
+        : null;
       const textGroup = ribbonGroup("text", "Text", [
         buildStyleRow("fontFamily"),
-        buildStyleRow("fontSize", "Size"),
+        sizeRow,
+        formatRow,
+        alignRow,
+        vAlignRow,
+        lineHeightRow,
+        textColorRow,
       ]);
       if (textGroup) out.push(textGroup);
     } else {
+      const sheetBtn = (label, on, onclick, ariaLabel, fk) => {
+        const btn = h("button.c" + (on ? ".on" : ""), {
+          type: "button",
+          title: ariaLabel,
+          "aria-label": ariaLabel,
+          "aria-pressed": String(on),
+          disabled: dis,
+          "data-fk": fk,
+          style: touchBtnStyle,
+          onclick,
+        }, label);
+        return btn;
+      };
       for (const [lab, key, prop, opts] of STYLE_ROWS) {
         if (notesOnly && !NOTE_ROWS.has(prop)) continue;
+        if ((prop === "fontFamily" || prop === "fontSize") && !contextKeys.has(prop)) continue;
         const isColor = prop === "strokeColor" || prop === "backgroundColor";
         const ctrls = opts.map(([t, val]) => {
           if (isColor) {
             const on = m[prop] === val;
-            return h("button.sw" + (val === "transparent" ? ".none" : "") + (on ? ".on" : ""), { title: val === "transparent" ? "No fill" : val, "aria-label": val, disabled: dis, "data-fk": `chip:${prop}:${val}`, style: val === "transparent" ? {} : { background: val }, onclick: () => style({ [prop]: val }) });
+            return h("button.sw" + (val === "transparent" ? ".none" : "") + (on ? ".on" : ""), {
+              type: "button",
+              title: val === "transparent" ? "No fill" : val,
+              "aria-label": val,
+              "aria-pressed": String(on),
+              disabled: dis,
+              "data-fk": `chip:${prop}:${val}`,
+              style: { ...(touchBtnStyle ?? {}), ...(val === "transparent" ? {} : { background: val }) },
+              onclick: () => style({ [prop]: val }),
+            });
           }
-          return chip(t, isOn(m, prop, val), () => style({ [prop]: val }), `${prop} ${JSON.stringify(val)}`, false, `chip:${prop}:${JSON.stringify(val)}`);
+          return sheetBtn(t, isOn(m, prop, val), () => style({ [prop]: val }), `${lab} ${t}`, `chip:${prop}:${JSON.stringify(val)}`);
         });
+        if (prop === "fontSize") {
+          ctrls.push(h("input.field.ribbon-size-num", {
+            type: "number",
+            min: "8",
+            max: "256",
+            step: "1",
+            value: String(Math.round(m.fontSize || 28)),
+            title: "Font size",
+            "aria-label": "Font size",
+            "data-fk": "input:fontSize",
+            disabled: dis,
+            style: touchBtnStyle,
+            onchange: ev => {
+              const val = Number(ev.target.value);
+              if (Number.isFinite(val)) style({ fontSize: Math.max(8, Math.min(256, Math.round(val))) });
+            },
+          }));
+        }
         if (isColor) {
           const pickerOpen = ctx.colorPicker === prop;
           const customBtn = h("button.sw.sw-custom" + (pickerOpen ? ".on" : ""), {
@@ -394,6 +526,7 @@ export function renderPanel(_root, ctx) {
             "aria-expanded": String(pickerOpen),
             "data-custom-color": prop,
             disabled: dis,
+            style: touchBtnStyle,
             onclick: () => ctx.setColorPicker?.(pickerOpen ? null : prop),
           }, icon("palette", { size: 13 }));
           ctrls.push(customBtn);
@@ -407,6 +540,74 @@ export function renderPanel(_root, ctx) {
             canvas: ctx.canvas ?? null,
             pickerState: ctx.colorPickerState ?? null,
             onChange: hex => style({ [prop]: hex }),
+            onClose: () => ctx.setColorPicker?.(null),
+            h,
+          }));
+        }
+      }
+      // Text formatting, alignment, line height, and text color in mobile sheet
+      if (sheetAllowText("textFormat")) {
+        out.push(row("Format", "", [
+          sheetBtn("B", m.bold, () => style({ bold: !m.bold }), "Bold", "chip:bold"),
+          sheetBtn("I", m.italic, () => style({ italic: !m.italic }), "Italic", "chip:italic"),
+          sheetBtn("U", m.underline, () => style({ underline: !m.underline }), "Underline", "chip:underline"),
+          sheetBtn("S", m.strikethrough, () => style({ strikethrough: !m.strikethrough }), "Strikethrough", "chip:strikethrough"),
+        ]));
+      }
+      if (sheetAllowText("textAlign")) {
+        out.push(row("Align", "", [
+          sheetBtn("Left", m.textAlign === "left", () => style({ textAlign: "left" }), "Align left", "chip:textAlign:left"),
+          sheetBtn("Center", m.textAlign === "center", () => style({ textAlign: "center" }), "Align center", "chip:textAlign:center"),
+          sheetBtn("Right", m.textAlign === "right", () => style({ textAlign: "right" }), "Align right", "chip:textAlign:right"),
+        ]));
+      }
+      if (sheetAllowText("verticalAlign")) {
+        out.push(row("V-Align", "", [
+          sheetBtn("Top", m.verticalAlign === "top", () => style({ verticalAlign: "top" }), "Align top", "chip:verticalAlign:top"),
+          sheetBtn("Middle", m.verticalAlign === "middle", () => style({ verticalAlign: "middle" }), "Align middle", "chip:verticalAlign:middle"),
+          sheetBtn("Bottom", m.verticalAlign === "bottom", () => style({ verticalAlign: "bottom" }), "Align bottom", "chip:verticalAlign:bottom"),
+        ]));
+      }
+      if (sheetAllowText("lineHeight")) {
+        out.push(row("Line H", "", LINE_HEIGHTS.map(lh => {
+          const label = lh === 1 ? "1.0" : String(lh);
+          return sheetBtn(label, Math.abs((m.lineHeight ?? 1.25) - lh) < 0.01, () => style({ lineHeight: lh }), `Line height ${label}`, `chip:lineHeight:${label}`);
+        })));
+      }
+      if (sheetAllowText("textColor")) {
+        const textSwatches = STROKES.map(val => {
+          const on = m.textColor === val;
+          return h("button.sw" + (on ? ".on" : ""), {
+            type: "button",
+            title: `Text color ${val}`,
+            "aria-label": `Text color ${val}`,
+            "aria-pressed": String(on),
+            disabled: dis,
+            "data-fk": `chip:textColor:${val}`,
+            style: { ...(touchBtnStyle ?? {}), background: val },
+            onclick: () => style({ textColor: val }),
+          });
+        });
+        const textPickerOpen = ctx.colorPicker === "textColor";
+        textSwatches.push(h("button.sw.sw-custom" + (textPickerOpen ? ".on" : ""), {
+          type: "button",
+          title: "Custom text color",
+          "aria-label": "Custom text color",
+          "aria-expanded": String(textPickerOpen),
+          "data-custom-color": "textColor",
+          disabled: dis,
+          style: touchBtnStyle,
+          onclick: () => ctx.setColorPicker?.(textPickerOpen ? null : "textColor"),
+        }, icon("palette", { size: 13 })));
+        out.push(row("Text color", "", textSwatches));
+        if (textPickerOpen) {
+          out.push(createColorPicker({
+            value: m.textColor && m.textColor !== "transparent" ? m.textColor : "#1e1e1e",
+            disabled: dis,
+            prefs: ctx.prefs ?? null,
+            canvas: ctx.canvas ?? null,
+            pickerState: ctx.colorPickerState ?? null,
+            onChange: hex => style({ textColor: hex }),
             onClose: () => ctx.setColorPicker?.(null),
             h,
           }));

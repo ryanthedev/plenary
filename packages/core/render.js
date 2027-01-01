@@ -14,7 +14,7 @@ import { spatialIndex } from "./spatial.js";
 import { animState } from "./anim.js";
 import { mapCommands, flatten, vectorCommands } from "./vector-path.js";
 import { radiiOf, roundedRect, linearFill, hexColor, shadowsOf, styleExtent } from "./style.js";
-import { standaloneLayout, labelLines, textWidth } from "./text.js";
+import { standaloneLayout, labelArea, labelLines, nativeTextStyleOf, textWidth } from "./text.js";
 import { cornerRadius, roundPolygon, fillLines, arrowheadCmds, fontClass, FONT_FAMILY } from "./style.js";
 import { parseLinkCardFromElement, linkCardOpenBadgeRect, textLinkTarget, shapeLinkTarget } from "./link-card.js";
 import { parseEmbedFromElement } from "./embed.js";
@@ -231,23 +231,27 @@ export function ink(c, theme) {
 }
 
 function labelInk(box, doc, el, theme) {
-  if (!isInkColor(el.strokeColor)) return ink(el.strokeColor, theme);
-  if (!isShape(box) || box.type === "frame") return ink(el.strokeColor, theme);
+  const tsColor = nativeTextStyleOf(el).color;
+  const raw = (tsColor && tsColor !== "transparent")
+    ? tsColor
+    : (el.strokeColor && el.strokeColor !== "transparent" ? el.strokeColor : DEFAULT_STROKE);
+  if (!isInkColor(raw)) return ink(raw, theme);
+  if (!isShape(box) || box.type === "frame") return ink(raw, theme);
   const solid = !box.fillStyle || box.fillStyle === "solid";
   const boxFill = solid ? ink(box.backgroundColor, theme) : null;
   const boxOp = elementOpacity(doc, box);
   const boxFg = boxFill && boxOp > 0 ? hexToRgba(boxFill) : null;
   if (boxFill && boxOp > 0 && (!boxFg || effectsOf(box).blendMode !== "normal")) {
-    return rawDarkInk(el.strokeColor);
+    return rawDarkInk(raw);
   }
   const boxAlpha = boxFg ? boxFg.a * Math.max(0, Math.min(1, boxOp)) : 0;
   if (boxFg && boxAlpha >= 1) {
     return relativeLuminance(boxFg) <= UNREADABLE_DARK_LUMINANCE
       ? lightInkFor(theme)
-      : rawDarkInk(el.strokeColor);
+      : rawDarkInk(raw);
   }
   const baseBg = hexToRgba(theme?.bg);
-  if (!baseBg) return rawDarkInk(el.strokeColor);
+  if (!baseBg) return rawDarkInk(raw);
   const c = centerOf(box);
   const behind = backdropsBefore(doc, box, c.x, c.y, c.x, c.y);
   let surface = baseBg;
@@ -255,7 +259,7 @@ function labelInk(box, doc, el, theme) {
   if (behind) {
     for (let i = 0; i < behind.length; i++) {
       const contrib = backdropContribution(doc, behind[i], c, theme);
-      if (contrib === "unknown") return rawDarkInk(el.strokeColor);
+      if (contrib === "unknown") return rawDarkInk(raw);
       if (contrib) { surface = compositeOver(contrib.fg, surface, contrib.opacity); covered = true; }
     }
   }
@@ -263,28 +267,30 @@ function labelInk(box, doc, el, theme) {
     surface = compositeOver(boxFg, surface, boxOp);
     return relativeLuminance(surface) <= UNREADABLE_DARK_LUMINANCE
       ? lightInkFor(theme)
-      : rawDarkInk(el.strokeColor);
+      : rawDarkInk(raw);
   }
   if (!covered) {
     return relativeLuminance(surface) <= UNREADABLE_DARK_LUMINANCE
       ? lightInkFor(theme)
-      : darkInkFor(el.strokeColor, theme);
+      : darkInkFor(raw, theme);
   }
   return relativeLuminance(surface) <= UNREADABLE_DARK_LUMINANCE
     ? lightInkFor(theme)
-    : rawDarkInk(el.strokeColor);
+    : rawDarkInk(raw);
 }
 
 function standaloneTextInk(doc, el, theme) {
-  if (!isInkColor(el.strokeColor)) return ink(el.strokeColor, theme);
+  const tsColor = nativeTextStyleOf(el).color;
+  const raw = (tsColor && tsColor !== "transparent") ? tsColor : el.strokeColor;
+  if (!isInkColor(raw)) return ink(raw, theme);
   const baseBg = hexToRgba(theme?.bg);
-  if (!baseBg) return rawDarkInk(el.strokeColor);
+  if (!baseBg) return rawDarkInk(raw);
   const wb = bounds(el);
   const behind = backdropsBefore(doc, el, wb.x, wb.y, wb.x + wb.w, wb.y + wb.h);
   if (!behind) {
     return relativeLuminance(baseBg) <= UNREADABLE_DARK_LUMINANCE
       ? lightInkFor(theme)
-      : darkInkFor(el.strokeColor, theme);
+      : darkInkFor(raw, theme);
   }
   const b = bbox(el);
   const ang = angleOf(el);
@@ -303,7 +309,7 @@ function standaloneTextInk(doc, el, theme) {
     let surface = baseBg;
     for (let i = 0; i < behind.length; i++) {
       const contrib = backdropContribution(doc, behind[i], p, theme);
-      if (contrib === "unknown") return rawDarkInk(el.strokeColor);
+      if (contrib === "unknown") return rawDarkInk(raw);
       if (contrib) { surface = compositeOver(contrib.fg, surface, contrib.opacity); anyCovered = true; }
     }
     if (relativeLuminance(surface) > UNREADABLE_DARK_LUMINANCE) {
@@ -311,7 +317,7 @@ function standaloneTextInk(doc, el, theme) {
     }
   }
   if (allDark) return lightInkFor(theme);
-  return anyCovered ? rawDarkInk(el.strokeColor) : darkInkFor(el.strokeColor, theme);
+  return anyCovered ? rawDarkInk(raw) : darkInkFor(raw, theme);
 }
 export function withAlpha(c, a) {
   if (!c || a >= 1) return c;
@@ -753,7 +759,7 @@ function labelCoversAt(doc, el, w, scale, pad) {
     const b = labelBox(doc, el, line);
     return !!b && inBox(toLocal(line, w), { x: b.x, y: b.y, w: b.width, h: b.height }, pad);
   }
-  const m = labelAnchor(doc, line) ?? [0, 0], s = textSize(el.text, el.fontSize, el.lineHeight ?? 1.25, el.fontFamily);
+  const m = labelAnchor(doc, line) ?? [0, 0], s = textSize(el.text, el.fontSize, el.lineHeight ?? 1.25, el.fontFamily, nativeTextStyleOf(el));
   return Math.abs(w.x - m[0]) <= s.w / 2 + pad + 5 / scale && Math.abs(w.y - m[1]) <= s.h / 2 + pad + 2 / scale;
 }
 
@@ -1009,21 +1015,40 @@ export function paintElement(doc, el, P, view, theme, out, opts = {}) {
     if (!opts.allText && el.fontSize * s * aScale < TEXT_MIN) return;
     if (isLabel(el)) {
       const box = doc.get(el.containerId); if (!box) return;
-      let b = bbox(box);
+      const ts = nativeTextStyleOf(el);
+      const lh = el.lineHeight ?? 1.25;
+      const align = el.textAlign === "left" || el.textAlign === "right" ? el.textAlign : "center";
+      const verticalAlign = el.verticalAlign === "top" || el.verticalAlign === "bottom" ? el.verticalAlign : "middle";
+      const hostBox = bbox(box);
+      const text = isShape(box) ? labelLines(el, box, ts).join("\n") : el.text;   // labels wrap to their shape
+      let b;
       if (isLinear(box)) {   // a line's label sits halfway along its path (elbows included)
-        const m = labelAnchor(doc, box) ?? [0, 0], lw = Math.max(40, textSize(el.text, el.fontSize, 1.25, el.fontFamily).w), lh = el.fontSize * 1.4;
-        b = { x: m[0] - lw / 2, y: m[1] - lh / 2, w: lw, h: lh };
+        const m = labelAnchor(doc, box) ?? [0, 0];
+        const sz = textSize(text, el.fontSize, lh, el.fontFamily, ts);
+        b = { x: m[0] - sz.w / 2, y: m[1] - sz.h / 2, w: sz.w, h: sz.h };
+      } else {
+        b = labelArea(box);
       }
       const [x0, y0] = QNoRot(b.x, b.y), [x1, y1] = QNoRot(b.x + b.w, b.y + b.h);
       const color = labelInk(box, doc, el, theme);
-      const text = isShape(box) ? labelLines(el, box).join("\n") : el.text;   // labels wrap to their shape
       if (isLinear(box)) {   // on a line: a patch of background behind the text, like Excalidraw's gap
-        const lines = String(text).split("\n"), s2 = el.fontSize * s, w = Math.max(...lines.map(l => textWidth(l, s2, el.fontFamily))) + 10, h = lines.length * s2 * (el.lineHeight ?? 1.25) + 4;
+        const bgW = Math.abs(x1 - x0) + 10, bgH = Math.abs(y1 - y0) + 4;
         const [mx, my] = QNoRot(b.x + b.w / 2, b.y + b.h / 2);
-        out.push({ t: "path", id: el.id + ":bg", cmds: [["M", mx - w / 2, my - h / 2], ["L", mx + w / 2, my - h / 2], ["L", mx + w / 2, my + h / 2], ["L", mx - w / 2, my + h / 2]], fill: theme.bg, opacity });
+        out.push({ t: "path", id: el.id + ":bg", cmds: [["M", mx - bgW / 2, my - bgH / 2], ["L", mx + bgW / 2, my - bgH / 2], ["L", mx + bgW / 2, my + bgH / 2], ["L", mx - bgW / 2, my + bgH / 2]], fill: theme.bg, opacity });
       }
-      const [cx, cy] = QNoRot(b.x + b.w / 2, b.y + b.h / 2);
-      out.push({ t: "text", id: el.id, font: fontClass(el.fontFamily), angle: angleOf(box) + aRot, cx, cy, x: x0, y: y0, text, size: el.fontSize * s * aScale, color, align: "center", box: { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }, lineHeight: el.lineHeight ?? 1.25, opacity, reveal: progress });
+      const [cx, cy] = isLinear(box) ? QNoRot(b.x + b.w / 2, b.y + b.h / 2) : QNoRot(hostBox.x + hostBox.w / 2, hostBox.y + hostBox.h / 2);
+      const scaledSpacing = ts.letterSpacing ? ts.letterSpacing * s * aScale : 0;
+      out.push({
+        t: "text", id: el.id, font: fontClass(el.fontFamily), angle: (isLinear(box) ? 0 : angleOf(box)) + aRot,
+        cx, cy, x: x0, y: y0, text, size: el.fontSize * s * aScale, color,
+        align, verticalAlign,
+        ...(ts.weight ? { weight: ts.weight } : {}),
+        ...(ts.italic ? { italic: true } : {}),
+        ...(ts.underline ? { underline: true } : {}),
+        ...(ts.strikethrough ? { strikethrough: true } : {}),
+        ...(scaledSpacing ? { letterSpacing: scaledSpacing } : {}),
+        box: { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }, lineHeight: lh, opacity, reveal: progress,
+      });
     } else {
       const { dx, dy, ...layout } = standaloneLayout(el);
       if (layout.letterSpacing) layout.letterSpacing *= s * aScale;

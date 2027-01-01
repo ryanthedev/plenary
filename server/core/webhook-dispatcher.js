@@ -59,6 +59,7 @@ export function webhookDispatcher({
       try {
         secret = await secrets.open(hook);
       } catch {
+        // The caught error can contain secret material.
         log.warn("webhook secret unavailable", { id: hook.id });
         await recordAttempt(tenant, hook.id, event.type, {
           status: null,
@@ -92,8 +93,10 @@ export function webhookDispatcher({
             createdAt: result.deliveredAt ?? Date.now(),
           });
         }
-        if (!result.ok && !stopped) log.warn("webhook delivery failed", { id: hook.id, status: result.status });
-      } catch {
+        if (!result.ok && !stopped) {
+          log.warn("webhook delivery failed", { id: hook.id, status: result.status, error: result.message ?? result.error });
+        }
+      } catch (err) {
         if (!recorded) {
           await recordAttempt(tenant, hook.id, event.type, {
             status: null,
@@ -103,7 +106,7 @@ export function webhookDispatcher({
             createdAt: Date.now(),
           });
         }
-        log.warn("webhook delivery failed", { id: hook.id });
+        log.warn("webhook delivery failed", { id: hook.id, error: err?.message ?? String(err) });
       }
     }
   }
@@ -112,7 +115,7 @@ export function webhookDispatcher({
       const job = queue.shift();
       if (!job) return;
       const task = deliver(job)
-        .catch(() => log.warn("webhook lookup failed"))
+        .catch((err) => log.warn("webhook lookup failed", { error: err?.message ?? String(err) }))
         .finally(() => {
           running.delete(task);
           pump();

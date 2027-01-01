@@ -151,10 +151,19 @@ export function httpWebhookDelivery({
         const hostname = target.hostname.replace(/^\[|\]$/g, "");
         const host = target.host;
         if (!normalizedProxy) {
-          const answers = await Promise.race([
-            lookup(hostname, { all: true }),
-            /** @type {Promise<never>} */ (new Promise((_, reject) => abort.addEventListener("abort", () => reject(Error()), { once: true }))),
-          ]);
+          /** @type {() => void} */
+          let onAbort;
+          /** @type {Promise<never>} */
+          const aborted = new Promise((_, reject) => {
+            onAbort = () => reject(Error());
+            abort.addEventListener("abort", onAbort, { once: true });
+          });
+          let answers;
+          try {
+            answers = await Promise.race([lookup(hostname, { all: true }), aborted]);
+          } finally {
+            abort.removeEventListener("abort", onAbort);
+          }
           if (!answers.length || answers.some(({address}) => !isIP(address) || isForbiddenWebhookHost(address))) {
             const at = now();
             lastDurationMs = Math.max(0, at - attemptStart);

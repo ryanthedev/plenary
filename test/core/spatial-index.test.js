@@ -179,7 +179,7 @@ describe("labels", () => {
 
   test("the quick bounds hold the exact label box", () => {
     for (const type of ["rectangle", "ellipse", "diamond"]) for (const [width, height] of [[100, 60], [30, 200], [300, 20], [-80, -90]])
-      for (const text of ["Hi", "WWWW", "some words to wrap", "unbreakablelongword", "a\n\nb"]) for (const fontFamily of [1, 2, 3]) {
+      for (const text of ["Hi", "WWWW", "some words to wrap", "unbreakablelongword", "a\n\nb", "Node 12345", "  spaced  out ", "camelCase(and_seams)", "漢字 😀😀😀"]) for (const fontFamily of [1, 2, 3]) {
         const host = makeElement(type, { ...STAMP, id: "a", x: 10, y: 20, width, height }), l = label("l", "a", text, { fontFamily });
         const exact = labelBox(new Doc({ elements: [host, l] }), l, host), most = largestLabelBox(l, host);
         expect(most.x).toBeLessThanOrEqual(exact.x + 1e-9);

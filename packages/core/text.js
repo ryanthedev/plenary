@@ -192,15 +192,32 @@ export function labelSurelyFits(label, host) {
   return true;
 }
 
+/** The most lines `wrapLines` can give for unstyled text: one for a word that fits on a line, one per character of a longer one. */
+function mostLines(text, maxW, fontSize, fontFamily) {
+  const table = GLYPH[fontKind(fontFamily)];
+  let lines = 0, em = 0, chars = 0;
+  for (let i = 0; i <= text.length; i++) {
+    const c = i < text.length ? text.codePointAt(i) : 10;
+    if (c === 32 || c === 10) {
+      lines += em * fontSize <= maxW ? 1 : chars;
+      em = 0; chars = 0;
+      continue;
+    }
+    if (c > 0xffff) i++;
+    em += advance(c, table); chars++;
+  }
+  return lines;
+}
+
 /**
  * A box that holds an unstyled label in an unrotated host however its text wraps, without wrapping it: a line is no
- * wider than its room (or one glyph, at most 1.2 em) and holds at least one character. Null when that isn't certain.
+ * wider than its room (or one glyph, at most 1.2 em). Null when that isn't certain.
  */
 export function largestLabelBox(label, host) {
   const size = label.fontSize, lh = label.lineHeight ?? 1.25;
   if (typeof label.text !== "string" || !(size > 0 && lh > 0) || label.customData?.textStyle || label.customData?.style) return null;
-  const area = labelArea(host);
-  const spillX = Math.max(0, size * 1.2 - area.w), spillY = Math.max(0, (label.text.length + 1) * size * lh - area.h);
+  const area = labelArea(host), lines = mostLines(label.text, Math.max(size, area.w), size, label.fontFamily);
+  const spillX = Math.max(0, size * 1.2 - area.w), spillY = Math.max(0, lines * size * lh - area.h);
   return { x: area.x - spillX, y: area.y - spillY, width: area.w + spillX * 2, height: area.h + spillY * 2 };
 }
 

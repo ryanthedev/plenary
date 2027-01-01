@@ -176,11 +176,11 @@ describe("v4 normalizeElement: frameId, z, groupIds, allowlisted customData, ima
 });
 
 describe("v4 surface, CLI aliases, docs counts, and slice-1 exclusion invariants", () => {
-  test("MCP v0.4.0 exposes 35 tools in exact order", () => {
+  test("MCP v0.4.0 exposes 42 tools in exact order", () => {
     expect(SERVER_INFO.version).toBe("0.4.0");
-    expect(TOOLS.length).toBe(35);
+    expect(TOOLS.length).toBe(42);
     const names = TOOLS.map(t => t.name);
-    expect(names.slice(-12)).toEqual([
+    expect(names.slice(-19)).toEqual([
       "apply_board_transaction",
       "manage_comments",
       "read_diff",
@@ -193,6 +193,13 @@ describe("v4 surface, CLI aliases, docs counts, and slice-1 exclusion invariants
       "lint_design",
       "rollback_ai_run",
       "export_artboard_code",
+      "read_artboard",
+      "get_design_context",
+      "manage_components",
+      "duplicate_artboard",
+      "list_ai_runs",
+      "manage_api_tokens",
+      "manage_webhooks",
     ]);
 
     // create-share-link does not offer commenter
@@ -227,8 +234,8 @@ describe("v4 surface, CLI aliases, docs counts, and slice-1 exclusion invariants
     const usageCmdCount = cmdSection.split("\n")
       .filter(l => /^  [a-z][a-z0-9-]+(?:\s|$)/.test(l))
       .length;
-    expect(TOOLS.length).toBe(35);
-    expect(usageCmdCount).toBe(38);
+    expect(TOOLS.length).toBe(42);
+    expect(usageCmdCount).toBe(45);
 
     const readme = readFileSync(README_PATH, "utf8");
     expect(readme).toContain(`${usageCmdCount}-command Agent CLI`);
@@ -771,7 +778,9 @@ describe("production-path E2E: real server/main.js + plenary-mcp.js + plenary-cl
       expect(synced.elements.find(e => e.id === "tx-up")?.x).toBe(42);
       expect(synced.elements.find(e => e.id === "tx-del")).toBeUndefined();
       const syncedTh = synced.comments.find(c => c.id === th.thread);
-      expect(syncedTh.comments.some(c => c.text === "Applied in tx!")).toBe(true);
+      // Transactions are recorded as AI runs by default, and their replies carry the run's footer.
+      expect(tx.aiRunRecorded).toBe(true);
+      expect(syncedTh.comments.some(c => c.text === `Applied in tx!\n[ai-run:${tx.aiRunId}]`)).toBe(true);
     } finally {
       client.close();
     }
@@ -1014,7 +1023,7 @@ describe("production-path E2E: real server/main.js + plenary-mcp.js + plenary-cl
 
     sendMcp({ jsonrpc: "2.0", id: 2, method: "tools/list" });
     const listResp = await readNextJson();
-    expect(listResp.result.tools.length).toBe(35);
+    expect(listResp.result.tools.length).toBe(42);
 
     // Read current seq before watching
     sendMcp({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "read_board", arguments: { board: boardId } } });

@@ -16,7 +16,7 @@ Presenters sketch diagrams, import Excalidraw/Draw.io/Mermaid scenes, animate mu
 - **Import & Export:** `.excalidraw`/`.json`, `.drawio`/`.xml`, PNG/JPEG/GIF/WebP (≤10 MB), MP4/WebM/QuickTime video with HTTP `Range` streaming (≤50 MB); export to `SVG`, `PNG`, `PDF / Print`, and `.excalidraw` (excluding private notes, comments, and cursors).
 - **Mobile Web & PWA:** Chrome-on-iOS / touch ergonomics, 2-finger Undo / 3-finger Redo, Apple Pencil pressure + palm rejection, swipe bottom sheets, and Light & Dark themes (`Warm Studio Craft` / `Obsidian Studio`).
 - **Enterprise Auth & Deployment:** Simultaneous multi-provider OIDC SSO (**Google Workspace**, **Microsoft Entra ID**, and **Generic OIDC**) plus local dev tokens; Single-Node mode (SQLite + local disk blobs) and HA Cluster mode (PostgreSQL + NATS + S3-compatible blobs + Prometheus `/metrics`).
-- **Automation & AI Agents:** 38-command Agent CLI (`scripts/plenary-cli.js`) and 35-tool JSON-RPC 2.0 stdio MCP server (`scripts/plenary-mcp.js`).
+- **Automation & AI Agents:** 45-command Agent CLI (`scripts/plenary-cli.js`) and 42-tool JSON-RPC 2.0 stdio MCP server (`scripts/plenary-mcp.js`).
 
 ---
 
@@ -109,7 +109,7 @@ See [`docs/enterprise-hosting.md`](docs/enterprise-hosting.md) and [`deploy/READ
 
 ## Agent CLI & MCP Server
 
-Plenary ships a 38-command Agent CLI and a 35-tool JSON-RPC 2.0 stdio MCP server speaking HTTP Admin API + Protocol v1.1 WebSockets, including `apply_board_transaction`, `manage_comments`, `read_diff`, `watch_events`, `upload_blob`, and the v4 artboard & design tools (`upsert_artboard`, `patch_artboard_nodes`, `render_frame_preview`, `manage_tokens`, `lint_design`, `rollback_ai_run`, `export_artboard_code`):
+Plenary ships a 45-command Agent CLI and a 42-tool JSON-RPC 2.0 stdio MCP server speaking HTTP Admin API + Protocol v1.1 WebSockets, including `apply_board_transaction`, `manage_comments`, `read_diff`, `watch_events`, `upload_blob`, and the v4 artboard & design tools (`upsert_artboard`, `patch_artboard_nodes`, `render_frame_preview`, `manage_tokens`, `lint_design`, `rollback_ai_run`, `export_artboard_code`, and the tools [listed below](#mcp-v4-tools)):
 
 ```sh
 # Agent CLI
@@ -121,7 +121,87 @@ PLENARY_URL=http://localhost:8099 PLENARY_TOKEN=dev-ada \
   bun scripts/plenary-mcp.js
 ```
 
-> **Artboard Rasterization (Chromium Requirement):** `render_frame_preview` and poster generation in `upsert_artboard` / `patch_artboard_nodes` (when `posterBytes` / `posterBase64` is not supplied) require a local Google Chrome or Chromium binary, launched air-gapped with no network access. Plenary auto-detects standard macOS/Linux Chrome/Chromium paths, or you can point to a specific binary with `PLENARY_CHROMIUM_BIN=/path/to/chrome`.
+> **Artboard Rasterization (Chromium Requirement):** `render_frame_preview` and poster generation in `upsert_artboard` / `patch_artboard_nodes` (when `posterBytes` / `posterBase64` is not supplied), and every `manage_components` change, require a local Google Chrome or Chromium binary, launched air-gapped with no network access. Plenary auto-detects standard macOS/Linux Chrome/Chromium paths, or you can point to a specific binary with `PLENARY_CHROMIUM_BIN=/path/to/chrome`.
+
+### Live UIArtboards
+
+An artboard is one image element on the board. It points to a `ui-ast-v1` document (a tree of UI nodes, stored by its SHA-256) and to a poster image of it. People edit it on the canvas in the Design Inspector; agents edit it with `upsert_artboard`, `patch_artboard_nodes` and `manage_components`.
+
+- **Agents don't overwrite people.** A patch leaves text and properties a person edited, and nodes a person locked, as they are.
+- **Agents don't overwrite each other.** If another change to the artboard gets there first, the call fails with `version-conflict` and changes nothing. Read the artboard again and retry.
+- **Every change can be reverted.** Artboard, component and transaction changes are recorded as AI runs unless `recordAiRun` is `false`. Pass `replyToThreadId` and `summary` to post a changelog reply with a **Revert** button in a comment thread. If a run can't be recorded, the change stands and the result says so in `aiRunError`.
+- **Posters are drawn at 2x**, or less for very large artboards, to stay within 8192 px a side and 16.7 million pixels, but never below 1x. An artboard with more pixels than that at 1x is drawn at 1x. `render_frame_preview` draws at 1x unless you pass `scale`.
+
+Two settings for the server and the rasterizer:
+
+| Variable | Where | Meaning |
+| --- | --- | --- |
+| `PLENARY_SANDBOX_ORIGIN` | server | A separate bare HTTPS origin (or `http://localhost:<port>`) that serves the artboard sandbox page, so artboard content runs isolated from the app. Optional. |
+| `PLENARY_RASTER_CONCURRENCY` | CLI, MCP server | How many Chromium processes may run at once in one CLI or MCP process (default `2`). Further renders wait their turn. |
+
+**Headless Chromium on Linux** draws only with installed fonts, and minimal images have none. On Debian or Ubuntu:
+
+```sh
+apt-get install -y chromium fonts-liberation fonts-noto-core fonts-noto-color-emoji   # add fonts-noto-cjk for Chinese, Japanese and Korean
+```
+
+On Ubuntu, `chromium` is a snap. Snap Chromium can't read `/tmp`, so its temporary files go in `$HOME/snap/chromium/common/`, and `HOME` must be set.
+
+### Design Tokens and `DESIGN.md`
+
+A board can carry design tokens (CSS custom properties such as `--brand`, or nested groups) and a `DESIGN.md` text with the rules for using them. Artboards on the board can use the tokens as `var(--brand)`.
+
+```sh
+bun scripts/plenary-cli.js manage-tokens --board <id> --action set \
+  --tokens '{"--brand":"#3366ff"}' --design-md-file DESIGN.md
+bun scripts/plenary-cli.js design-context --board <id>
+```
+
+`design-context` (`get_design_context`) returns both, with an outline of every artboard and the named frames: start there before designing. `manage_tokens` is for design tokens; API tokens are `manage_api_tokens`.
+
+### MCP v4 tools
+
+| MCP tool | CLI command | What it does |
+| --- | --- | --- |
+| `upsert_artboard` | `upsert-artboard` | Create an artboard, or replace its document |
+| `patch_artboard_nodes` | `patch-artboard-nodes` | Change some nodes, components, variants or tokens |
+| `read_artboard` | `artboard read` | Read one artboard: document, components, and nodes people edited |
+| `duplicate_artboard` | `artboard duplicate` | Copy an artboard beside the original |
+| `manage_components` | `component` | List, create and instantiate components; edit variants |
+| `get_design_context` | `design-context` | Read `DESIGN.md`, tokens, artboards and frames |
+| `manage_tokens` | `manage-tokens` | Read or set design tokens and `DESIGN.md` |
+| `render_frame_preview` | `render-frame-preview` | Render a frame or artboard to an image |
+| `lint_design` | `lint-design` | Find overlaps and layout problems |
+| `export_artboard_code` | `export-artboard-code` | Export React + Tailwind or HTML + CSS |
+| `list_ai_runs` | `ai-runs` | List recorded AI runs |
+| `rollback_ai_run` | `rollback-ai-run` | Revert an AI run |
+| `manage_api_tokens` | `api-token` | List, create and revoke API tokens |
+| `manage_webhooks` | `webhook` | Manage and test webhooks, and read their deliveries |
+
+An invalid document is refused with every problem in `details.errors`, along with the allowed node types and keys.
+
+### Public API
+
+The CLI and MCP server call these for you; they also work with any HTTP client and an `Authorization: Bearer pl_...` header.
+
+| Endpoint | Methods | Scopes |
+| --- | --- | --- |
+| `/api/v1/tokens`, `/api/v1/tokens/:id` | `GET`, `POST`; `DELETE` | `tokens:read`, `tokens:write` |
+| `/api/v1/webhooks`, `/api/v1/webhooks/:id` (also `/test`, `/deliveries`) | `GET`, `POST`; `PATCH`, `DELETE` | `webhooks:read`, `webhooks:write` |
+| `/api/v1/boards/:id/ai-runs` (also `/:runId/revert`) | `GET`, `POST` | `ai-runs:read`, `ai-runs:write` |
+
+```sh
+# The token is shown once, here. A pl_... token also works as PLENARY_TOKEN.
+bun scripts/plenary-cli.js api-token create --name ci --scopes boards:write,ai-runs:read,ai-runs:write
+
+# Use another token for /api/v1 only: --api-token, or PLENARY_API_TOKEN
+bun scripts/plenary-cli.js ai-runs --board <id> --limit 20 --api-token "$CI_TOKEN"
+
+# --url is the Plenary server, so a webhook's target is --webhook-url. The secret is shown once.
+bun scripts/plenary-cli.js webhook create --webhook-url https://example.com/hook --events board.changed,comment.added
+```
+
+Webhooks are for tenant admins. See [`docs/enterprise-hosting.md`](docs/enterprise-hosting.md#6-public-api-tokens--webhooks) for permissions, limits and delivery rules.
 
 ---
 

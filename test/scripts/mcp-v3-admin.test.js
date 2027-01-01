@@ -166,9 +166,9 @@ describe("CLI v3 argument parsing & dispatch", () => {
 });
 
 describe("MCP v0.3.0 handler", () => {
-  test("exposes 35 tools at version 0.4.0 and enforces gdpr_erase_user confirm:true via JSON-RPC", async () => {
+  test("exposes 42 tools at version 0.4.0 and enforces gdpr_erase_user confirm:true via JSON-RPC", async () => {
     expect(SERVER_INFO.version).toBe("0.4.0");
-    expect(TOOLS.length).toBe(35);
+    expect(TOOLS.length).toBe(42);
 
     const names = new Set(TOOLS.map(t => t.name));
     for (const expected of [

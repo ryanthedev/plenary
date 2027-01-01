@@ -3,9 +3,9 @@
 // Zero npm dependencies: uses packages/core (exportSvg, emitHtmlCss, assertValidUiAst, isValidTokenName)
 // and a local Chrome/Chromium binary launched with strict network isolation and CSP.
 
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readlinkSync, readSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve as resolvePath } from "node:path";
 import { pathToFileURL } from "node:url";
 import { spawn } from "node:child_process";
 import { exportSvg } from "../packages/core/svg-export.js";
@@ -25,6 +25,15 @@ export const AIRGAP_CSP =
 
 export const DEFAULT_RASTER_TIMEOUT_MS = 30_000;
 export const MAX_RASTER_DIMENSION = 8192;
+/** Artboard posters are drawn at this many pixels per board unit, so they stay sharp when zoomed in. */
+export const DEFAULT_POSTER_SCALE = 2;
+/**
+ * The pixel budget for scaling a poster up (4096 x 4096): `posterScaleFor` lowers the scale to fit, but not below 1.
+ * An artboard with more pixels than this at 1x is drawn at 1x; `MAX_RASTER_DIMENSION` is the hard limit.
+ */
+export const MAX_POSTER_PIXELS = 16_777_216;
+/** Chromium processes running at once in this process, unless `PLENARY_RASTER_CONCURRENCY` says otherwise. */
+export const DEFAULT_RASTER_CONCURRENCY = 2;
 
 export const STANDARD_CHROMIUM_PATHS = Object.freeze([
   // macOS
@@ -127,6 +136,122 @@ export function findChromiumBinary({
     "No Chrome/Chromium binary found for artboard rasterization. Install Google Chrome or Chromium (e.g. `brew install --cask google-chrome` on macOS or `apt-get install chromium` on Linux) or set PLENARY_CHROMIUM_BIN=/path/to/chrome.",
     { code: "chromium-not-found" },
   );
+}
+
+/**
+ * The scale for a poster of a `width` x `height` artboard: `DEFAULT_POSTER_SCALE`, lowered to keep each side within
+ * `MAX_RASTER_DIMENSION` and the image within `MAX_POSTER_PIXELS`, and never below 1. Below 1 the poster would be
+ * blurrier than the artboard, so one that is over the pixel budget at 1x stays at 1x.
+ * @param {number} width
+ * @param {number} height
+ */
+export function posterScaleFor(width, height) {
+  const fit = Math.min(
+    DEFAULT_POSTER_SCALE,
+    MAX_RASTER_DIMENSION / Math.max(width, height),
+    Math.sqrt(MAX_POSTER_PIXELS / (width * height)),
+  );
+  return Math.max(1, Math.floor(fit * 100) / 100);
+}
+
+/**
+ * Does this path run the snap build of Chromium: a path under `/snap/`, a link to one, or a wrapper script
+ * (Ubuntu's `/usr/bin/chromium-browser`) that starts `/snap/bin/chromium`?
+ * @param {string} binary
+ */
+function isSnapChromium(binary) {
+  let path = resolvePath(binary);
+  for (let hops = 0; hops < 16; hops++) {
+    if (path.startsWith("/snap/")) return true;
+    let target;
+    try { target = readlinkSync(path); } catch { break; } // not a link
+    path = resolvePath(dirname(path), target);
+  }
+  let head;
+  try {
+    const fd = openSync(path, "r");
+    try {
+      const buf = Buffer.alloc(8192);
+      head = buf.toString("utf8", 0, readSync(fd, buf, 0, buf.length, 0));
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return false; // unreadable: launching it reports the problem
+  }
+  return head.startsWith("#!")
+    && head.split("\n").some(line => !line.trimStart().startsWith("#") && /\/snap\/bin\/chromium\b/.test(line));
+}
+
+/**
+ * Where to make the temporary folder for a Chromium binary. Snap Chromium has its own `/tmp` and can't read hidden
+ * folders in the home folder, so its files go in the folder it shares with the system.
+ * @param {{ binary: string, env?: Record<string, string | undefined> }} opts
+ * @returns {string}
+ */
+export function rasterTempRoot({ binary, env = process.env }) {
+  if (!isSnapChromium(binary)) return tmpdir();
+  const home = env.HOME?.trim();
+  if (!home) {
+    throw new PlenaryError(
+      `HOME must be set to use snap Chromium (${binary}): it can only read files under $HOME/snap/chromium/common. Set HOME, or set PLENARY_CHROMIUM_BIN to a Chrome or Chromium that is not a snap.`,
+      { code: "config-error", details: { path: binary } },
+    );
+  }
+  return join(home, "snap", "chromium", "common");
+}
+
+/** @param {Record<string, string | undefined>} env */
+function rasterConcurrency(env) {
+  const raw = env.PLENARY_RASTER_CONCURRENCY?.trim();
+  if (!raw) return DEFAULT_RASTER_CONCURRENCY;
+  const n = Number(raw);
+  if (!/^\d+$/.test(raw) || !Number.isSafeInteger(n) || n < 1) {
+    throw new PlenaryError(`PLENARY_RASTER_CONCURRENCY must be a positive integer (got ${JSON.stringify(raw)})`, { code: "config-error" });
+  }
+  return n;
+}
+
+const cancelled = () => new PlenaryError("rasterization cancelled", { code: "cancelled" });
+
+let chromiumRunning = 0;
+/** Renders waiting for a slot, oldest first. @type {Array<{ limit: number, start: () => void }>} */
+const chromiumQueue = [];
+
+function startQueued() {
+  while (chromiumQueue.length > 0 && chromiumRunning < chromiumQueue[0].limit) {
+    chromiumRunning++;
+    chromiumQueue.shift()?.start();
+  }
+}
+
+/**
+ * Run `fn` when fewer than `limit` Chromium processes are running. Aborting while it waits leaves the queue.
+ * @template T
+ * @param {number} limit
+ * @param {AbortSignal | undefined} signal
+ * @param {() => Promise<T>} fn
+ * @returns {Promise<T>}
+ */
+async function withChromiumSlot(limit, signal, fn) {
+  if (signal?.aborted) throw cancelled();
+  await new Promise((resolve, reject) => {
+    const entry = { limit, start: () => { signal?.removeEventListener("abort", onAbort); resolve(undefined); } };
+    const onAbort = () => {
+      chromiumQueue.splice(chromiumQueue.indexOf(entry), 1);
+      reject(cancelled());
+      startQueued(); // the next in line may allow more at once
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    chromiumQueue.push(entry);
+    startQueued();
+  });
+  try {
+    return await fn();
+  } finally {
+    chromiumRunning--;
+    startQueued();
+  }
 }
 
 /**
@@ -340,14 +465,26 @@ function inlineMediaFiles(files) {
 }
 
 /**
- * Default Chromium subprocess runner with strict timeout, AbortSignal cancellation, and process cleanup.
- * @param {{ binary: string, args: string[], html: string, htmlPath: string, outputPath: string, userDataDir: string, width: number, height: number, format: "png" | "webp", timeoutMs: number, signal?: AbortSignal }} ctx
+ * Default Chromium subprocess runner: waits for a slot (`PLENARY_RASTER_CONCURRENCY`), then runs one process.
+ * `timeoutMs` counts from the launch, not from the wait.
+ * @param {ChromiumRun & { env?: Record<string, string | undefined> }} ctx
  * @returns {Promise<Uint8Array>}
  */
-async function defaultChromiumRunner({ binary, args, outputPath, timeoutMs, signal }) {
-  if (signal?.aborted) {
-    throw new PlenaryError("rasterization cancelled", { code: "cancelled" });
-  }
+async function defaultChromiumRunner({ env = process.env, ...run }) {
+  return withChromiumSlot(rasterConcurrency(env), run.signal, () => runChromium(run));
+}
+
+/**
+ * @typedef {{ binary: string, args: string[], html: string, htmlPath: string, outputPath: string, userDataDir: string, width: number, height: number, format: "png" | "webp", timeoutMs: number, signal?: AbortSignal }} ChromiumRun
+ */
+
+/**
+ * One Chromium process with strict timeout, AbortSignal cancellation, and process cleanup.
+ * @param {ChromiumRun} ctx
+ * @returns {Promise<Uint8Array>}
+ */
+async function runChromium({ binary, args, outputPath, timeoutMs, signal }) {
+  if (signal?.aborted) throw cancelled();
 
   return new Promise((resolve, reject) => {
     const child = spawn(binary, args, {
@@ -408,7 +545,7 @@ async function defaultChromiumRunner({ binary, args, outputPath, timeoutMs, sign
     };
 
     const onAbort = () => {
-      fail(new PlenaryError("rasterization cancelled", { code: "cancelled" }));
+      fail(cancelled());
     };
 
     if (signal) signal.addEventListener("abort", onAbort, { once: true });
@@ -483,6 +620,7 @@ async function defaultChromiumRunner({ binary, args, outputPath, timeoutMs, sign
  *     format: "png" | "webp",
  *     timeoutMs: number,
  *     signal?: AbortSignal,
+ *     env?: Record<string, string | undefined>,
  *   }) => Promise<Uint8Array>,
  * }} opts
  * @returns {Promise<{ bytes: Uint8Array, mimeType: "image/png" | "image/webp", format: "png" | "webp", width: number, height: number }>}
@@ -513,13 +651,13 @@ export async function rasterizeHtml({
   if (typeof timeoutMs !== "number" || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
     throw new PlenaryError("timeoutMs must be a positive number", { code: "bad-request" });
   }
-  if (signal?.aborted) {
-    throw new PlenaryError("rasterization cancelled", { code: "cancelled" });
-  }
+  if (signal?.aborted) throw cancelled();
 
   const resolvedBinary = binary ?? (runner === defaultChromiumRunner ? findChromiumBinary({ env }) : (env?.PLENARY_CHROMIUM_BIN || "/usr/bin/chromium"));
 
-  const tmpDir = mkdtempSync(join(tmpdir(), "plenary-raster-"));
+  const tempRoot = rasterTempRoot({ binary: resolvedBinary, env });
+  mkdirSync(tempRoot, { recursive: true });
+  const tmpDir = mkdtempSync(join(tempRoot, "plenary-raster-"));
   const htmlPath = join(tmpDir, "document.html");
   const outputPath = join(tmpDir, format === "webp" ? "output.webp" : "output.png");
   const userDataDir = join(tmpDir, "profile");
@@ -540,6 +678,7 @@ export async function rasterizeHtml({
       format,
       timeoutMs,
       signal,
+      env,
     });
     const info = inspectRasterImage(bytes);
     if (!info) {

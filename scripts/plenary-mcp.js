@@ -1,9 +1,11 @@
 #!/usr/bin/env bun
 // @ts-check
 // Plenary MCP Server v4 (JSON-RPC 2.0 over stdio).
-// Exposes Plenary HTTP Admin API & Protocol v1.1 board operations as 35 MCP tools.
+// Exposes Plenary HTTP Admin API & Protocol v1.1 board operations as 42 MCP tools.
 // Never writes non-JSON-RPC output to stdout; diagnostics go to stderr only.
 
+import { ICONS } from "../packages/core/icon-registry.js";
+import { NODE_TYPES } from "../packages/core/ui-ast.js";
 import { BoardSessionPool, createPlenaryClient, PlenaryError, resolveCredentials } from "./plenary-client.js";
 
 export const MCP_PROTOCOL_VERSION = "2024-11-05";
@@ -53,6 +55,143 @@ const CROP_SCHEMA = {
   },
   required: ["x", "y", "width", "height"],
 };
+
+const AI_RUN_PROPERTIES = {
+  recordAiRun: {
+    oneOf: [
+      { type: "boolean" },
+      {
+        type: "object",
+        properties: {
+          summary: { type: "string" },
+          triggerThreadId: { type: "string" },
+        },
+        additionalProperties: false,
+      },
+    ],
+    description: "Record this change as an AI run people can revert (default true). Only false turns it off; an object sets its summary and triggerThreadId.",
+  },
+  triggerThreadId: { type: "string", description: "Optional comment thread ID that triggered this AI run (default: replyToThreadId)." },
+  summary: { type: "string", description: "What changed and why, for the AI run and the changelog reply." },
+  replyToThreadId: { type: "string", description: "Optional comment thread ID: posts the summary there as a changelog reply, with a Revert button for the recorded run." },
+};
+
+const POSTER_PROPERTY = {
+  type: "string",
+  description: "Optional base64-encoded PNG/JPEG/GIF/WebP poster image (skips headless rasterization when supplied).",
+};
+
+const CSS_SIZE = { type: ["number", "string"], description: "A number (px) or a CSS length, e.g. \"1.5rem\"." };
+const UI_SIZING = {
+  description: "\"hug\" (fit the content), \"fill\" (take the space left), a number (px), or a CssLength string such as \"50%\" or \"20rem\".",
+  anyOf: [{ type: "string" }, { type: "number" }],
+};
+const BORDER_SIDE_SCHEMA = {
+  type: "object",
+  properties: {
+    width: CSS_SIZE,
+    style: { type: "string", enum: ["solid", "dashed", "dotted", "double", "none"] },
+    color: { type: "string" },
+  },
+};
+const UI_LAYOUT_SCHEMA = {
+  type: "object",
+  description: "Flow and size. Also rowGap, columnGap, columns, rows, alignSelf, minWidth, maxWidth, minHeight, maxHeight, position (relative | absolute), top, right, bottom, left, zIndex, overflow.",
+  properties: {
+    display: { type: "string", enum: ["flex", "grid", "block", "inline-flex"] },
+    direction: { type: "string", enum: ["row", "column", "row-reverse", "column-reverse"] },
+    gap: CSS_SIZE,
+    padding: { description: "A number or CSS length, or { top, right, bottom, left }.", type: ["number", "string", "object"] },
+    align: { type: "string", enum: ["start", "center", "end", "stretch", "baseline"] },
+    justify: { type: "string", enum: ["start", "center", "end", "between", "around", "evenly", "stretch"] },
+    width: UI_SIZING,
+    height: UI_SIZING,
+  },
+};
+const UI_STYLE_SCHEMA = {
+  type: "object",
+  description: "Paint. Colors are hex, rgb(), hsl(), a basic name, or var(--token).",
+  properties: {
+    fill: { type: ["string", "object"], description: "A color, or { type: \"linear-gradient\", angle?, stops: [{ color, position? }] }." },
+    background: { type: ["string", "object"], description: "As fill." },
+    color: { type: "string", description: "Text and icon color." },
+    border: {
+      description: "One { width, style, color } for all sides, or per side { top?, right?, bottom?, left? }, each { width, style, color }.",
+      type: "object",
+      properties: {
+        ...BORDER_SIDE_SCHEMA.properties,
+        top: BORDER_SIDE_SCHEMA,
+        right: BORDER_SIDE_SCHEMA,
+        bottom: BORDER_SIDE_SCHEMA,
+        left: BORDER_SIDE_SCHEMA,
+      },
+    },
+    radius: { type: ["number", "string", "object"], description: "A number or CSS length, or { topLeft, topRight, bottomRight, bottomLeft }." },
+    shadows: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          type: { type: "string", enum: ["drop", "inner"] },
+          x: { type: "number" },
+          y: { type: "number" },
+          blur: { type: "number", minimum: 0 },
+          spread: { type: "number" },
+          color: { type: "string" },
+        },
+        required: ["x", "y", "color"],
+      },
+    },
+    opacity: { type: "number", minimum: 0, maximum: 1 },
+    typography: {
+      type: "object",
+      properties: {
+        fontFamily: { type: "string" },
+        weight: { type: ["number", "string"], description: "100-900, normal, or bold." },
+        size: CSS_SIZE,
+        lineHeight: { type: ["number", "string"], description: "A number is a multiple of the size." },
+        letterSpacing: CSS_SIZE,
+        align: { type: "string", enum: ["left", "center", "right", "justify"] },
+        ellipsis: { type: "boolean" },
+        transform: { type: "string", enum: ["none", "uppercase", "lowercase", "capitalize"] },
+        decoration: { type: "string", enum: ["none", "underline", "line-through"] },
+      },
+    },
+  },
+};
+const UI_NODE_SCHEMA = {
+  type: "object",
+  properties: {
+    id: { type: "string" },
+    type: { type: "string", enum: [...NODE_TYPES] },
+    parentId: { type: ["string", "null"], description: "The parent node's id; null for the root only. Parents: artboard, box, grid, button, badge, table." },
+    orderKey: { type: "string", description: "Siblings sort by this fractional index, e.g. \"a0\", \"a1\", or \"a0V\" between them." },
+    name: { type: "string" },
+    slot: { type: "string", description: "A name that component variants and instance overrides can target." },
+    text: { type: "string", description: "The words of a text, button or badge node." },
+    props: {
+      type: "object",
+      description:
+        "By type: artboard/box/grid/text { tag }; button { disabled, variant }; input { placeholder, value, inputType, disabled, label }; "
+        + "image { src, alt, objectFit }; avatar { src, alt, initials, size }; badge { variant }; divider { orientation }; "
+        + "table { columns: string[], rows: string[][], caption, striped }; "
+        + "icon { name, size, strokeWidth } with props.name a Lucide icon (or path/paths with your own SVG path data). "
+        + `Lucide names: ${Object.keys(ICONS).join(", ")}.`,
+    },
+    layout: UI_LAYOUT_SCHEMA,
+    style: UI_STYLE_SCHEMA,
+    link: { type: ["string", "object"], description: "https:// URL, #frame=<id>, #view=<id>, #back, or { href, label }." },
+    componentId: { type: "string", description: "For type \"instance\": the component it shows." },
+    variant: { type: "string", description: "For type \"instance\": the component variant." },
+    overrides: { type: "object", description: "For type \"instance\": { <node id or slot>: { text?, style?, layout?, visible?, props?, link? } }." },
+  },
+};
+const UI_AST_SUMMARY =
+  `Node types: ${NODE_TYPES.join(", ")}. `
+  + "Sizing (layout.width / layout.height): \"hug\" | \"fill\" | number | CssLength. "
+  + "style.typography is { fontFamily, weight, size, lineHeight, letterSpacing, align }, style.border is { width, style, color } or per side, "
+  + "style.shadows is [{ x, y, blur, spread, color }]. An icon node takes a named Lucide icon in props.name. "
+  + "Invalid input returns details.errors with the allowed types and keys.";
 
 const SPOT_SCHEMA = {
   type: "object",
@@ -586,7 +725,7 @@ export const TOOLS = [
   },
   {
     name: "apply_board_transaction",
-    description: "Atomically validate and apply add, update, and delete mutations on one element stream as a single Protocol v1.1 op (<= MAX_OP_BYTES), optionally followed by commentReply ops on the records stream.",
+    description: "Atomically validate and apply add, update, and delete mutations on one element stream as a single Protocol v1.1 op (<= MAX_OP_BYTES), then record it as an AI run (by default) and post any commentReply and replyToThreadId replies with the run's Revert footer.",
     inputSchema: {
       type: "object",
       properties: {
@@ -622,24 +761,9 @@ export const TOOLS = [
             required: ["thread", "text"],
             additionalProperties: false,
           },
-          description: "Optional comment replies sent on the records stream after the element op commits.",
+          description: "Optional comment replies, posted after the element op commits and its AI run is recorded.",
         },
-        recordAiRun: {
-          oneOf: [
-            { type: "boolean" },
-            {
-              type: "object",
-              properties: {
-                summary: { type: "string" },
-                triggerThreadId: { type: "string" },
-              },
-              additionalProperties: false,
-            },
-          ],
-          description: "When true (or an options object), records an AI run rollback journal entry via POST /api/v1/boards/:id/ai-runs.",
-        },
-        triggerThreadId: { type: "string", description: "Optional comment thread ID that triggered this AI run." },
-        summary: { type: "string", description: "Optional summary for the recorded AI run." },
+        ...AI_RUN_PROPERTIES,
       },
       required: ["board"],
       additionalProperties: false,
@@ -726,7 +850,7 @@ export const TOOLS = [
   },
   {
     name: "upsert_artboard",
-    description: "Validate a ui-ast-v1 document, upload its PLAST1\\0 SHA-256 AST blob and rasterized PNG/WebP poster, and create or update the artboard image pointer element in place without detaching comments.",
+    description: "Validate a ui-ast-v1 document, upload its PLAST1\\0 SHA-256 AST blob and rasterized PNG/WebP poster, and create or update the artboard image pointer element in place without detaching comments. Returns version-conflict if another change won. " + UI_AST_SUMMARY,
     inputSchema: {
       type: "object",
       properties: {
@@ -737,25 +861,23 @@ export const TOOLS = [
         width: { type: "number", exclusiveMinimum: 0, description: "Artboard width in scene px (defaults to ast.width)." },
         height: { type: "number", exclusiveMinimum: 0, description: "Artboard height in scene px (defaults to ast.height)." },
         title: { type: "string", description: "Optional artboard title (max 200 chars)." },
-        ast: { type: "object", description: "Valid ui-ast-v1 document object." },
-        posterBase64: { type: "string", description: "Optional base64-encoded PNG/JPEG/GIF/WebP poster image (skips headless rasterization when supplied)." },
-        layer: { type: "string", description: "Optional target layer ID." },
-        recordAiRun: {
-          oneOf: [
-            { type: "boolean" },
-            {
-              type: "object",
-              properties: {
-                summary: { type: "string" },
-                triggerThreadId: { type: "string" },
-              },
-              additionalProperties: false,
-            },
-          ],
-          description: "When true (or options object), records a rollback journal entry via POST /api/v1/boards/:id/ai-runs.",
+        ast: {
+          type: "object",
+          description: "A ui-ast-v1 document. nodes is a flat map by id; the root has parentId null.",
+          properties: {
+            schema: { type: "string", enum: ["ui-ast-v1"] },
+            rootId: { type: "string" },
+            width: { type: "number", exclusiveMinimum: 0 },
+            height: { type: "number", exclusiveMinimum: 0 },
+            tokens: { type: "object", description: "CSS custom properties, e.g. { \"--brand\": \"#3366ff\" }." },
+            components: { type: "object", description: "Component definitions by id ({} for none): { id, name, rootId, nodes, variants?, defaultVariant? }." },
+            nodes: { type: "object", additionalProperties: UI_NODE_SCHEMA },
+          },
+          required: ["schema", "rootId", "width", "height", "components", "nodes"],
         },
-        triggerThreadId: { type: "string", description: "Optional comment thread ID that triggered this AI run." },
-        summary: { type: "string", description: "Optional summary for the recorded AI run." },
+        posterBase64: POSTER_PROPERTY,
+        layer: { type: "string", description: "Optional target layer ID." },
+        ...AI_RUN_PROPERTIES,
       },
       required: ["board", "ast"],
       additionalProperties: false,
@@ -763,7 +885,7 @@ export const TOOLS = [
   },
   {
     name: "patch_artboard_nodes",
-    description: "Download an artboard's current PLAST1\\0 AST, apply node/style/text/layout/component/variant changes through mergeUiAst (preserving humanEditedProps, lockedByUser, and surviving nodeId comment anchors), upload the new AST + refreshed poster, and update the pointer atomically.",
+    description: "Download an artboard's current PLAST1\\0 AST, apply node/style/text/layout/component/variant changes through mergeUiAst (preserving humanEditedProps, lockedByUser, and surviving nodeId comment anchors), upload the new AST + refreshed poster, and update the pointer atomically. Returns version-conflict if another change won. " + UI_AST_SUMMARY,
     inputSchema: {
       type: "object",
       properties: {
@@ -771,28 +893,17 @@ export const TOOLS = [
         artboardId: { type: "string", description: "Target artboard element ID." },
         patch: {
           type: "object",
-          description: "Structured UI-AST patch ({ nodes?, addNodes?, removeNodes?, deleteNodes?, components?, variants?, tokens?, width?, height?, tokensRef? }).",
+          description: "Structured UI-AST patch ({ nodes?, addNodes?, removeNodes?, deleteNodes?, components?, variants?, tokens?, width?, height?, tokensRef? }). Objects merge and null deletes a key; fill, background, width, height and link are replaced whole, and so is a border that changes between uniform and per side.",
+          properties: {
+            nodes: { type: "object", additionalProperties: { ...UI_NODE_SCHEMA, type: ["object", "null"] }, description: "Changes by node id; null removes the node." },
+            addNodes: { type: "array", items: { ...UI_NODE_SCHEMA, required: ["id", "type", "parentId", "orderKey"] } },
+          },
         },
         author: { type: "string", description: "Author identity stamped on provenance (default 'ai')." },
         baseVersion: { type: "integer", minimum: 0, description: "Optional expected element version for optimistic concurrency control." },
         baseRev: { type: "integer", minimum: 0, description: "Optional expected artboard rev for optimistic concurrency control." },
-        posterBase64: { type: "string", description: "Optional base64-encoded PNG/JPEG/GIF/WebP poster image." },
-        recordAiRun: {
-          oneOf: [
-            { type: "boolean" },
-            {
-              type: "object",
-              properties: {
-                summary: { type: "string" },
-                triggerThreadId: { type: "string" },
-              },
-              additionalProperties: false,
-            },
-          ],
-          description: "When true (or options object), records a rollback journal entry via POST /api/v1/boards/:id/ai-runs.",
-        },
-        triggerThreadId: { type: "string", description: "Optional comment thread ID that triggered this AI run." },
-        summary: { type: "string", description: "Optional summary for the recorded AI run." },
+        posterBase64: POSTER_PROPERTY,
+        ...AI_RUN_PROPERTIES,
       },
       required: ["board", "artboardId", "patch"],
       additionalProperties: false,
@@ -877,6 +988,128 @@ export const TOOLS = [
       additionalProperties: false,
     },
   },
+  {
+    name: "read_artboard",
+    description: "Read one ui-ast-v1 artboard: title, bounds, revision, its verified and decoded UI-AST, components, node count, and the nodes people edited or locked.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        board: { type: "string", description: "Board ID." },
+        artboardId: { type: "string", description: "Artboard element ID." },
+      },
+      required: ["board", "artboardId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "get_design_context",
+    description: "Read what to design with on a board: DESIGN.md guidance, design tokens, every artboard in outline (size, components, top-level nodes), and named native frames. An artboard that can't be read is listed with its own error.",
+    inputSchema: {
+      type: "object",
+      properties: { board: { type: "string", description: "Board ID." } },
+      required: ["board"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "manage_components",
+    description: "List an artboard's components, or change them: create_from_node turns a node into a component and leaves an instance in its place; instantiate adds an instance; upsert_variant and delete_variant edit variants. A change renders a new poster and updates it together with the AST, or changes nothing.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        board: { type: "string", description: "Board ID." },
+        artboardId: { type: "string", description: "Artboard element ID." },
+        action: { type: "string", enum: ["list", "create_from_node", "instantiate", "upsert_variant", "delete_variant"] },
+        nodeId: { type: "string", description: "create_from_node: the node to convert. instantiate: optional id for the new instance." },
+        name: { type: "string", description: "create_from_node: the component's name." },
+        componentId: { type: "string", description: "The component. Optional for create_from_node (made from the name)." },
+        variantName: { type: "string", description: "The variant to edit, to show (instantiate), or to start with (create_from_node, default 'default')." },
+        parentId: { type: "string", description: "instantiate: the container to add to (default: the root)." },
+        order: { type: "string", description: "instantiate: orderKey among its siblings (default: last)." },
+        layout: { ...UI_LAYOUT_SCHEMA, description: "instantiate: the instance's own layout." },
+        overrides: { type: "object", description: "upsert_variant and instantiate: { <node id or slot>: { text?, style?, layout?, visible?, props?, link? } }." },
+        baseVersion: { type: "integer", minimum: 0, description: "Optional expected element version." },
+        baseRev: { type: "integer", minimum: 0, description: "Optional expected artboard rev." },
+        ...AI_RUN_PROPERTIES,
+      },
+      required: ["board", "artboardId", "action"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "duplicate_artboard",
+    description: "Copy an artboard under a new element ID with the same content and size. The source is unchanged. Without x and y the copy goes beside it, clear of other elements.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        board: { type: "string", description: "Board ID." },
+        artboardId: { type: "string", description: "Artboard element ID to copy." },
+        x: { type: "number", description: "Optional canvas X coordinate." },
+        y: { type: "number", description: "Optional canvas Y coordinate." },
+        title: { type: "string", description: "Optional title (max 200 chars, default '<title> copy')." },
+      },
+      required: ["board", "artboardId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "list_ai_runs",
+    description: "List a board's recorded AI runs via GET /api/v1/boards/:id/ai-runs.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        board: { type: "string", description: "Board ID." },
+        limit: { type: "integer", minimum: 1, maximum: 1000, description: "Runs to return." },
+        offset: { type: "integer", minimum: 0, description: "Runs to skip." },
+      },
+      required: ["board"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "manage_api_tokens",
+    description: "List, create, or revoke Plenary API tokens (pl_...) via /api/v1/tokens. The token itself is in the create result only: store it then. For board design tokens use manage_tokens.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["list", "create", "revoke"] },
+        name: { type: "string", description: "create: what the token is for." },
+        scopes: {
+          type: "array",
+          items: { type: "string" },
+          description: "create: '*', or any of boards:read, boards:write, ai-runs:read, ai-runs:write, webhooks:read, webhooks:write, tokens:read, tokens:write.",
+        },
+        boardScope: { type: "string", description: "create: limit the token to one board ID." },
+        botId: { type: "string", description: "create: mint for a bot instead of yourself (tenant admins only)." },
+        id: { type: "string", description: "revoke: the token's ID." },
+      },
+      required: ["action"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "manage_webhooks",
+    description: "List, create, update, delete, or test webhooks, or read their deliveries, via /api/v1/webhooks (tenant admins). The signing secret is in the create result and in an update with rotateSecret only: store it then.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["list", "create", "update", "delete", "test", "deliveries"] },
+        id: { type: "string", description: "Webhook ID (update, delete, test, deliveries)." },
+        url: { type: "string", description: "create, update: the https:// URL to call." },
+        events: {
+          type: "array",
+          items: { type: "string", enum: ["board.changed", "comment.added", "role.changed"] },
+          description: "create, update: the events to send.",
+        },
+        secret: { type: "string", description: "create: optional signing secret, 16 to 256 chars (default: generated)." },
+        active: { type: "boolean", description: "create, update: send events or not." },
+        rotateSecret: { type: "boolean", description: "update: replace the signing secret with a new generated one." },
+        limit: { type: "integer", minimum: 1, maximum: 50, description: "deliveries: how many to return." },
+      },
+      required: ["action"],
+      additionalProperties: false,
+    },
+  },
 ];
 
 const TOOL_NAMES = new Set(TOOLS.map(t => t.name));
@@ -926,6 +1159,13 @@ export async function executeTool(client, name, args = {}, { signal } = {}) {
     case "lint_design": return client.lintDesign(withSig);
     case "rollback_ai_run": return client.rollbackAiRun(withSig);
     case "export_artboard_code": return client.exportArtboardCode(withSig);
+    case "read_artboard": return client.readArtboard(withSig);
+    case "get_design_context": return client.getDesignContext(withSig);
+    case "manage_components": return client.manageComponents(withSig);
+    case "duplicate_artboard": return client.duplicateArtboard(withSig);
+    case "list_ai_runs": return client.listAiRuns(withSig);
+    case "manage_api_tokens": return client.manageApiTokens(withSig);
+    case "manage_webhooks": return client.manageWebhooks(withSig);
     default: throw new PlenaryError(`Unknown tool: ${name}`, { code: "unknown-tool" });
   }
 }

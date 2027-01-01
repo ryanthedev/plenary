@@ -376,9 +376,9 @@ describe("CLI v2 argument parsing & dispatch", () => {
 });
 
 describe("MCP v2 handler", () => {
-  test("exposes all 16 v0.2 tools (35 total in v0.4.0) and preserves structured version-conflict details", async () => {
+  test("exposes all 16 v0.2 tools (42 total in v0.4.0) and preserves structured version-conflict details", async () => {
     expect(SERVER_INFO.version).toBe("0.4.0");
-    expect(TOOLS.length).toBe(35);
+    expect(TOOLS.length).toBe(42);
     const addElementsTool = TOOLS.find(t => t.name === "add_elements");
     expect(addElementsTool?.inputSchema?.properties?.elements?.items?.properties?.containerId).toBeDefined();
 

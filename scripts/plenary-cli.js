@@ -2,7 +2,7 @@
 // @ts-check
 // Plenary Agent CLI v4: interact with a Plenary server's HTTP Admin API and Protocol v1.1 WebSocket rooms.
 //
-// Auth: PLENARY_URL and PLENARY_TOKEN env vars, or --url / --token flags.
+// Auth: PLENARY_URL, PLENARY_TOKEN and PLENARY_API_TOKEN env vars, or --url / --token / --api-token flags.
 // Output: JSON to stdout by default; errors to stderr. Exit 0 = ok, 2 = usage error, 1 = runtime/API error.
 
 import { readFileSync, writeFileSync } from "node:fs";
@@ -30,7 +30,8 @@ export const USAGE = `Usage: bun scripts/plenary-cli.js <command> [options]
 
 Global options:
   --url <url>             Plenary server base URL (default: $PLENARY_URL)
-  --token <token>         Bearer / WS auth token (default: $PLENARY_TOKEN)
+  --token <token>         Bearer / WS auth token (default: $PLENARY_TOKEN); a unified pl_... API token also works here
+  --api-token <token>     API token for /api/v1 calls: AI runs, API tokens, webhooks (default: $PLENARY_API_TOKEN, else the auth token)
   --json                  Output JSON (default)
   --help, -h              Show this help
 
@@ -61,18 +62,29 @@ Commands:
   manage-org              --action <list_members|add_member|remove_member|list_roles> [--tenant-id <id>] [--email <email>]
   export-compliance-data  [--scope <board|tenant>] [--board <id>] [--tenant-id <id>]
   gdpr-erase-user         --user-id <id> --confirm [--tenant-id <id>]
-  apply-board-transaction --board <id> (--tx <json> | --file <path> | [--add <json>] [--update <json>] [--delete <id1,id2|json>] [--comment-reply <json>]) [--stream <board|notes>] [--record-ai-run] [--trigger-thread-id <id>] [--summary <text>]
+  apply-board-transaction --board <id> (--tx <json> | --file <path> | [--add <json>] [--update <json>] [--delete <id1,id2|json>] [--comment-reply <json>]) [--stream <board|notes>] [--record-ai-run=false] [--trigger-thread-id <id>] [--reply-to-thread-id <id>] [--summary <text>]
   manage-comments         --board <id> --action <list|resolve|reopen|react|edit|delete|move> [--status <open|resolved|all>] [--frame-id <id>] [--since-seq <n>] [--mention <name>] [--thread <id>] [--comment <id>] [--emoji <e>] [--on <true|false>] [--text <text>] [--x <n>] [--y <n>] [--element <id>] [--stream <board|notes>] [--spot <json>]
   read-diff               --board <id> --since-seq <n>
   watch-events            --board <id> [--since-seq <n>] [--timeout <ms>] [--filter <comments,elements,settings|json>]
   upload-blob             --board <id> (--file <path> | --data <base64>)
-  upsert-artboard         --board <id> (--ast <json> | --file <path>) [--id <id>] [--x <n>] [--y <n>] [--width <n>] [--height <n>] [--title <title>] [--poster-file <path> | --poster-base64 <b64>] [--layer <id>] [--record-ai-run] [--trigger-thread-id <id>] [--summary <text>]
-  patch-artboard-nodes    --board <id> --artboard-id <id> (--patch <json> | --file <path>) [--author <name>] [--base-version <n>] [--base-rev <n>] [--poster-file <path> | --poster-base64 <b64>] [--record-ai-run] [--trigger-thread-id <id>] [--summary <text>]
+  upsert-artboard         --board <id> (--ast <json> | --file <path>) [--id <id>] [--x <n>] [--y <n>] [--width <n>] [--height <n>] [--title <title>] [--poster-file <path> | --poster-base64 <b64>] [--layer <id>] [--record-ai-run=false] [--trigger-thread-id <id>] [--reply-to-thread-id <id>] [--summary <text>]
+  patch-artboard-nodes    --board <id> --artboard-id <id> (--patch <json> | --file <path>) [--author <name>] [--base-version <n>] [--base-rev <n>] [--poster-file <path> | --poster-base64 <b64>] [--record-ai-run=false] [--trigger-thread-id <id>] [--reply-to-thread-id <id>] [--summary <text>]
   render-frame-preview    --board <id> [--frame-id <id> | --artboard-id <id>] [--width <n>] [--height <n>] [--theme <light|dark>] [--page <board|white>] [--padding <n>] [--scale <n>] [--output <path>]
   manage-tokens           --board <id> --action <get|set> [--tokens <json> | --file <path>] [--design-md <text> | --design-md-file <path>]
   lint-design             --board <id> [--mode <ui-mock|diagram|auto>] [--min-overlap <px>] [--max-clashes <n>]
   rollback-ai-run         --board <id> --run-id <id>
   export-artboard-code    --board <id> --artboard-id <id> [--format <react-tailwind|html-css>] [--component-name <name>] [--title <title>]
+  artboard read           <board> <artboardId> | --board <id> --artboard-id <id>
+  artboard duplicate      <board> <artboardId> | --board <id> --artboard-id <id> [--x <n>] [--y <n>] [--title <title>]
+  design-context          --board <id>
+  component               --board <id> --artboard-id <id> --action <list|create_from_node|instantiate|upsert_variant|delete_variant> [--node-id <id>] [--name <name>] [--component-id <id>] [--variant <name>] [--parent-id <id>] [--order <key>] [--layout <json>] [--overrides <json>] [--base-version <n>] [--base-rev <n>] [--record-ai-run=false] [--trigger-thread-id <id>] [--reply-to-thread-id <id>] [--summary <text>]
+  ai-runs                 --board <id> [--limit <1-1000>] [--offset <n>]
+  api-token               --action <list|create|revoke> [--name <name>] [--scopes <s1,s2|json>] [--board-scope <id>] [--bot-id <id>] [--id <id>]
+  webhook                 --action <list|create|update|delete|test|deliveries> [--id <id>] [--webhook-url <url>] [--events <e1,e2|json>] [--secret <secret>] [--active <true|false>] [--rotate-secret] [--limit <1-50>]
+
+AI runs: artboard, component and transaction changes are recorded as AI runs people can revert;
+  --record-ai-run=false turns that off. --reply-to-thread-id posts the summary to a comment thread with a Revert button.
+  api-token manages API tokens (shown once, by create); manage-tokens manages a board's design tokens.
 
 Links:
   For same-board navigation set link to #frame=<id>, #view=<id> or #back on a shape, frame or standalone text.
@@ -157,9 +169,30 @@ const COMMAND_ALIASES = {
   "rollback_ai_run": "rollback_ai_run",
   "export-artboard-code": "export_artboard_code",
   "export_artboard_code": "export_artboard_code",
+  "read-artboard": "read_artboard",
+  "read_artboard": "read_artboard",
+  "duplicate-artboard": "duplicate_artboard",
+  "duplicate_artboard": "duplicate_artboard",
+  "design-context": "get_design_context",
+  "get-design-context": "get_design_context",
+  "get_design_context": "get_design_context",
+  "component": "manage_components",
+  "manage-components": "manage_components",
+  "manage_components": "manage_components",
+  "ai-runs": "list_ai_runs",
+  "list-ai-runs": "list_ai_runs",
+  "list_ai_runs": "list_ai_runs",
+  "api-token": "manage_api_tokens",
+  "manage-api-tokens": "manage_api_tokens",
+  "manage_api_tokens": "manage_api_tokens",
+  "webhook": "manage_webhooks",
+  "manage-webhooks": "manage_webhooks",
+  "manage_webhooks": "manage_webhooks",
 };
+/** `artboard <subcommand>`. @type {Map<string, string>} */
+const ARTBOARD_SUBCOMMANDS = new Map([["read", "read_artboard"], ["duplicate", "duplicate_artboard"]]);
 
-const BOOL_FLAGS = new Set(["--help", "-h", "--json", "--elbow", "--tenant", "--loop", "--clear", "--no-download", "--confirm", "--no-open", "--all", "--record-ai-run"]);
+const BOOL_FLAGS = new Set(["--help", "-h", "--json", "--elbow", "--tenant", "--loop", "--clear", "--no-download", "--confirm", "--no-open", "--all", "--record-ai-run", "--rotate-secret"]);
 
 /**
  * Parse CLI argv into `{ help, command, flags, positional }`.
@@ -209,9 +242,26 @@ export function parseCliArgs(argv) {
 
   if (help) return { help: true, command, flags, positional };
   if (!command) throw new CliUsageError("a command is required (run with --help)");
+  if (flags["api-token"] !== undefined && !flags["api-token"].trim()) throw new CliUsageError("--api-token requires a value");
+  if (command === "artboard") {
+    const sub = positional.shift();
+    const artboardCommand = ARTBOARD_SUBCOMMANDS.get(sub ?? "");
+    if (!artboardCommand) {
+      throw new CliUsageError(`artboard requires a subcommand: read or duplicate${sub === undefined ? "" : ` (got '${sub}')`}`);
+    }
+    return { help: false, command: artboardCommand, flags, positional };
+  }
   const canonical = COMMAND_ALIASES[command];
   if (!canonical) throw new CliUsageError(`unknown command: ${command}`);
   return { help: false, command: canonical, flags, positional };
+}
+
+/** The flags every recorded artboard or transaction change takes. @param {Record<string, any>} flags @param {Record<string, any>} opts */
+function addAiRunOptions(flags, opts) {
+  if (flags["record-ai-run"] !== undefined) opts.recordAiRun = flags["record-ai-run"];
+  if (flags["trigger-thread-id"] !== undefined) opts.triggerThreadId = flags["trigger-thread-id"];
+  if (flags["reply-to-thread-id"] !== undefined) opts.replyToThreadId = flags["reply-to-thread-id"];
+  if (flags.summary !== undefined) opts.summary = flags.summary;
 }
 
 function parseNumber(val, name) {
@@ -451,7 +501,7 @@ export async function runLoginFlow({
  * Execute the Plenary CLI with explicit argv, env, and IO streams (easy to test).
  * @param {string[]} argv
  * @param {Record<string, string | undefined>} [env]
- * @param {{ out?: (s: string) => void, err?: (s: string) => void, clientFactory?: (o: { url?: string, token?: string }) => any, openBrowser?: (url: string) => void, loginTimeoutMs?: number }} [io]
+ * @param {{ out?: (s: string) => void, err?: (s: string) => void, clientFactory?: (o: { url?: string, token?: string, apiToken?: string }) => any, openBrowser?: (url: string) => void, loginTimeoutMs?: number }} [io]
  * @returns {Promise<number>} process exit code
  */
 export async function runCli(
@@ -523,12 +573,13 @@ export async function runCli(
         throw new PlenaryError("Not authenticated — run 'plenary login' (or set PLENARY_URL and PLENARY_TOKEN).", { code: "config-error" });
       }
     }
+    const apiToken = flags["api-token"] ?? env?.PLENARY_API_TOKEN;
     const client = clientFactory
-      ? clientFactory({ url: resolved.url ?? undefined, token: resolved.token ?? undefined })
+      ? clientFactory({ url: resolved.url ?? undefined, token: resolved.token ?? undefined, apiToken })
       : createPlenaryClient({
           url: resolved.url ?? undefined,
           token: resolved.token ?? undefined,
-          apiToken: env?.PLENARY_API_TOKEN,
+          apiToken,
           clientName: "plenary-cli",
         });
 
@@ -811,9 +862,7 @@ export async function runCli(
           if (flags.delete !== undefined) opts.delete = parseListOrJson(flags.delete, "--delete");
           if (flags["comment-reply"] !== undefined) opts.commentReply = parseJsonOpt(flags["comment-reply"], "--comment-reply");
         }
-        if (flags["record-ai-run"] === true) opts.recordAiRun = true;
-        if (flags["trigger-thread-id"] !== undefined) opts.triggerThreadId = flags["trigger-thread-id"];
-        if (flags.summary !== undefined) opts.summary = flags.summary;
+        addAiRunOptions(flags, opts);
         result = await client.applyBoardTransaction(opts);
         break;
       }
@@ -893,9 +942,7 @@ export async function runCli(
         if (flags.layer !== undefined) opts.layer = flags.layer;
         if (flags["poster-file"] !== undefined) opts.posterBytes = new Uint8Array(readFileSync(flags["poster-file"]));
         if (flags["poster-base64"] !== undefined) opts.posterBase64 = flags["poster-base64"];
-        if (flags["record-ai-run"] === true) opts.recordAiRun = true;
-        if (flags["trigger-thread-id"] !== undefined) opts.triggerThreadId = flags["trigger-thread-id"];
-        if (flags.summary !== undefined) opts.summary = flags.summary;
+        addAiRunOptions(flags, opts);
         result = await client.upsertArtboard(opts);
         break;
       }
@@ -913,9 +960,7 @@ export async function runCli(
         if (flags["base-rev"] !== undefined) opts.baseRev = parseIntOpt(flags["base-rev"], "--base-rev");
         if (flags["poster-file"] !== undefined) opts.posterBytes = new Uint8Array(readFileSync(flags["poster-file"]));
         if (flags["poster-base64"] !== undefined) opts.posterBase64 = flags["poster-base64"];
-        if (flags["record-ai-run"] === true) opts.recordAiRun = true;
-        if (flags["trigger-thread-id"] !== undefined) opts.triggerThreadId = flags["trigger-thread-id"];
-        if (flags.summary !== undefined) opts.summary = flags.summary;
+        addAiRunOptions(flags, opts);
         result = await client.patchArtboardNodes(opts);
         break;
       }
@@ -985,6 +1030,94 @@ export async function runCli(
         result = await client.exportArtboardCode(opts);
         break;
       }
+      case "read_artboard":
+      case "duplicate_artboard": {
+        const label = command === "read_artboard" ? "artboard read" : "artboard duplicate";
+        if (!board) throw new CliUsageError(`${label} requires <board> <artboardId>`);
+        const artboardId = flags["artboard-id"] ?? flags.id ?? (flags.board ? positional[0] : positional[1]);
+        if (!artboardId) throw new CliUsageError(`${label} requires <artboardId> (or --artboard-id <id>)`);
+        if (command === "read_artboard") {
+          result = await client.readArtboard({ board, artboardId });
+          break;
+        }
+        /** @type {Record<string, any>} */
+        const opts = { board, artboardId };
+        if (flags.x !== undefined) opts.x = parseNumber(flags.x, "--x");
+        if (flags.y !== undefined) opts.y = parseNumber(flags.y, "--y");
+        if (flags.title !== undefined) opts.title = flags.title;
+        result = await client.duplicateArtboard(opts);
+        break;
+      }
+      case "get_design_context": {
+        if (!board) throw new CliUsageError("design-context requires --board <id>");
+        result = await client.getDesignContext({ board });
+        break;
+      }
+      case "manage_components": {
+        if (!board) throw new CliUsageError("component requires --board <id>");
+        const artboardId = flags["artboard-id"] ?? flags.id;
+        if (!artboardId) throw new CliUsageError("component requires --artboard-id <id>");
+        const action = flags.action ?? (flags.board ? positional[0] : positional[1]);
+        if (!action) throw new CliUsageError("component requires --action <list|create_from_node|instantiate|upsert_variant|delete_variant>");
+        if (flags["poster-file"] !== undefined || flags["poster-base64"] !== undefined) {
+          throw new CliUsageError("component always renders the poster from the changed artboard; --poster-file and --poster-base64 are not accepted");
+        }
+        /** @type {Record<string, any>} */
+        const opts = { board, artboardId, action };
+        if (flags["node-id"] !== undefined) opts.nodeId = flags["node-id"];
+        if (flags.name !== undefined) opts.name = flags.name;
+        if (flags["component-id"] !== undefined) opts.componentId = flags["component-id"];
+        const variantName = flags.variant ?? flags["variant-name"];
+        if (variantName !== undefined) opts.variantName = variantName;
+        if (flags["parent-id"] !== undefined) opts.parentId = flags["parent-id"];
+        if (flags.order !== undefined) opts.order = flags.order;
+        if (flags.layout !== undefined) opts.layout = parseJsonOpt(flags.layout, "--layout");
+        if (flags.overrides !== undefined) opts.overrides = parseJsonOpt(flags.overrides, "--overrides");
+        if (flags["base-version"] !== undefined) opts.baseVersion = parseIntOpt(flags["base-version"], "--base-version");
+        if (flags["base-rev"] !== undefined) opts.baseRev = parseIntOpt(flags["base-rev"], "--base-rev");
+        addAiRunOptions(flags, opts);
+        result = await client.manageComponents(opts);
+        break;
+      }
+      case "list_ai_runs": {
+        if (!board) throw new CliUsageError("ai-runs requires --board <id>");
+        /** @type {Record<string, any>} */
+        const opts = { board };
+        if (flags.limit !== undefined) opts.limit = parseIntOpt(flags.limit, "--limit");
+        if (flags.offset !== undefined) opts.offset = parseIntOpt(flags.offset, "--offset");
+        result = await client.listAiRuns(opts);
+        break;
+      }
+      case "manage_api_tokens": {
+        const action = flags.action ?? positional[0];
+        if (!action) throw new CliUsageError("api-token requires --action <list|create|revoke>");
+        /** @type {Record<string, any>} */
+        const opts = { action };
+        const id = flags.id ?? (flags.action ? positional[0] : positional[1]);
+        if (id !== undefined) opts.id = id;
+        if (flags.name !== undefined) opts.name = flags.name;
+        if (flags.scopes !== undefined) opts.scopes = parseListOrJson(flags.scopes, "--scopes");
+        if (flags["board-scope"] !== undefined) opts.boardScope = flags["board-scope"];
+        if (flags["bot-id"] !== undefined) opts.botId = flags["bot-id"];
+        result = await client.manageApiTokens(opts);
+        break;
+      }
+      case "manage_webhooks": {
+        const action = flags.action ?? positional[0];
+        if (!action) throw new CliUsageError("webhook requires --action <list|create|update|delete|test|deliveries>");
+        /** @type {Record<string, any>} */
+        const opts = { action };
+        const id = flags.id ?? (flags.action ? positional[0] : positional[1]);
+        if (id !== undefined) opts.id = id;
+        if (flags["webhook-url"] !== undefined) opts.url = flags["webhook-url"]; // --url is the Plenary server
+        if (flags.events !== undefined) opts.events = parseListOrJson(flags.events, "--events");
+        if (flags.secret !== undefined) opts.secret = flags.secret;
+        if (flags.active !== undefined) opts.active = parseBoolOpt(flags.active, "--active");
+        if (flags["rotate-secret"] !== undefined) opts.rotateSecret = flags["rotate-secret"];
+        if (flags.limit !== undefined) opts.limit = parseIntOpt(flags.limit, "--limit");
+        result = await client.manageWebhooks(opts);
+        break;
+      }
       }
     } finally {
       client.close?.();
@@ -1001,6 +1134,7 @@ export async function runCli(
       ok: false,
       error: e?.message ?? String(e),
       code: e?.code ?? "error",
+      ...(e?.status !== undefined ? { status: e.status } : {}),
       ...(e?.details !== undefined ? { details: e.details } : {}),
     }));
     return 1;

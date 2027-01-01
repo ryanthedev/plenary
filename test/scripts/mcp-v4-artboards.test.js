@@ -3,9 +3,9 @@
 // real-server integration, spawned stdio MCP & CLI subprocesses, and real-Chromium SSRF + PNG proof.
 
 import { emitHtmlCss } from "../../packages/core/ui-ast-emit.js";
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
@@ -17,15 +17,22 @@ import {
   extractCssTokens,
   findChromiumBinary,
   inspectRasterImage,
+  MAX_POSTER_PIXELS,
+  MAX_RASTER_DIMENSION,
+  posterScaleFor,
   rasterizeArtboard,
   rasterizeFrame,
   rasterizeHtml,
+  rasterTempRoot,
 } from "../../scripts/artboard-rasterizer.js";
 import {
   createPlenaryClient,
   decodeAstBlob,
+  deepMergePatchObject,
   encodeAstBlob,
   PlenaryError,
+  UI_AST_LAYOUT_KEYS,
+  UI_AST_STYLE_KEYS,
 } from "../../scripts/plenary-client.js";
 import {
   createMcpHandler,
@@ -36,6 +43,8 @@ import {
 import { parseCliArgs, runCli, USAGE } from "../../scripts/plenary-cli.js";
 import { Doc } from "../../packages/core/doc.js";
 import { makeElement } from "../../packages/core/model.js";
+import { mergePatchObject, NODE_TYPES } from "../../packages/core/ui-ast.js";
+import { parseChangelog } from "../../web/core/collab/changelog.js";
 import { start } from "../../server/main.js";
 
 const REPO_ROOT = join(import.meta.dir, "../..");
@@ -811,15 +820,15 @@ describe("Slice B & C: real-server integration, MCP stdio, CLI subprocess, and d
     }
   });
 
-  test("README.md and site/index.html match TOOLS.length (35) and USAGE (38) and document new tools & Chromium", () => {
+  test("README.md and site/index.html match TOOLS.length (42) and USAGE (45) and document new tools & Chromium", () => {
     expect(SERVER_INFO.version).toBe("0.4.0");
-    expect(TOOLS.length).toBe(35);
+    expect(TOOLS.length).toBe(42);
 
     const cmdSection = USAGE.split("Commands:\n")[1]?.split("\n\n")[0] ?? "";
     const usageCmdCount = cmdSection.split("\n")
       .filter(l => /^  [a-z][a-z0-9-]+(?:\s|$)/.test(l))
       .length;
-    expect(usageCmdCount).toBe(38);
+    expect(usageCmdCount).toBe(45);
 
     const readme = readFileSync(README_PATH, "utf8");
     expect(readme).toContain(`${TOOLS.length}-tool JSON-RPC 2.0 stdio MCP server`);
@@ -939,7 +948,7 @@ describe("Slice B & C: real-server integration, MCP stdio, CLI subprocess, and d
 
       send({ jsonrpc: "2.0", id: 2, method: "tools/list" });
       const list = await nextMsg();
-      expect(list.result.tools.length).toBe(35);
+      expect(list.result.tools.length).toBe(42);
 
       send({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "export_artboard_code", arguments: { board: boardId, artboardId: "ab-checkout", format: "html-css" } } });
       const exp = await nextMsg();
@@ -1000,6 +1009,852 @@ describe("Slice B & C: real-server integration, MCP stdio, CLI subprocess, and d
       rmSync(tmp, { recursive: true, force: true });
     }
   });
+});
+
+/** A stand-in for Chromium: logs start/end, waits, and writes a PNG to --screenshot. */
+function makeStub(dir, { body = "", seconds = 0.3, exit = 0 } = {}) {
+  const png = join(dir, "out.png");
+  writeFileSync(png, TINY_PNG);
+  const bin = join(dir, `stub-${Math.random().toString(36).slice(2)}.sh`);
+  writeFileSync(bin, `#!/bin/sh
+${body}
+echo start >> "${dir}/log"
+for a in "$@"; do case "$a" in --screenshot=*) out="\${a#--screenshot=}";; esac; done
+echo "$out" >> "${dir}/outputs"
+sleep ${seconds}
+cp "${png}" "$out"
+echo end >> "${dir}/log"
+exit ${exit}
+`);
+  chmodSync(bin, 0o755);
+  return bin;
+}
+
+describe("Slice A & B: patch parity, schema lists, blob checks, poster scale, Chromium limits and snap", () => {
+  const PAGE = buildAirgappedHtml({ bodyHtml: "<p>stub</p>", width: 100, height: 100 });
+
+  function peakOf(dir) {
+    let now = 0, peak = 0;
+    for (const line of readFileSync(join(dir, "log"), "utf8").trim().split("\n")) {
+      now += line === "start" ? 1 : -1;
+      peak = Math.max(peak, now);
+    }
+    return peak;
+  }
+  async function withDir(fn) {
+    const dir = mkdtempSync(join(tmpdir(), "plenary-stub-"));
+    try { return await fn(dir); } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+
+  test("client patch merging gives the same result as core mergePatchObject", () => {
+    const side = { width: 1, style: "solid", color: "#000000" };
+    const gradient = { type: "linear-gradient", angle: "90deg", stops: [{ color: "#fff" }, { color: "#000" }] };
+    /** @type {Array<[any, any]>} */
+    const cases = [
+      [{ link: { href: "https://a.example", label: "A" } }, { link: { href: "https://b.example" } }],
+      [{ style: { fill: gradient, background: gradient } }, { style: { fill: { type: "linear-gradient", stops: [{ color: "red" }] }, background: "#fff" } }],
+      [{ layout: { width: { mode: "fixed", value: 10 }, height: { mode: "fill" } } }, { layout: { width: { mode: "hug" }, height: { mode: "fixed", value: 4 } } }],
+      [{ style: { border: side } }, { style: { border: { top: side } } }],
+      [{ style: { border: { top: side, left: side } } }, { style: { border: side } }],
+      [{ style: { border: side } }, { style: { border: { width: 3 } } }],
+      [{ style: { border: { top: side } } }, { style: { border: { left: side, top: { width: 4 } } } }],
+      [{ style: { typography: { size: 12, weight: 400 }, shadows: [{ x: 1, y: 1, color: "red" }] } }, { style: { typography: { weight: 700 }, shadows: [] } }],
+      [{ layout: { padding: { top: 1, left: 2 } }, props: { a: { b: 1 } } }, { layout: { padding: { top: 5 } }, props: { a: { c: 2 } }, text: "new" }],
+    ];
+    for (const [base, patch] of cases) {
+      const mine = structuredClone(base);
+      deepMergePatchObject(mine, patch);
+      expect(mine).toEqual(mergePatchObject(structuredClone(base), structuredClone(patch)));
+    }
+  });
+
+  test("layout and style key lists match packages/core/ui-ast.js", () => {
+    const source = readFileSync(join(REPO_ROOT, "packages/core/ui-ast.js"), "utf8");
+    const keysOf = name => {
+      const body = new RegExp(`const ${name} = new Set\\(\\[([^\\]]*)\\]`).exec(source)?.[1] ?? "";
+      return [...body.matchAll(/"([^"]+)"/g)].map(m => m[1]).sort();
+    };
+    expect(keysOf("ALLOWED_LAYOUT_KEYS").length).toBeGreaterThan(0);
+    expect([...UI_AST_LAYOUT_KEYS].sort()).toEqual(keysOf("ALLOWED_LAYOUT_KEYS"));
+    expect([...UI_AST_STYLE_KEYS].sort()).toEqual(keysOf("ALLOWED_STYLE_KEYS"));
+  });
+
+  test("decodeAstBlob rejects a correctly hashed blob whose document is invalid with bad-ast", () => {
+    const bytes = new Uint8Array(Buffer.from(`PLAST1\0${JSON.stringify({ schema: "ui-ast-v1", rootId: "nope", width: 1, height: 1, components: {}, nodes: {} })}`));
+    const sha = createHash("sha256").update(bytes).digest("hex");
+    let caught;
+    try { decodeAstBlob(bytes, sha); } catch (e) { caught = e; }
+    expect(caught).toBeInstanceOf(PlenaryError);
+    expect(caught.code).toBe("bad-ast");
+    expect(caught.details.errors.length).toBeGreaterThan(0);
+  });
+
+  test("artboard tools describe every node type, sizing, style shapes and named icons", () => {
+    for (const name of ["upsert_artboard", "patch_artboard_nodes"]) {
+      const tool = TOOLS.find(t => t.name === name);
+      const schema = JSON.stringify(tool.inputSchema);
+      for (const type of NODE_TYPES) {
+        expect(tool.description).toContain(type);
+        expect(schema).toContain(`"${type}"`);
+      }
+      expect(tool.description).toContain('"hug" | "fill" | number | CssLength');
+      for (const word of ["typography", "border", "shadows", "props.name", "Lucide"]) expect(tool.description).toContain(word);
+      for (const word of ["fontFamily", "letterSpacing", "dashed", "blur", "layout-grid"]) expect(schema).toContain(word);
+    }
+    expect(NODE_TYPES.length).toBe(13);
+  });
+
+  test("posterScaleFor is 2, lowered to fit the side limit and pixel budget, never below 1", () => {
+    expect(posterScaleFor(480, 320)).toBe(2);
+    for (const [w, h] of [[5000, 400], [3000, 3000], [2600, 2000], [4095, 1]]) {
+      const s = posterScaleFor(w, h);
+      expect(s).toBeGreaterThanOrEqual(1);
+      expect(s).toBeLessThanOrEqual(2);
+      expect(Math.max(w, h) * s).toBeLessThanOrEqual(MAX_RASTER_DIMENSION);
+      expect(w * h * s * s).toBeLessThanOrEqual(MAX_POSTER_PIXELS);
+    }
+    expect(posterScaleFor(5000, 400)).toBeCloseTo(1.63, 2);
+    // Over the pixel budget at 1x already: the floor of 1 wins.
+    expect(6000 * 6000).toBeGreaterThan(MAX_POSTER_PIXELS);
+    expect(posterScaleFor(6000, 6000)).toBe(1);
+    expect(posterScaleFor(8192, 8192)).toBe(1);
+  });
+
+  test("mimeType and format come from the bytes, whatever format was asked for", async () => {
+    const png = await rasterizeHtml({ html: PAGE, width: 10, height: 10, format: "webp", runner: async () => makeFakePng(10, 10) });
+    expect([png.format, png.mimeType]).toEqual(["png", "image/png"]);
+    const webp = await rasterizeHtml({ html: PAGE, width: 10, height: 10, format: "png", runner: async () => makeFakeWebpVp8x(10, 10) });
+    expect([webp.format, webp.mimeType]).toEqual(["webp", "image/webp"]);
+  });
+
+  test("at most PLENARY_RASTER_CONCURRENCY Chromium processes run at once (default 2)", async () => {
+    for (const [value, peak] of [[undefined, 2], ["1", 1], ["3", 3]]) {
+      await withDir(async dir => {
+        const binary = makeStub(dir);
+        const env = { ...process.env, PLENARY_RASTER_CONCURRENCY: value };
+        await Promise.all(Array.from({ length: 5 }, () => rasterizeHtml({ html: PAGE, width: 100, height: 100, binary, env })));
+        expect(peakOf(dir)).toBe(peak);
+      });
+    }
+  }, 20_000);
+
+  test("PLENARY_RASTER_CONCURRENCY must be a positive integer", async () => {
+    await withDir(async dir => {
+      const binary = makeStub(dir);
+      for (const value of ["0", "-1", "1.5", "two"]) {
+        await expect(rasterizeHtml({ html: PAGE, width: 100, height: 100, binary, env: { PLENARY_RASTER_CONCURRENCY: value } }))
+          .rejects.toThrow("PLENARY_RASTER_CONCURRENCY must be a positive integer");
+      }
+      expect(existsSync(join(dir, "log"))).toBe(false);
+    });
+  });
+
+  test("a queued render can be aborted, and failed, timed-out and aborted renders give their slot back", async () => {
+    await withDir(async dir => {
+      const env = { ...process.env, PLENARY_RASTER_CONCURRENCY: "1" };
+      const run = opts => rasterizeHtml({ html: PAGE, width: 100, height: 100, env, ...opts });
+      const ok = makeStub(dir);
+      const slow = makeStub(dir, { body: "exec sleep 30" });
+
+      // Aborted while waiting: it never starts, and the one behind it still runs.
+      const ac = new AbortController();
+      const first = run({ binary: ok });
+      const waiting = run({ binary: ok, signal: ac.signal });
+      const behind = run({ binary: ok });
+      waiting.catch(() => {});
+      ac.abort();
+      await expect(waiting).rejects.toMatchObject({ code: "cancelled" });
+      await Promise.all([first, behind]);
+      expect(readFileSync(join(dir, "log"), "utf8").match(/start/g)?.length).toBe(2);
+
+      await expect(run({ binary: makeStub(dir, { exit: 3, seconds: 0 }) })).rejects.toMatchObject({ code: "rasterizer-error" });
+      await expect(run({ binary: join(dir, "missing") })).rejects.toMatchObject({ code: "rasterizer-error" });
+      await expect(run({ binary: slow, timeoutMs: 100 })).rejects.toMatchObject({ code: "timeout" });
+      const running = new AbortController();
+      setTimeout(() => running.abort(), 100);
+      await expect(run({ binary: slow, signal: running.signal })).rejects.toMatchObject({ code: "cancelled" });
+      expect((await run({ binary: ok })).format).toBe("png");
+
+      // Every temporary folder is gone.
+      for (const out of readFileSync(join(dir, "outputs"), "utf8").trim().split("\n")) expect(existsSync(join(out, ".."))).toBe(false);
+    });
+  }, 20_000);
+
+  test("snap Chromium gets its temporary folder in $HOME/snap/chromium/common, others keep the usual one", async () => {
+    await withDir(async dir => {
+      const env = { ...process.env, HOME: dir };
+      const common = join(dir, "snap/chromium/common");
+      const plain = makeStub(dir, { seconds: 0 });
+      const commented = makeStub(dir, { seconds: 0, body: "# not /snap/bin/chromium" });
+      const wrapper = makeStub(dir, { seconds: 0, body: 'if [ -n "$NEVER_SET" ]; then exec /snap/bin/chromium "$@"; fi' });
+      const failing = makeStub(dir, { seconds: 0, exit: 1, body: 'if [ -n "$NEVER_SET" ]; then exec /snap/bin/chromium "$@"; fi' });
+      const link = join(dir, "chromium-link");
+      symlinkSync("/snap/bin/chromium", link);
+
+      expect(rasterTempRoot({ binary: "/snap/bin/chromium", env })).toBe(common);
+      expect(rasterTempRoot({ binary: link, env })).toBe(common);
+      expect(rasterTempRoot({ binary: wrapper, env })).toBe(common);
+      for (const binary of [plain, commented, "/usr/bin/google-chrome-that-is-not-there"]) {
+        expect(rasterTempRoot({ binary, env })).toBe(tmpdir());
+      }
+      expect(() => rasterTempRoot({ binary: "/snap/bin/chromium", env: {} })).toThrow("HOME must be set");
+
+      // The real runner puts its files there, and cleans up after success and failure.
+      await rasterizeHtml({ html: PAGE, width: 100, height: 100, binary: wrapper, env });
+      await expect(rasterizeHtml({ html: PAGE, width: 100, height: 100, binary: failing, env })).rejects.toMatchObject({ code: "rasterizer-error" });
+      const outputs = readFileSync(join(dir, "outputs"), "utf8").trim().split("\n");
+      expect(outputs.length).toBe(2);
+      for (const out of outputs) expect(out.startsWith(`${common}/plenary-raster-`)).toBe(true);
+      expect(readdirSync(common)).toEqual([]);
+    });
+  });
+});
+
+// =============================================================================
+// New tools, AI-run wiring, concurrent writes, and the real MCP and CLI processes
+// =============================================================================
+
+describe("artboard concurrency, AI-run changelog, and new tools against a real server", () => {
+  const TOKEN = "dev-ada";
+  const runner = async ctx => makeFakePng(ctx.width, ctx.height);
+  const rasterizerOptions = { runner };
+  const posterBase64 = Buffer.from(TINY_PNG).toString("base64");
+  /** @type {any} */
+  let app;
+  let dataDir = "";
+  let url = "";
+  let board = "";
+  let tenant = "";
+  /** @type {any[]} */
+  const clients = [];
+
+  /** A Chromium stand-in for the spawned processes, and how often they ran it. */
+  let chromium = "";
+  const renders = () => readFileSync(join(dataDir, "log"), "utf8").match(/end/g)?.length ?? 0;
+
+  const mint = async () => (await app.registry.createApiToken({ tenant, user: "dev:ada", scopes: ["*"] })).token;
+  const connect = async (opts = {}) => {
+    const client = createPlenaryClient({ url, token: TOKEN, apiToken: await mint(), ...opts });
+    clients.push(client);
+    return client;
+  };
+  /** A client that keeps its board session open. The server allows a user two of those on a board. */
+  const connectPooled = () => connect({ idleMs: 60_000 });
+  const textPatch = (id, text) => ({ addNodes: [{ id, type: "text", parentId: "root", orderKey: "a5", text }] });
+  const threadTexts = async (client, thread) =>
+    (await client.readBoard({ board })).comments.find(c => c.id === thread).comments.map(c => c.text);
+  const errorOf = promise => promise.then(() => { throw new Error("expected a rejection"); }, e => e);
+
+  beforeAll(async () => {
+    dataDir = mkdtempSync(join(tmpdir(), "plenary-v4-tools-"));
+    chromium = makeStub(dataDir, { seconds: 0 });
+    app = await start({
+      PLENARY_DATA_DIR: dataDir,
+      PORT: "0",
+      LOG_LEVEL: "error",
+      COOKIE_KEY: "k".repeat(40),
+      PLENARY_DEV_TOKENS: JSON.stringify({ [TOKEN]: { name: "ada", role: "owner" } }),
+    });
+    url = app.server.url;
+    ({ tenant } = await app.registry.board(app.devBoard));
+    await app.registry.addTenantAdmin(tenant, "dev:ada");
+  });
+
+  // Uploads are limited per user and board.
+  beforeEach(async () => {
+    board = (await (await connect()).createBoard({ title: "Artboard tools" })).board.id;
+    rmSync(join(dataDir, "log"), { force: true });
+  });
+
+  afterAll(async () => {
+    for (const c of clients) c.close();
+    try { await app?.stop?.(); } catch { /* ignore */ }
+    if (dataDir) rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  /** Make both clients' writes leave together, each before it has seen the other's. */
+  function meetBeforePublish(a, b) {
+    let waiting = [];
+    for (const c of [a, b]) {
+      const upload = c.uploadBlob;
+      c.uploadBlob = async opts => {
+        const res = await upload(opts);
+        await new Promise(resolve => {
+          waiting.push(resolve);
+          if (waiting.length === 2) { for (const go of waiting) go(undefined); waiting = []; }
+        });
+        return res;
+      };
+    }
+  }
+
+  test("two independent clients: a tie has one winner, and the loser gets version-conflict, no AI run and no reply", async () => {
+    const [a, b] = [await connectPooled(), await connectPooled()];
+    const reader = a;
+    await reader.upsertArtboard({ board, id: "race-two", ast: makeSampleAst(), rasterizerOptions });
+    const th = await reader.addComment({ board, text: "please change it", x: 0, y: 0 });
+    const runsBefore = (await reader.listAiRuns({ board, limit: 1000 })).runs.length;
+    meetBeforePublish(a, b);
+
+    const won = [];
+    for (let round = 0; round < 4; round++) {
+      const ids = [`a${round}`, `b${round}`];
+      const results = await Promise.allSettled([a, b].map((c, i) => c.patchArtboardNodes({
+        board, artboardId: "race-two", patch: textPatch(ids[i], ids[i]), rasterizerOptions, replyToThreadId: th.thread, summary: ids[i],
+      })));
+      const ok = results.flatMap((r, i) => (r.status === "fulfilled" ? [ids[i]] : []));
+      expect(ok.length).toBe(1);
+      for (const r of results) if (r.status === "rejected") expect(r.reason.code).toBe("version-conflict");
+      won.push(...ok);
+    }
+
+    const { ast, rev } = await reader.readArtboard({ board, artboardId: "race-two" });
+    expect(rev).toBe(5);
+    const added = Object.keys(ast.nodes).filter(id => /^[ab]\d$/.test(id)).sort();
+    expect(added).toEqual([...won].sort());
+    // Both clients show what the room kept, the loser included; so does one that connects now.
+    expect((await b.readArtboard({ board, artboardId: "race-two" })).ast).toEqual(ast);
+    b.close();
+    for (const c of [a, await connect()]) expect((await c.readArtboard({ board, artboardId: "race-two" })).ast).toEqual(ast);
+    expect((await reader.listAiRuns({ board, limit: 1000 })).runs.length).toBe(runsBefore + 4);
+    const texts = (await threadTexts(reader, th.thread)).slice(1);
+    expect(texts.map(t => parseChangelog({ text: t }).text)).toEqual(won);
+  });
+
+  test("two independent clients: upserts of one artboard that tie have one winner", async () => {
+    const [a, b] = [await connectPooled(), await connectPooled()];
+    await a.upsertArtboard({ board, id: "race-upsert", ast: makeSampleAst(), rasterizerOptions });
+    meetBeforePublish(a, b);
+    const results = await Promise.allSettled([a, b].map((c, i) => c.upsertArtboard({
+      board, id: "race-upsert", ast: makeSampleAst({ headingText: `from ${i}` }), rasterizerOptions,
+    })));
+    expect(results.filter(r => r.status === "fulfilled").length).toBe(1);
+    const winner = results.findIndex(r => r.status === "fulfilled");
+    expect(/** @type {any} */ (results[1 - winner]).reason.code).toBe("version-conflict");
+    expect((await a.readArtboard({ board, artboardId: "race-upsert" })).ast.nodes.heading.text).toBe(`from ${winner}`);
+  });
+
+  test("two independent clients: transactions that tie on an artboard have one winner, and the error says what else was written", async () => {
+    const [a, b] = [await connectPooled(), await connectPooled()];
+    await a.upsertArtboard({ board, id: "race-tx", x: 0, y: 0, ast: makeSampleAst(), rasterizerOptions });
+    await b.readArtboard({ board, artboardId: "race-tx" });
+    const runs = async () => (await a.listAiRuns({ board, limit: 1000 })).runs.length;
+    const before = await runs();
+    const results = await Promise.allSettled([a, b].map((c, i) => c.applyBoardTransaction({
+      board, update: [{ id: "race-tx", x: 100 + i }], add: [{ id: `tx-side-${i}`, type: "rectangle", x: 0, y: 900, width: 5, height: 5 }],
+    })));
+    const winner = results.findIndex(r => r.status === "fulfilled");
+    const loser = /** @type {any} */ (results[1 - winner]);
+    expect(loser.status).toBe("rejected");
+    expect(loser.reason.code).toBe("version-conflict");
+    expect(loser.reason.details).toMatchObject({ writeCommitted: true, committedIds: [`tx-side-${1 - winner}`] });
+    expect((await a.readArtboard({ board, artboardId: "race-tx" })).bounds.x).toBe(100 + winner);
+    expect(await runs()).toBe(before + 1);
+  });
+
+  test("two clients uploading the same bytes at the same moment both succeed", async () => {
+    const [a, b] = [await connectPooled(), await connectPooled()];
+    for (let i = 0; i < 4; i++) {
+      const ast = makeSampleAst({ headingText: `same ${i}` });
+      const [one, two] = await Promise.all([a.uploadAstBlob({ board, ast }), b.uploadAstBlob({ board, ast })]);
+      expect(two.astSha256).toBe(one.astSha256);
+    }
+  });
+
+  test("a person's edit that ties with an agent's write wins", async () => {
+    const [agent, person] = [await connectPooled(), await connectPooled()];
+    await agent.upsertArtboard({ board, id: "race-person", x: 0, y: 0, ast: makeSampleAst(), rasterizerOptions });
+    const el = (await person.readBoard({ board })).elements.find(e => e.id === "race-person");
+    await person.pool.withSession(board, async s => {
+      const live = structuredClone(s.replica.streams.board.get("race-person"));
+      const edit = { ...live, x: 777, version: live.version + 1, versionNonce: 5 };
+      const agentReplica = agent.pool.getSession(board).replica;
+      const local = agentReplica.local;
+      /** @type {any} */
+      let sent;
+      agentReplica.local = function (...args) {
+        agentReplica.local = local;
+        sent = s.commitOp("board", { elements: [edit] });
+        return local.apply(this, args);
+      };
+      const [outcome] = await Promise.allSettled([agent.patchArtboardNodes({ board, artboardId: "race-person", patch: textPatch("late", "late"), rasterizerOptions })]);
+      const personSeq = (await sent).seq;
+      if (outcome.status === "rejected") expect(outcome.reason.code).toBe("version-conflict");
+      else expect(outcome.value.seq).toBeLessThan(personSeq); // it did land, and the person then replaced it
+    });
+    agent.close();
+    const after = await (await connect()).readArtboard({ board, artboardId: "race-person" });
+    expect(after.bounds.x).toBe(777);
+    expect(after.rev).toBe(1);
+    expect(el.x).toBe(0);
+  });
+
+  test("overlapping calls on one pooled session run one at a time and all land", async () => {
+    const c = await connectPooled();
+    await c.upsertArtboard({ board, id: "race-pool", ast: makeSampleAst(), rasterizerOptions });
+    const results = await Promise.all([
+      c.patchArtboardNodes({ board, artboardId: "race-pool", patch: textPatch("p1", "one"), rasterizerOptions }),
+      c.manageComponents({ board, artboardId: "race-pool", action: "instantiate", componentId: "comp_badge", nodeId: "inst1", rasterizerOptions }),
+      c.applyBoardTransaction({ board, update: [{ id: "race-pool", x: 55 }] }),
+      c.patchArtboardNodes({ board, artboardId: "race-pool", patch: textPatch("p2", "two"), rasterizerOptions }),
+    ]);
+    expect(results.every(r => r.aiRunRecorded)).toBe(true);
+    const after = await c.readArtboard({ board, artboardId: "race-pool" });
+    expect(Object.keys(after.ast.nodes)).toEqual(expect.arrayContaining(["p1", "inst1", "p2"]));
+    expect(after.bounds.x).toBe(55);
+    expect(after.rev).toBe(4);
+  });
+
+  test("overlapping calls on one pooled session: when the first op is rejected, the next builds on the confirmed state", async () => {
+    const c = await connectPooled();
+    await c.upsertArtboard({ board, id: "race-reject", ast: makeSampleAst(), rasterizerOptions });
+    const { replica } = c.pool.getSession(board);
+    const local = replica.local;
+    replica.local = function (stream, op) {
+      replica.local = local;
+      const msg = local.call(this, stream, op);
+      msg.op.elements[0].fileId = "not-a-blob-id"; // the room refuses this
+      return msg;
+    };
+    const [first, second] = await Promise.allSettled([
+      c.patchArtboardNodes({ board, artboardId: "race-reject", patch: textPatch("bad", "refused"), rasterizerOptions }),
+      c.patchArtboardNodes({ board, artboardId: "race-reject", patch: textPatch("good", "kept"), rasterizerOptions }),
+    ]);
+    expect(first.status).toBe("rejected");
+    expect(/** @type {any} */ (first).reason.code).toBe("bad-op");
+    expect(second.status).toBe("fulfilled");
+    const after = await (await connect()).readArtboard({ board, artboardId: "race-reject" });
+    expect(after.ast.nodes.good.text).toBe("kept");
+    expect(after.ast.nodes.bad).toBeUndefined();
+    expect(after.rev).toBe(2);
+  });
+
+  test("a held artboard doesn't block another one, and an aborted or failed call gives up its turn", async () => {
+    const c = await connectPooled();
+    for (const id of ["turn-a", "turn-b"]) await c.upsertArtboard({ board, id, ast: makeSampleAst(), rasterizerOptions });
+    const ac = new AbortController();
+    let started = () => {};
+    const isStarted = new Promise(resolve => { started = () => resolve(undefined); });
+    const held = c.patchArtboardNodes({
+      board, artboardId: "turn-a", patch: textPatch("h", "held"), signal: ac.signal,
+      rasterizerOptions: { runner: ({ signal }) => new Promise((_, reject) => { started(); signal.addEventListener("abort", () => reject(new PlenaryError("stop", { code: "cancelled" }))); }) },
+    });
+    held.catch(() => {});
+    await isStarted;
+    const next = c.patchArtboardNodes({ board, artboardId: "turn-a", patch: textPatch("n", "next"), rasterizerOptions });
+    await c.patchArtboardNodes({ board, artboardId: "turn-b", patch: textPatch("o", "other"), rasterizerOptions });
+    ac.abort();
+    await expect(held).rejects.toMatchObject({ code: "cancelled" });
+    await next;
+    await expect(c.patchArtboardNodes({
+      board, artboardId: "turn-a", patch: textPatch("f", "fails"), rasterizerOptions: { runner: async () => { throw new PlenaryError("no", { code: "rasterizer-error" }); } },
+    })).rejects.toMatchObject({ code: "rasterizer-error" });
+    await c.patchArtboardNodes({ board, artboardId: "turn-a", patch: textPatch("l", "last"), rasterizerOptions });
+    const { ast, rev } = await c.readArtboard({ board, artboardId: "turn-a" });
+    expect(rev).toBe(3);
+    expect([ast.nodes.h, ast.nodes.f]).toEqual([undefined, undefined]);
+    expect([ast.nodes.n.text, ast.nodes.l.text]).toEqual(["next", "last"]);
+  });
+
+  test("changelog replies end with the run footer, and a rollback restores the elements but keeps the reply", async () => {
+    const c = await connect();
+    const th = await c.addComment({ board, text: "make it blue", x: 0, y: 0 });
+    const made = await c.upsertArtboard({
+      board, id: "log-ab", ast: makeSampleAst(), rasterizerOptions, replyToThreadId: th.thread, summary: "Made the artboard",
+    });
+    expect(made.aiRunRecorded).toBe(true);
+    const patched = await c.patchArtboardNodes({
+      board, artboardId: "log-ab", patch: { nodes: { cta_btn: { text: "Blue" } } }, rasterizerOptions, replyToThreadId: th.thread, summary: "Made it blue",
+    });
+    await c.applyBoardTransaction({
+      board, add: [{ id: "log-box", type: "rectangle", x: 0, y: 0, width: 10, height: 10 }], replyToThreadId: th.thread, summary: "Added a box",
+    });
+    const texts = (await threadTexts(c, th.thread)).slice(1);
+    expect(texts[0]).toBe(`Made the artboard\n[ai-run:${made.aiRunId}]`);
+    expect(texts[1]).toBe(`Made it blue\n[ai-run:${patched.aiRunId}]`);
+    expect(parseChangelog({ text: texts[1] })).toEqual({ changelog: true, runId: patched.aiRunId, text: "Made it blue" });
+    expect(parseChangelog({ text: texts[2] }).text).toBe("Added a box");
+
+    const { runs } = await c.listAiRuns({ board, limit: 1000 });
+    const run = runs.find(r => r.id === patched.aiRunId);
+    expect(run.triggerThreadId).toBe(th.thread);
+
+    await c.rollbackAiRun({ board, runId: patched.aiRunId });
+    let text = "";
+    for (let i = 0; i < 40 && text !== "Pay Now"; i++) {
+      ({ ast: { nodes: { cta_btn: { text } } } } = await c.readArtboard({ board, artboardId: "log-ab" }));
+      if (text !== "Pay Now") await new Promise(r => setTimeout(r, 50));
+    }
+    expect(text).toBe("Pay Now");
+    expect((await threadTexts(c, th.thread)).slice(1)).toEqual(texts);
+  });
+
+  test("recordAiRun: only false opts out; replies alone record nothing and say why; a failed recording still replies, without a footer", async () => {
+    const c = await connect();
+    const th = await c.addComment({ board, text: "hi", x: 0, y: 0 });
+    const off = await c.upsertArtboard({
+      board, id: "opt-out", ast: makeSampleAst(), rasterizerOptions, recordAiRun: false, replyToThreadId: th.thread, summary: "quiet",
+    });
+    expect("aiRunId" in off).toBe(false);
+
+    const replyOnly = await c.applyBoardTransaction({ board, commentReply: [{ thread: th.thread, text: "just talking" }] });
+    expect(replyOnly).toMatchObject({ aiRunRecorded: false, aiRunId: null, aiRunError: { code: "nothing-to-revert" } });
+
+    const bad = await connect({ apiToken: "invalid-journal-token" });
+    const unrecorded = await bad.patchArtboardNodes({
+      board, artboardId: "opt-out", patch: textPatch("u", "u"), rasterizerOptions, replyToThreadId: th.thread, summary: "not recorded",
+    });
+    expect(unrecorded).toMatchObject({ aiRunRecorded: false, aiRunId: null, aiRunError: { status: 401 }, rev: 2 });
+    expect((await threadTexts(c, th.thread)).slice(1)).toEqual(["quiet", "just talking", "not recorded"]);
+  });
+
+  test("reply text and thread are checked before any write, and a reply that fails afterwards says what was committed", async () => {
+    const c = await connectPooled();
+    const th = await c.addComment({ board, text: "hi", x: 0, y: 0 });
+    const seq = (await c.readBoard({ board })).seq;
+    const long = "x".repeat(9_990); // fits alone, not with the footer
+    const box = id => [{ id, type: "rectangle", x: 0, y: 0, width: 5, height: 5 }];
+    for (const attempt of [
+      () => c.upsertArtboard({ board, id: "never", ast: makeSampleAst(), rasterizerOptions, replyToThreadId: th.thread, summary: long }),
+      () => c.applyBoardTransaction({ board, add: box("never"), commentReply: [{ thread: th.thread, text: long }] }),
+      () => c.applyBoardTransaction({ board, add: box("never"), replyToThreadId: th.thread, summary: long }),
+    ]) expect((await errorOf(attempt())).code).toBe("too-large");
+    expect((await errorOf(c.upsertArtboard({ board, id: "never", ast: makeSampleAst(), rasterizerOptions, replyToThreadId: "no-such-thread" }))).code).toBe("not-found");
+    expect((await c.readBoard({ board })).seq).toBe(seq);
+
+    const { replica } = c.pool.getSession(board);
+    const local = replica.local;
+    replica.local = function (stream, op) {
+      if (stream === "records") { replica.local = local; throw new Error("reply refused"); }
+      return local.call(this, stream, op);
+    };
+    const err = await errorOf(c.applyBoardTransaction({ board, add: box("landed"), replyToThreadId: th.thread, summary: "landed" }));
+    expect(err.message).toContain("committed");
+    expect(err.details).toMatchObject({ writeCommitted: true, aiRunRecorded: true, committed: { addedIds: ["landed"] } });
+    expect(err.message).toContain(err.details.aiRunId);
+    expect((await c.readBoard({ board })).elements.some(e => e.id === "landed")).toBe(true);
+  });
+
+  test("invalid UI-AST input returns every error with the allowed types and keys, from the client and over MCP", async () => {
+    const c = await connect();
+    await c.upsertArtboard({ board, id: "bad-input", ast: makeSampleAst(), rasterizerOptions });
+    const broken = makeSampleAst();
+    broken.nodes.heading.type = "heading";
+    broken.nodes.cta_btn.style.colour = "red";
+    const handle = createMcpHandler({ clientFactory: () => c });
+    const calls = [
+      ["upsert_artboard", { board, ast: broken }],
+      ["patch_artboard_nodes", { board, artboardId: "bad-input", patch: { nodes: { heading: { style: { colour: "red" } } } } }],
+      ["manage_components", { board, artboardId: "bad-input", action: "upsert_variant", componentId: "comp_badge", variantName: "x", overrides: { nope: {} } }],
+    ];
+    for (const [name, args] of calls) {
+      const res = await handle({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } });
+      expect(res.result.isError).toBe(true);
+      const body = JSON.parse(res.result.content[0].text);
+      expect(typeof body.error).toBe("string");
+      expect(body.details.errors.length).toBeGreaterThan(0);
+      expect(typeof body.details.hint).toBe("string");
+      expect(body.details.allowedNodeTypes).toEqual([...NODE_TYPES]);
+      expect(body.details.styleKeys).toEqual([...UI_AST_STYLE_KEYS]);
+      expect(body.details.layoutKeys).toEqual([...UI_AST_LAYOUT_KEYS]);
+    }
+    const err = await errorOf(c.upsertArtboard({ board, ast: broken }));
+    expect(err.details.errors.length).toBeGreaterThanOrEqual(2);
+    expect((await c.readArtboard({ board, artboardId: "bad-input" })).rev).toBe(1);
+  });
+
+  test("posters default to 2x, clamp when large, and an explicit scale wins; previews stay 1x", async () => {
+    const c = await connect();
+    const seen = [];
+    const spy = { runner: async ctx => { seen.push(ctx.args.find(a => a.startsWith("--force-device-scale-factor="))?.split("=")[1]); return makeFakePng(ctx.width, ctx.height); } };
+    await c.upsertArtboard({ board, id: "scale-ab", ast: makeSampleAst(), rasterizerOptions: spy });
+    await c.patchArtboardNodes({ board, artboardId: "scale-ab", patch: textPatch("s", "s"), rasterizerOptions: spy });
+    await c.manageComponents({ board, artboardId: "scale-ab", action: "create_from_node", nodeId: "s", name: "S", rasterizerOptions: spy });
+    await c.upsertArtboard({ board, id: "scale-big", ast: makeSampleAst({ width: 5000, height: 400 }), rasterizerOptions: spy });
+    await c.upsertArtboard({ board, id: "scale-ab", ast: makeSampleAst(), rasterizerOptions: { ...spy, scale: 1 } });
+    await c.upsertArtboard({ board, id: "scale-ab", ast: makeSampleAst(), rasterizerOptions: { ...spy, deviceScaleFactor: 3 } });
+    await c.renderFramePreview({ board, artboardId: "scale-ab", rasterizerOptions: spy });
+    expect(seen).toEqual(["2", "2", "2", "1.63", "1", "3", "1"]);
+  });
+
+  test("manageComponents: list writes nothing, actions publish AST and poster together, failures change nothing", async () => {
+    const c = await connect();
+    const args = { board, artboardId: "comp-ab", rasterizerOptions };
+    await c.upsertArtboard({ board, id: "comp-ab", ast: makeSampleAst(), rasterizerOptions });
+    const seq = (await c.readBoard({ board })).seq;
+    const { components } = await c.manageComponents({ ...args, action: "list" });
+    expect(components).toMatchObject([{ id: "comp_badge", name: "StatusBadge", instanceCount: 1, variants: ["default", "success"] }]);
+    for (const bad of [
+      { action: "instantiate", componentId: "nope" },
+      { action: "instantiate", componentId: "comp_badge", rasterizerOptions: { runner: async () => { throw new PlenaryError("x", { code: "rasterizer-error" }); } } },
+      { action: "delete_variant", componentId: "comp_badge", variantName: "default" },
+      { action: "create_from_node", nodeId: "root", name: "Root" },
+      { action: "explode" },
+    ]) await errorOf(c.manageComponents({ ...args, ...bad }));
+    for (const poster of [{ posterBase64 }, { posterBytes: TINY_PNG }]) {
+      const err = await errorOf(c.manageComponents({ ...args, action: "instantiate", componentId: "comp_badge", ...poster }));
+      expect([err.code, err.message]).toEqual(["bad-request", expect.stringContaining("always renders the poster")]);
+    }
+    expect((await c.readBoard({ board })).seq).toBe(seq);
+
+    const made = await c.manageComponents({ ...args, action: "create_from_node", nodeId: "cta_btn", name: "Primary Button" });
+    expect(made).toMatchObject({ componentId: "primary-button", instanceId: "cta_btn", rev: 2, aiRunRecorded: true });
+    const inst = await c.manageComponents({ ...args, action: "instantiate", componentId: "primary-button" });
+    await c.manageComponents({ ...args, action: "upsert_variant", componentId: "primary-button", variantName: "quiet", overrides: { cta_btn: { text: "Later" } } });
+    let { ast } = await c.readArtboard({ board, artboardId: "comp-ab" });
+    expect(ast.nodes[inst.instanceId]).toMatchObject({ type: "instance", componentId: "primary-button" });
+    expect(ast.components["primary-button"].variants.quiet.cta_btn.text).toBe("Later");
+    await c.manageComponents({ ...args, action: "delete_variant", componentId: "primary-button", variantName: "quiet" });
+    ({ ast } = await c.readArtboard({ board, artboardId: "comp-ab" }));
+    expect(ast.components["primary-button"].variants.quiet).toBeUndefined();
+  });
+
+  test("readArtboard, getDesignContext and duplicateArtboard", async () => {
+    const c = await connect();
+    await c.upsertArtboard({ board, id: "read-ab", x: 9000, y: 50, title: "Readable", ast: makeSampleAst(), rasterizerOptions });
+    await c.addElements({ board, elements: [
+      { id: "read-box", type: "rectangle", x: 9000 + 480 + 40, y: 50, width: 400, height: 300 },
+      { id: "read-frame", type: "frame", name: "Flow", x: 20000, y: 0, width: 300, height: 200 },
+    ] });
+    const read = await c.readArtboard({ board, artboardId: "read-ab" });
+    expect(Object.keys(read).sort()).toEqual(["artboardId", "ast", "astSha256", "bounds", "components", "humanEditedNodes", "nodeCount", "rev", "title"]);
+    expect(read).toMatchObject({ artboardId: "read-ab", title: "Readable", bounds: { x: 9000, y: 50, width: 480, height: 320 }, rev: 1, nodeCount: 5 });
+    expect(read.ast).toEqual(makeSampleAst());
+    expect(read.humanEditedNodes.map(n => n.id).sort()).toEqual(["heading", "locked_note"]);
+    expect((await errorOf(c.readArtboard({ board, artboardId: "nope" }))).code).toBe("not-found");
+    expect((await errorOf(c.readArtboard({ board, artboardId: "read-box" }))).code).toBe("bad-request");
+
+    const copy = await c.duplicateArtboard({ board, artboardId: "read-ab" });
+    expect(copy.id).not.toBe("read-ab");
+    expect(copy).toMatchObject({ astSha256: read.astSha256, width: 480, height: 320, title: "Readable copy" });
+    const els = (await c.readBoard({ board })).elements;
+    const { x, y } = copy;
+    for (const el of els.filter(e => e.id !== copy.id && e.type !== "frame")) {
+      const apart = x >= el.x + el.width || x + 480 <= el.x || y >= el.y + el.height || y + 320 <= el.y;
+      expect([el.id, apart]).toEqual([el.id, true]);
+    }
+    expect(await c.duplicateArtboard({ board, artboardId: "read-ab", x: 1, y: 2, title: "Placed" })).toMatchObject({ x: 1, y: 2, title: "Placed" });
+    expect(await c.readArtboard({ board, artboardId: "read-ab" })).toEqual(read);
+
+    // One artboard whose document is missing is listed with its own error.
+    const pointer = els.find(e => e.id === "read-ab");
+    await c.applyBoardTransaction({ board, add: [{
+      id: "ctx-broken", type: "image", x: 30000, y: 0, width: 10, height: 10, fileId: pointer.fileId,
+      customData: { artboard: { ...pointer.customData.artboard, astSha256: "f".repeat(64), title: "Broken" } },
+    }] });
+    await c.manageTokens({ board, action: "set", tokens: { "--brand": "#123456" }, designMd: "# Rules" });
+    const ctx = await c.getDesignContext({ board });
+    expect(ctx).toMatchObject({ designMd: "# Rules", tokens: { "--brand": "#123456" } });
+    expect(ctx.tokens.designMd).toBeUndefined();
+    expect(ctx.frames).toContainEqual({ id: "read-frame", name: "Flow", x: 20000, y: 0, width: 300, height: 200 });
+    const good = ctx.artboards.find(a => a.id === "read-ab");
+    expect(good).toMatchObject({ title: "Readable", width: 480, height: 320, components: ["StatusBadge"] });
+    expect(good.nodes.map(n => n.id)).toEqual(["heading", "locked_note", "cta_btn", "status_inst"]);
+    expect(good.error).toBeUndefined();
+    expect(ctx.artboards.find(a => a.id === "ctx-broken").error.code).toBeDefined();
+
+    // More artboards than the server lets one connection fetch in a second.
+    for (let i = 0; i < 12; i++) await c.duplicateArtboard({ board, artboardId: "read-ab", x: i * 600, y: 5000 });
+    const many = (await c.getDesignContext({ board })).artboards;
+    expect(many.length).toBe(16);
+    expect(many.filter(a => a.error).map(a => a.id)).toEqual(["ctx-broken"]);
+  });
+
+  test("API tokens and webhooks: secrets are only in create and rotate results, and server errors pass through", async () => {
+    const c = await connect();
+    const made = await c.manageApiTokens({ action: "create", name: "ci", scopes: ["boards:read"] });
+    expect(made.token).toMatch(/^pl_/);
+    const list = await c.manageApiTokens({ action: "list" });
+    expect(list.tokens.some(t => t.id === made.id)).toBe(true);
+    const revoked = await c.manageApiTokens({ action: "revoke", id: made.id });
+    expect(JSON.stringify([list, revoked])).not.toContain(made.token);
+    const refused = await errorOf(c.manageApiTokens({ action: "create", name: "x", scopes: ["nope:read"] }));
+    expect(refused.status).toBeGreaterThanOrEqual(400);
+    expect(refused.status).toBeLessThan(500);
+    expect(typeof refused.code).toBe("string");
+
+    const hook = await c.manageWebhooks({ action: "create", url: "https://hooks.example.com/a", events: ["board.changed"] });
+    const secret = hook.webhook.secret;
+    expect(secret.length).toBeGreaterThanOrEqual(16);
+    const { id } = hook.webhook;
+    const rotated = await c.manageWebhooks({ action: "update", id, rotateSecret: true });
+    expect(rotated.webhook.secret).not.toBe(secret);
+    const others = [
+      await c.manageWebhooks({ action: "list" }),
+      await c.manageWebhooks({ action: "update", id, active: false }),
+      await c.manageWebhooks({ action: "deliveries", id, limit: 50 }),
+    ];
+    for (const s of [secret, rotated.webhook.secret]) expect(JSON.stringify(others)).not.toContain(s);
+    expect((await errorOf(c.manageWebhooks({ action: "deliveries", id, limit: 51 }))).code).toBe("bad-request");
+    expect(await errorOf(c.manageWebhooks({ action: "create", url: "http://hooks.example.com", events: ["board.changed"] }))).toMatchObject({ status: 400 });
+    await c.manageWebhooks({ action: "delete", id });
+    expect(await errorOf(c.manageWebhooks({ action: "delete", id }))).toMatchObject({ status: 404 });
+  });
+
+  test("an unreachable server's error never holds the API token", async () => {
+    const c = await connect({ url: "http://127.0.0.1:1", apiToken: "pl_very-secret-token" });
+    const err = await errorOf(c.manageApiTokens({ action: "list" }));
+    expect(JSON.stringify([err.message, err.details, err.code])).not.toContain("very-secret");
+  });
+
+  test("CLI parsing: artboard subcommands, --record-ai-run=false everywhere, --api-token", async () => {
+    /** @type {any[]} */
+    const calls = [];
+    /** @type {any[]} */
+    const made = [];
+    const fake = new Proxy({}, { get: (_, method) => (method === "close" ? () => {} : async opts => { calls.push([method, opts]); return {}; }) });
+    const run = async (args, env = {}) => {
+      const lines = [];
+      const code = await runCli(args, { PLENARY_URL: url, PLENARY_TOKEN: TOKEN, ...env }, {
+        out: s => lines.push(s), err: s => lines.push(s), clientFactory: o => { made.push(o); return fake; },
+      });
+      return { code, text: lines.join("\n") };
+    };
+    for (const sub of ["read", "duplicate"]) {
+      const method = `${sub}Artboard`;
+      for (const args of [["artboard", sub, "b1", "a1"], ["artboard", "--board", "b1", sub, "a1"], ["artboard", sub, "--board=b1", "--artboard-id", "a1"], ["--board", "b1", "artboard", sub, "a1"]]) {
+        expect((await run(args)).code).toBe(0);
+        expect(calls.pop()).toEqual([method, { board: "b1", artboardId: "a1" }]);
+      }
+    }
+    for (const args of [["artboard"], ["artboard", "--board", "b1"], ["artboard", "remove", "b1"], ["artboard", "read", "b1"]]) {
+      const res = await run(args);
+      expect(res.code).toBe(2);
+      expect(res.text).toContain("Usage:");
+    }
+
+    const commands = [
+      ["upsert-artboard", "--board", "b1", "--ast", "{}"],
+      ["patch-artboard-nodes", "--board", "b1", "--id", "a1", "--patch", "{}"],
+      ["component", "--board", "b1", "--id", "a1", "--action", "instantiate"],
+      ["apply-board-transaction", "--board", "b1", "--tx", '{"recordAiRun":true}'],
+    ];
+    for (const args of commands) {
+      await run([...args, "--record-ai-run=false", "--reply-to-thread-id", "t1"]);
+      expect(calls.pop()[1]).toMatchObject({ recordAiRun: false, replyToThreadId: "t1" });
+      await run([...args, "--record-ai-run"]);
+      expect(calls.pop()[1].recordAiRun).toBe(true);
+    }
+    await run(commands[0]);
+    expect("recordAiRun" in calls.pop()[1]).toBe(false);
+
+    await run(["ai-runs", "--board", "b1", "--api-token", "pl_flag"], { PLENARY_API_TOKEN: "pl_env" });
+    expect(made.pop().apiToken).toBe("pl_flag");
+    await run(["ai-runs", "--board", "b1"], { PLENARY_API_TOKEN: "pl_env" });
+    expect(made.pop().apiToken).toBe("pl_env");
+    expect((await run(["ai-runs", "--board", "b1", "--api-token="])).code).toBe(2);
+    for (const word of ["--api-token <token>", "$PLENARY_API_TOKEN", "pl_..."]) expect(USAGE).toContain(word);
+  });
+
+  test("the real plenary-mcp.js process runs every new tool over stdio", async () => {
+    const apiKey = await mint();
+    const mcp = spawn(process.execPath, [MCP_SCRIPT], {
+      env: { ...process.env, PLENARY_URL: url, PLENARY_TOKEN: TOKEN, PLENARY_API_TOKEN: apiKey, PLENARY_CHROMIUM_BIN: chromium },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    let out = "", log = "", id = 0;
+    /** @type {Map<number, (v: any) => void>} */
+    const waiting = new Map();
+    mcp.stderr.on("data", c => { log += String(c); });
+    mcp.stdout.on("data", chunk => {
+      out += String(chunk);
+      for (let nl = out.indexOf("\n"); nl >= 0; nl = out.indexOf("\n")) {
+        const msg = JSON.parse(out.slice(0, nl));
+        out = out.slice(nl + 1);
+        waiting.get(msg.id)?.(msg);
+      }
+    });
+    const call = (name, args) => new Promise(resolve => {
+      waiting.set(++id, msg => resolve({ isError: msg.result.isError === true, body: JSON.parse(msg.result.content[0].text) }));
+      mcp.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } })}\n`);
+    });
+    const ok = async (name, args) => {
+      const res = await call(name, args);
+      expect([name, res.isError, res.isError && res.body]).toEqual([name, false, false]);
+      return res.body;
+    };
+    try {
+      const made = await ok("upsert_artboard", { board, id: "mcp-ab", x: 40000, y: 0, ast: makeSampleAst(), posterBase64 });
+      expect(made.aiRunRecorded).toBe(true);
+      expect((await ok("read_artboard", { board, artboardId: "mcp-ab" })).ast.nodes.cta_btn.text).toBe("Pay Now");
+      expect((await ok("get_design_context", { board })).artboards.some(a => a.id === "mcp-ab")).toBe(true);
+      const comp = await ok("manage_components", { board, artboardId: "mcp-ab", action: "create_from_node", nodeId: "cta_btn", name: "Cta" });
+      expect(comp.rev).toBe(2);
+      expect(renders()).toBe(1);
+      const supplied = await call("manage_components", { board, artboardId: "mcp-ab", action: "instantiate", componentId: comp.componentId, posterBase64 });
+      expect([supplied.isError, supplied.body.code]).toEqual([true, "bad-request"]);
+      expect((await ok("duplicate_artboard", { board, artboardId: "mcp-ab" })).astSha256).toBe(comp.astSha256);
+      const { runs } = await ok("list_ai_runs", { board, limit: 1000 });
+      expect(runs.map(r => r.id)).toEqual(expect.arrayContaining([made.aiRunId, comp.aiRunId]));
+      const token = await ok("manage_api_tokens", { action: "create", name: "mcp", scopes: ["boards:read"] });
+      await ok("manage_api_tokens", { action: "revoke", id: token.id });
+      const { webhook } = await ok("manage_webhooks", { action: "create", url: "https://hooks.example.com/mcp", events: ["comment.added"] });
+      await ok("manage_webhooks", { action: "delete", id: webhook.id });
+      const missing = await call("read_artboard", { board, artboardId: "nope" });
+      expect([missing.isError, missing.body.code]).toEqual([true, "not-found"]);
+      for (const s of [apiKey, token.token, webhook.secret]) expect(log).not.toContain(s);
+    } finally {
+      mcp.stdin.end();
+      await new Promise(r => mcp.on("close", r));
+    }
+  }, 20_000);
+
+  test("the real plenary-cli.js process runs every new command, with --api-token", async () => {
+    const apiKey = await mint();
+    const seed = await connect();
+    await seed.upsertArtboard({ board, id: "cli-ab", x: 50000, y: 0, ast: makeSampleAst(), rasterizerOptions });
+    const cli = (...args) => new Promise(resolve => {
+      const proc = spawn(process.execPath, [CLI_SCRIPT, ...args, "--api-token", apiKey], {
+        // The flag must win over this variable, or every /api/v1 call fails.
+        env: { ...process.env, PLENARY_URL: url, PLENARY_TOKEN: TOKEN, PLENARY_API_TOKEN: "pl_wrong", PLENARY_CHROMIUM_BIN: chromium },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let stdout = "", stderr = "";
+      proc.stdout.on("data", c => { stdout += String(c); });
+      proc.stderr.on("data", c => { stderr += String(c); });
+      proc.on("close", code => resolve({ code, stdout, stderr }));
+    });
+    const ok = async (...args) => {
+      const res = await cli(...args);
+      expect([args[0], res.code, res.stderr]).toEqual([args[0], 0, ""]);
+      expect(res.stdout).not.toContain(apiKey);
+      return JSON.parse(res.stdout);
+    };
+    // The server allows a user two agent connections on a board at once.
+    const [read, context] = await Promise.all([
+      ok("artboard", "read", board, "cli-ab"),
+      ok("design-context", "--board", board),
+    ]);
+    const [listed, runs] = await Promise.all([
+      ok("component", "--board", board, "--artboard-id", "cli-ab", "--action", "list"),
+      ok("ai-runs", "--board", board, "--limit", "1000"),
+    ]);
+    expect(read.artboardId).toBe("cli-ab");
+    expect(context.artboards.some(a => a.id === "cli-ab")).toBe(true);
+    expect(listed.components[0].id).toBe("comp_badge");
+    expect(Array.isArray(runs.runs)).toBe(true);
+
+    const component = ["component", "--board", board, "--artboard-id", "cli-ab", "--action", "instantiate", "--component-id", "comp_badge"];
+    expect((await ok(...component)).aiRunRecorded).toBe(true);
+    expect("aiRunId" in await ok(...component, "--record-ai-run=false")).toBe(false);
+    expect(renders()).toBe(2);
+    const supplied = await cli(...component, "--poster-base64", posterBase64);
+    expect([supplied.code, supplied.stderr]).toEqual([2, expect.stringContaining("always renders the poster")]);
+
+    const [copy, token, hook] = await Promise.all([
+      ok("artboard", "duplicate", "--board", board, "cli-ab", "--title", "CLI copy"),
+      ok("api-token", "create", "--name", "cli", "--scopes", "boards:read"),
+      ok("webhook", "create", "--webhook-url", "https://hooks.example.com/cli", "--events", "board.changed"),
+    ]);
+    expect(copy.title).toBe("CLI copy");
+    await Promise.all([
+      ok("api-token", "revoke", token.id),
+      ok("webhook", "--action", "delete", "--id", hook.webhook.id),
+    ]);
+    const [usage, missing] = await Promise.all([cli("artboard", "--board", board), cli("artboard", "read", board, "nope")]);
+    expect([usage.code, missing.code]).toEqual([2, 1]);
+    expect(usage.stderr + missing.stderr).not.toContain(apiKey);
+  }, 40_000);
 });
 
 // =============================================================================
@@ -1131,6 +1986,8 @@ describe.if(Boolean(REAL_CHROMIUM))("Real-browser Chromium proof (air-gap SSRF i
         ast: makeSampleAst({ width: 480, height: 320 }),
       });
       expect(ab.fileId).toMatch(/^[0-9a-f]{40}$/);
+      const poster = await client.downloadBlob({ board: boardId, fileId: ab.fileId });
+      expect(inspectRasterImage(poster)).toEqual({ format: "png", mimeType: "image/png", width: 960, height: 640 });
 
       const abPreview = await client.renderFramePreview({
         board: boardId,

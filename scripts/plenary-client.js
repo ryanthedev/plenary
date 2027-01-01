@@ -10,6 +10,7 @@ import { Replica } from "../packages/protocol/replica.js";
 import { jsonCodec } from "../packages/protocol/codec.js";
 import {
   appStateProblem,
+  CAPS,
   ELEMENT_STREAMS,
   isSha1,
   isSha256,
@@ -27,7 +28,9 @@ import {
   presenceProblem,
 } from "../packages/protocol/presence.js";
 import { moderationOf, moderationProblem } from "../packages/protocol/moderation.js";
-import { BASE_LAYER, clone, isLabel, isShape, layerOf, layersOf, makeElement, newId, touch } from "../packages/core/model.js";
+import { BASE_LAYER, clone, isLabel, isShape, layerOf, layersOf, makeElement, newId, touch, YIELD_NONCE } from "../packages/core/model.js";
+import { wins } from "../packages/core/doc.js";
+import { artboardOf } from "../packages/core/artboard.js";
 import { TEXT_CONTAINERS } from "../packages/core/excalidraw.js";
 import { mermaidToElements } from "../packages/core/mermaid.js";
 import { getEasing, getPreset } from "../packages/core/anim.js";
@@ -37,10 +40,20 @@ import { labelHostHeight } from "../packages/core/text.js";
 import { normalizeEffects } from "../packages/core/effects.js";
 import { normalizeShapeMeta } from "../packages/core/metadata.js";
 import { bounds, center, inBox, spotAt, unionBox } from "../packages/core/geometry.js";
-import { assertValidUiAst, canonicalJson, mergeUiAst } from "../packages/core/ui-ast.js";
+import {
+  buildChildrenMap,
+  canonicalJson,
+  createComponentFromNode,
+  deleteComponentVariant,
+  instantiateComponent,
+  mergeUiAst,
+  NODE_TYPES,
+  upsertComponentVariant,
+  validateUiAst,
+} from "../packages/core/ui-ast.js";
 import { emitHtmlCss, emitReactTailwind } from "../packages/core/ui-ast-emit.js";
 import { astKind, BLOB_MIME, blobKind, checkBlob, MAX_AST_BLOB_BYTES, MAX_BLOB_BYTES, MAX_VIDEO_BLOB_BYTES } from "../server/ports/blobs.js";
-import { extractCssTokens, rasterizeArtboard, rasterizeFrame } from "./artboard-rasterizer.js";
+import { extractCssTokens, posterScaleFor, rasterizeArtboard, rasterizeFrame } from "./artboard-rasterizer.js";
 
 export const DEFAULT_TIMEOUT_MS = 15_000;
 export const DEFAULT_PLENARY_URL = "https://p5y.omni.ooo";
@@ -83,7 +96,34 @@ const TOKEN_ACTIONS = new Set(["get", "set"]);
 const LINT_MODES = new Set(["ui-mock", "diagram", "auto"]);
 const EXPORT_FORMATS = new Set(["react-tailwind", "html-css"]);
 const WATCH_FILTERS = new Set(["comments", "elements", "settings"]);
-const TX_ALLOWED_KEYS = new Set(["board", "stream", "add", "update", "delete", "commentReply", "recordAiRun", "triggerThreadId", "summary", "signal"]);
+const TX_ALLOWED_KEYS = new Set(["board", "stream", "add", "update", "delete", "commentReply", "recordAiRun", "triggerThreadId", "summary", "replyToThreadId", "signal"]);
+const COMPONENT_ACTIONS = new Set(["list", "create_from_node", "instantiate", "upsert_variant", "delete_variant"]);
+const API_TOKEN_ACTIONS = new Set(["list", "create", "revoke"]);
+const WEBHOOK_ACTIONS = new Set(["list", "create", "update", "delete", "test", "deliveries"]);
+const MAX_AI_RUN_PAGE = 1000;
+const MAX_DELIVERY_PAGE = 50;
+const MAX_TITLE_CHARS = 200;
+/** The longest run id web/core/collab/changelog.js reads back from a footer. */
+const MAX_RUN_ID_CHARS = 64;
+const DUPLICATE_GAP = 32;
+/** PROTOCOL.md § Blobs: 10 `blob` requests per second per connection; the window is a little longer, for network jitter. */
+const BLOB_REQUESTS_PER_WINDOW = 10;
+const BLOB_WINDOW_MS = 1_100;
+/** AST blobs fetched at once by `getDesignContext`. */
+const AST_READ_CONCURRENCY = 6;
+/** Copies of the key lists packages/core/ui-ast.js keeps private; a test fails when they differ. */
+export const UI_AST_LAYOUT_KEYS = Object.freeze([
+  "display", "direction", "wrap", "gap", "rowGap", "columnGap", "columns", "rows", "padding", "align", "justify",
+  "alignSelf", "width", "height", "minWidth", "maxWidth", "minHeight", "maxHeight", "position", "top", "right",
+  "bottom", "left", "zIndex", "overflow",
+]);
+export const UI_AST_STYLE_KEYS = Object.freeze([
+  "fill", "background", "color", "border", "radius", "shadows", "opacity", "typography",
+]);
+const UI_AST_HINT =
+  "Every node needs id, type, parentId (null only for the root) and orderKey (siblings sort by it: a fractional index such as \"a0\", \"a1\", or \"a0V\" between them). "
+  + "Put sizing and flow in layout (width/height: \"hug\" | \"fill\" | number | CSS length), paint in style, and type-specific fields in props (an icon needs props.name or a path). "
+  + "Use only the node types and keys listed here.";
 const SPACE_ACTIONS = new Set(["list_home", "create_area", "create_space", "trash_board", "restore_board"]);
 const ORG_ACTIONS = new Set(["list_members", "add_member", "remove_member", "list_roles"]);
 const GENERAL_ROLES = new Set(["editor", "annotator", "commenter", "viewer"]);
@@ -106,17 +146,54 @@ export class PlenaryError extends Error {
 }
 
 /**
+ * The structured error for an invalid UI-AST: every problem, plus what the schema allows.
+ * @param {string} prefix
+ * @param {string[]} errors
+ * @param {string} [code]
+ */
+function uiAstError(prefix, errors, code = "bad-request") {
+  return new PlenaryError(`${prefix}: ${errors.join("; ")}`, {
+    code,
+    details: {
+      errors,
+      hint: UI_AST_HINT,
+      allowedNodeTypes: [...NODE_TYPES],
+      styleKeys: [...UI_AST_STYLE_KEYS],
+      layoutKeys: [...UI_AST_LAYOUT_KEYS],
+    },
+  });
+}
+
+/** @param {unknown} ast @param {string} prefix @param {string} [code] */
+function assertUiAst(ast, prefix, code) {
+  const { ok, errors } = validateUiAst(ast);
+  if (!ok) throw uiAstError(prefix, errors, code);
+}
+
+/**
+ * Run a packages/core/ui-ast.js helper, which reports problems as one thrown message, and turn that into `uiAstError`.
+ * @template T
+ * @param {string} prefix
+ * @param {() => T} fn
+ * @returns {T}
+ */
+function withUiAstErrors(prefix, fn) {
+  try {
+    return fn();
+  } catch (err) {
+    const lines = String(err?.message ?? err).replace(/^Invalid UI-AST:\n/, "").split("\n");
+    throw uiAstError(prefix, lines.map(l => l.replace(/^- /, "")).filter(Boolean));
+  }
+}
+
+/**
  * Encode a validated `ui-ast-v1` document into a `PLAST1\0` binary blob and compute its SHA-256 hash.
- * Validates the AST via `assertValidUiAst` and the blob via `checkBlob`.
+ * Validates the AST via `validateUiAst` and the blob via `checkBlob`.
  * @param {any} ast
  * @returns {{ sha256: string, bytes: Uint8Array }}
  */
 export function encodeAstBlob(ast) {
-  try {
-    assertValidUiAst(ast);
-  } catch (err) {
-    throw new PlenaryError(`invalid UI-AST: ${err?.message ?? err}`, { code: "bad-request" });
-  }
+  assertUiAst(ast, "invalid UI-AST");
   const jsonBytes = new TextEncoder().encode(canonicalJson(ast));
   const bytes = new Uint8Array(PLAST1_PREFIX.length + jsonBytes.byteLength);
   bytes.set(PLAST1_PREFIX, 0);
@@ -132,7 +209,7 @@ export function encodeAstBlob(ast) {
 
 /**
  * Decode and verify a `PLAST1\0` binary blob against its expected 64-hex SHA-256 hash.
- * Rejects missing/invalid `PLAST1\0` prefix, SHA-256 mismatch, and invalid UTF-8/JSON.
+ * Rejects missing/invalid `PLAST1\0` prefix, SHA-256 mismatch, invalid UTF-8/JSON, and an invalid UI-AST document.
  * @param {Uint8Array} bytes
  * @param {string} expectedSha256
  * @returns {any}
@@ -160,11 +237,14 @@ export function decodeAstBlob(bytes, expectedSha256) {
   } catch {
     throw new PlenaryError("PLAST1 body must be valid UTF-8", { code: "bad-ast" });
   }
+  let ast;
   try {
-    return JSON.parse(text);
+    ast = JSON.parse(text);
   } catch {
     throw new PlenaryError("PLAST1 body must be valid JSON", { code: "bad-ast" });
   }
+  assertUiAst(ast, "stored UI-AST is invalid", "bad-ast");
+  return ast;
 }
 
 /**
@@ -189,14 +269,21 @@ function buildInverseElement(prevEl, nextEl) {
   return restored;
 }
 
-const ATOMIC_PATCH_KEYS = new Set(["link", "fill", "background"]);
+// As in packages/core/ui-ast.js: these values are one unit, so a patch replaces them whole.
+const ATOMIC_PATCH_KEYS = new Set(["fill", "background", "width", "height", "link"]);
+
+/** Does a border use per-side keys, rather than one uniform `{ width, style, color }`? @param {Record<string, any>} border */
+function isPerSideBorder(border) {
+  return Object.keys(border).some(k => BINDING_SIDES.has(k));
+}
 
 /**
- * Deep-merge a plain patch object into `target` in place (null/undefined deletes a key).
+ * Deep-merge a plain patch object into `target` in place. Values merge as core `mergePatchObject` merges them;
+ * on top of that, null (or undefined) deletes a key.
  * @param {Record<string, any>} target
  * @param {Record<string, any>} patch
  */
-function deepMergePatchObject(target, patch) {
+export function deepMergePatchObject(target, patch) {
   for (const k of Object.keys(patch)) {
     if (k === "__proto__" || k === "constructor" || k === "prototype") {
       throw new PlenaryError(`forbidden key in patch: ${k}`, { code: "bad-request" });
@@ -204,7 +291,10 @@ function deepMergePatchObject(target, patch) {
     const val = patch[k];
     if (val === undefined || val === null) {
       delete target[k];
-    } else if (!ATOMIC_PATCH_KEYS.has(k) && isPlainObject(val) && isPlainObject(target[k])) {
+    } else if (
+      !ATOMIC_PATCH_KEYS.has(k) && isPlainObject(val) && isPlainObject(target[k])
+      && !(k === "border" && isPerSideBorder(target[k]) !== isPerSideBorder(val))
+    ) {
       deepMergePatchObject(target[k], val);
     } else {
       target[k] = structuredClone(val);
@@ -349,12 +439,191 @@ function buildPatchedCandidateAst(baseAst, patch, author) {
     }
   }
 
-  try {
-    assertValidUiAst(candidate);
-  } catch (err) {
-    throw new PlenaryError(`patched UI-AST is invalid: ${err?.message ?? err}`, { code: "bad-request" });
-  }
+  assertUiAst(candidate, "patched UI-AST is invalid");
   return candidate;
+}
+
+/**
+ * The artboard pointer of a live element, or a structured error when there is none or it is malformed.
+ * @param {any} doc
+ * @param {string} id
+ */
+function requireArtboard(doc, id) {
+  const el = doc.get(id);
+  if (!el) throw new PlenaryError(`artboard not found: ${id}`, { code: "not-found", details: { id } });
+  const pointer = artboardOf(el);
+  if (!pointer) {
+    throw new PlenaryError(`element ${id} is not a valid ui-ast-v1 artboard`, { code: "bad-request", details: { id, type: el.type } });
+  }
+  return { el, pointer };
+}
+
+/**
+ * Validate an optional caller-supplied poster image.
+ * @param {{ posterBytes?: Uint8Array, posterBase64?: string }} opts
+ * @returns {Uint8Array | null}
+ */
+function resolveSuppliedPoster({ posterBytes, posterBase64 }) {
+  if (posterBytes === undefined && posterBase64 === undefined) return null;
+  if (posterBytes !== undefined && posterBase64 !== undefined) {
+    throw new PlenaryError("specify at most one of posterBytes or posterBase64", { code: "bad-request" });
+  }
+  let bytes = posterBytes;
+  if (posterBase64 !== undefined) {
+    if (typeof posterBase64 !== "string" || !posterBase64.trim()) {
+      throw new PlenaryError("posterBase64 must be a non-empty base64 string", { code: "bad-request" });
+    }
+    bytes = new Uint8Array(Buffer.from(posterBase64.trim(), "base64"));
+  } else if (!(bytes instanceof Uint8Array)) {
+    throw new PlenaryError("posterBytes must be a Uint8Array", { code: "bad-request" });
+  }
+  const kind = blobKind(bytes);
+  if (!kind || !IMAGE_KINDS.has(kind)) {
+    throw new PlenaryError(`${posterBase64 !== undefined ? "posterBase64 must decode to" : "posterBytes must be"} a valid PNG, JPEG, GIF, or WebP image`, { code: "bad-request" });
+  }
+  return bytes;
+}
+
+/**
+ * Facts about a UI-AST's components, without their node trees.
+ * @param {any} ast
+ */
+function summarizeComponents(ast) {
+  const instances = new Map();
+  const scopes = [ast.nodes, ...Object.values(ast.components).map(c => c.nodes)];
+  for (const nodes of scopes) {
+    for (const node of Object.values(nodes)) {
+      if (node.type === "instance" && !node.isDeleted) instances.set(node.componentId, (instances.get(node.componentId) ?? 0) + 1);
+    }
+  }
+  return Object.values(ast.components).map(comp => ({
+    id: comp.id,
+    name: comp.name ?? comp.id,
+    rootId: comp.rootId,
+    defaultVariant: comp.defaultVariant ?? null,
+    variants: Object.keys(comp.variants ?? {}),
+    nodes: Object.values(comp.nodes).filter(n => !n.isDeleted).map(n => ({ id: n.id, type: n.type, ...(n.slot ? { slot: n.slot } : {}) })),
+    instanceCount: instances.get(comp.id) ?? 0,
+  }));
+}
+
+/**
+ * Live nodes a person edited or locked, which a patch will not overwrite.
+ * @param {any} ast
+ */
+function humanEditedNodesOf(ast) {
+  const out = [];
+  for (const node of Object.values(ast.nodes)) {
+    const prov = node.provenance;
+    if (node.isDeleted || !prov) continue;
+    const by = prov.lastEditedBy;
+    const human = typeof by === "string" && /^(?:human|user)(?::|$)/.test(by);
+    if (!human && prov.lockedByUser !== true && !prov.humanEditedProps?.length) continue;
+    out.push({
+      id: node.id,
+      type: node.type,
+      lastEditedBy: by ?? null,
+      lockedByUser: prov.lockedByUser === true,
+      humanEditedProps: [...(prov.humanEditedProps ?? [])],
+    });
+  }
+  return out;
+}
+
+/** The root's direct children, in order, for an overview of an artboard. @param {any} ast */
+function summarizeTopLevelNodes(ast) {
+  const children = buildChildrenMap(ast.nodes);
+  const liveChildren = (/** @type {string} */ id) => (children.get(id) ?? []).filter(n => !n.isDeleted);
+  return liveChildren(ast.rootId).map(n => ({
+    id: n.id,
+    type: n.type,
+    ...(n.name ? { name: n.name } : {}),
+    ...(n.componentId ? { componentId: n.componentId } : {}),
+    ...(typeof n.text === "string" && n.text ? { text: n.text.length > 80 ? `${n.text.slice(0, 79)}…` : n.text } : {}),
+    childCount: liveChildren(n.id).length,
+  }));
+}
+
+/** The footer web/core/collab/changelog.js turns into a Revert button. @param {string} runId */
+const aiRunFooter = runId => `\n[ai-run:${runId}]`;
+
+/** Append a run's footer as the very last text, unless it is there already. @param {string} text @param {string | null} runId */
+function withAiRunFooter(text, runId) {
+  if (!runId || text.endsWith(aiRunFooter(runId)) || text === aiRunFooter(runId).slice(1)) return text;
+  return text + aiRunFooter(runId);
+}
+
+/**
+ * Refuse reply text that could not be posted after the write. When a run will be recorded its id is not known yet,
+ * so room is kept for the longest id the footer allows.
+ * @param {string} text
+ * @param {string} name
+ * @param {boolean} footer
+ */
+function assertReplyText(text, name, footer) {
+  if (!text.length) throw new PlenaryError(`${name} must be non-empty`, { code: "bad-request" });
+  const max = CAPS.records.text - (footer ? aiRunFooter("x".repeat(MAX_RUN_ID_CHARS)).length : 0);
+  if (text.length > max) {
+    throw new PlenaryError(
+      `${name} is too long: ${text.length} characters, at most ${max}${footer ? " with room for the AI-run footer" : ""}`,
+      { code: "too-large", details: { length: text.length, maxLength: max } },
+    );
+  }
+}
+
+/** Refuse a reply to a thread that is not there, before anything is written. @param {any} replica @param {string} thread */
+function assertReplyThread(replica, thread) {
+  const found = (replica.recordsState().threads ?? []).find(t => t.id === thread);
+  if (!found || found.comments?.[0]?.deleted !== undefined) {
+    throw new PlenaryError(`comment thread not found: ${thread}`, { code: "not-found", details: { thread } });
+  }
+}
+
+/** @param {unknown} val @param {string} name */
+function assertStringList(val, name) {
+  if (!Array.isArray(val) || val.length === 0 || !val.every(v => typeof v === "string")) {
+    throw new PlenaryError(`${name} must be a non-empty array of strings`, { code: "bad-request" });
+  }
+  return val;
+}
+
+/** @param {unknown} limit @param {number} max */
+function assertPageLimit(limit, max) {
+  if (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 1 || limit > max) {
+    throw new PlenaryError(`limit must be an integer between 1 and ${max}`, { code: "bad-request" });
+  }
+}
+
+/**
+ * A clear spot for a copy of `el`: right, below, left or above it, else the nearest edge of the whole board.
+ * @param {any} doc
+ * @param {any} notes
+ * @param {any} el
+ * @returns {{ x: number, y: number }}
+ */
+function placeBeside(doc, notes, el) {
+  const box = bounds(el);
+  const size = { width: box.w, height: box.h, gap: DUPLICATE_GAP };
+  const beside = [
+    { x: box.x + box.w + DUPLICATE_GAP, y: box.y },
+    { x: box.x, y: box.y + box.h + DUPLICATE_GAP },
+    { x: box.x - box.w - DUPLICATE_GAP, y: box.y },
+    { x: box.x, y: box.y - box.h - DUPLICATE_GAP },
+  ].map(p => ({ x: Math.round(p.x), y: Math.round(p.y) }));
+  let spot = null;
+  for (const near of beside) {
+    const clear = findClearRect(doc, notes, { ...size, near });
+    spot ??= clear;
+    if (clear.x === near.x && clear.y === near.y) { spot = clear; break; }
+  }
+  // A turned element's box is bigger than the element: keep its offset inside the box.
+  return { x: spot.x + (el.x - box.x), y: spot.y + (el.y - box.y) };
+}
+
+/** The caller's summary for a run, or null. @param {any} recordAiRun @param {unknown} summary */
+function explicitSummary(recordAiRun, summary) {
+  const raw = summary ?? (isPlainObject(recordAiRun) ? recordAiRun.summary : undefined);
+  return typeof raw === "string" && raw.trim() ? raw.trim() : null;
 }
 
 /** Redact credentials, query strings, and fragments from a URL before placing it in an error message. */
@@ -1371,6 +1640,33 @@ function formatWatchEvent(entry) {
 }
 
 /**
+ * An element op whose outcome in the room is followed, element by element.
+ * @typedef {{
+ *   stream: string,
+ *   opId: string,
+ *   sent: (id: string) => any,
+ *   elements: Map<string, { room: any, roomOpId: string | null, landed: boolean }>,
+ * }} TrackedWrite
+ */
+
+/**
+ * Wait for `promise`, or reject with `cancelled` as soon as `signal` aborts.
+ * @template T
+ * @param {Promise<T>} promise
+ * @param {AbortSignal} [signal]
+ * @returns {Promise<T>}
+ */
+function abortable(promise, signal) {
+  if (!signal) return promise;
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(new PlenaryError("request cancelled", { code: "cancelled" }));
+    if (signal.aborted) { onAbort(); return; }
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
+  });
+}
+
+/**
  * Persistent per-board WebSocket session pool (Protocol v1.1).
  * Reuses one WebSocket per board across concurrent calls, has no overall session deadline,
  * reconnects after drops, closes idle sessions after `idleMs`, isolates per-sha1 blob errors,
@@ -1412,6 +1708,38 @@ export class BoardSessionPool {
     this.closed = false;
     /** @type {Map<string, any>} */
     this.sessions = new Map();
+    /** @type {Map<string, Promise<void>>} "board\nelement id" → settles when every turn taken so far is over */
+    this.turns = new Map();
+  }
+
+  /**
+   * Run `fn` once every earlier turn on any of these board elements is over, so overlapping artboard mutations on
+   * this pool go one at a time. A turn ends when `fn` settles, whether it succeeded or not. Turns on all the ids are
+   * taken at once, so two calls can never wait for each other.
+   * @template T
+   * @param {string} board
+   * @param {string[]} ids
+   * @param {() => Promise<T>} fn
+   * @param {{ signal?: AbortSignal }} [opts]
+   * @returns {Promise<T>}
+   */
+  async withTurn(board, ids, fn, { signal } = {}) {
+    const keys = [...new Set(ids)].map(id => `${board}\n${id}`);
+    const earlier = Promise.all(keys.map(k => this.turns.get(k)));
+    /** @type {() => void} */
+    let release = () => {};
+    const released = new Promise(resolve => { release = () => resolve(undefined); });
+    // A caller that gives up while waiting still holds its place until the earlier turns are over.
+    const turn = Promise.all([earlier, released]).then(() => {
+      for (const k of keys) if (this.turns.get(k) === turn) this.turns.delete(k);
+    });
+    for (const k of keys) this.turns.set(k, turn);
+    try {
+      await abortable(earlier, signal);
+      return await fn();
+    } finally {
+      release();
+    }
   }
 
   /** Number of currently tracked board sessions. */
@@ -1505,6 +1833,57 @@ export class BoardSessionPool {
     /** @type {any[]} */
     const entryLog = [];
     let entryLogFloor = 0;
+    /** @type {Set<() => void>} callers of `whenSettled` waiting for this copy to change */
+    const changeWaiters = new Set();
+    /** @type {Set<TrackedWrite>} */
+    const tracked = new Set();
+    /** @type {any} the last snapshot message, whose elements are the room's own copy */
+    let lastSnapshot = null;
+
+    const notifyChange = () => {
+      for (const wake of [...changeWaiters]) wake();
+    };
+
+    /**
+     * Follow the room's own copy of every tracked element. The replica can't tell: after a version tie between two
+     * YIELD_NONCE writes each replica keeps showing its own, while the room keeps the one it sequenced first.
+     * @param {{ entries: any[], snapshot: boolean, reset: boolean }} did
+     */
+    const followTracked = did => {
+      for (const write of tracked) {
+        if (did.snapshot && lastSnapshot) {
+          for (const el of lastSnapshot.streams?.[write.stream]?.elements ?? []) {
+            const t = write.elements.get(el.id);
+            if (t) { t.room = el; t.roomOpId = null; }
+          }
+        }
+        for (const entry of did.entries) {
+          if (entry.stream !== write.stream || (did.snapshot && lastSnapshot && entry.seq <= lastSnapshot.seq)) continue;
+          for (const el of entry.op?.elements ?? []) {
+            const t = write.elements.get(el.id);
+            if (!t || !wins(el, t.room)) continue;
+            // A later version was made on top of this write; the same version replaced it.
+            if (t.roomOpId === write.opId && el.version === t.room.version) t.landed = false;
+            t.room = el;
+            t.roomOpId = entry.id;
+            if (entry.id === write.opId) t.landed = true;
+          }
+        }
+        if (replica.pending.has(write.opId)) {
+          // The copy is loaded again from the start, so its story is too.
+          if (did.reset) for (const t of write.elements.values()) { t.room = null; t.roomOpId = null; t.landed = false; }
+          continue;
+        }
+        tracked.delete(write);
+        const doc = replica.streams[write.stream];
+        for (const [id, t] of write.elements) {
+          // No entry to go by when a snapshot covered the write: then the room's copy must be the element as sent.
+          if (!t.landed && t.roomOpId === null && t.room) t.landed = canonicalJson(t.room) === canonicalJson(write.sent(id));
+          // Show what the room has, so the next write never builds on an update the room refused.
+          if (!did.reset && !t.landed && t.room && !replica.hasPending(write.stream, id)) doc.apply({ elements: [t.room] }, { force: true });
+        }
+      }
+    };
 
     const clearPumpTimer = () => {
       if (pumpTimer) { clearTimeout(pumpTimer); pumpTimer = null; }
@@ -1765,6 +2144,7 @@ export class BoardSessionPool {
         if (!replica.stopped && !replica.needAuth && (watchers.size > 0 || (!wasConnecting && session.activeOps > 0))) {
           scheduleReconnect();
         }
+        notifyChange();
       };
 
       sock.onmessage = e => {
@@ -1801,12 +2181,14 @@ export class BoardSessionPool {
             const w = opWaiters.get(msg.id);
             opWaiters.delete(msg.id);
             if (w.timer) clearTimeout(w.timer);
-            replica.receive(msg);
+            followTracked(replica.receive(msg));
             w.reject(err);
             pump();
+            notifyChange();
             return;
           }
-          replica.receive(msg);
+          followTracked(replica.receive(msg));
+          notifyChange();
           settleReadyFail(err);
           if (msg.code === "auth" || msg.code === "version" || msg.code === "forbidden") {
             rejectAllOps(err);
@@ -1821,7 +2203,10 @@ export class BoardSessionPool {
           opWaiters.get(msg.id).ackSeq = msg.seq;
         }
 
+        if (msg.t === "snapshot") lastSnapshot = msg;
         const did = replica.receive(msg);
+        followTracked(did);
+        if (did.snapshot) lastSnapshot = null;
         if (did.snapshot) {
           entryLog.length = 0;
           entryLogFloor = replica.applied;
@@ -1859,6 +2244,7 @@ export class BoardSessionPool {
           }
         }
         pump();
+        notifyChange();
       };
     };
 
@@ -1889,9 +2275,9 @@ export class BoardSessionPool {
     /**
      * @param {string} stream
      * @param {any} op
-     * @param {{ signal?: AbortSignal }} [opts]
+     * @param {{ signal?: AbortSignal, onQueued?: (msg: any) => void }} [opts] `onQueued` gets the op's message before it is sent
      */
-    const commitOp = (stream, op, { signal } = {}) => new Promise((resolve, reject) => {
+    const commitOp = (stream, op, { signal, onQueued } = {}) => new Promise((resolve, reject) => {
       if (destroyed) { reject(new PlenaryError("session is closed", { code: "closed" })); return; }
       if (signal?.aborted) { reject(new PlenaryError("request cancelled", { code: "cancelled" })); return; }
       let msg;
@@ -1901,6 +2287,7 @@ export class BoardSessionPool {
         reject(new PlenaryError("op was held instead of queued", { code: "op-held" }));
         return;
       }
+      onQueued?.(msg);
       const onAbort = () => {
         const w = opWaiters.get(msg.id);
         if (w) {
@@ -1935,6 +2322,71 @@ export class BoardSessionPool {
       });
       pump();
     });
+
+    /**
+     * Run `fn` at a moment when this copy is synced and holds no unanswered write to these elements, so what `fn`
+     * reads (and any op it commits before its first `await`) is based on what the room confirmed.
+     * @template T
+     * @param {string} stream
+     * @param {string[]} ids
+     * @param {() => T | Promise<T>} fn
+     * @param {{ signal?: AbortSignal }} [opts]
+     * @returns {Promise<T>}
+     */
+    const whenSettled = async (stream, ids, fn, { signal } = {}) => {
+      const deadline = Date.now() + pool.timeoutMs;
+      for (;;) {
+        await ensureReady({ signal });
+        if (!ids.some(id => replica.hasPending(stream, id))) return await fn();
+        const left = deadline - Date.now();
+        if (left <= 0) {
+          throw new PlenaryError(`timed out after ${pool.timeoutMs}ms waiting for an earlier write to settle`, { code: "timeout", details: { ids } });
+        }
+        /** @type {() => void} */
+        let wake = () => {};
+        const changed = new Promise(resolve => { wake = () => resolve(undefined); });
+        const timer = setTimeout(wake, left);
+        changeWaiters.add(wake);
+        try {
+          await abortable(changed, signal);
+        } finally {
+          clearTimeout(timer);
+          changeWaiters.delete(wake);
+        }
+      }
+    };
+
+    /**
+     * Commit one element op and learn which of `ids` the room kept. Call it inside `whenSettled` for those ids.
+     * `sent` are the elements as they went out; `lost` lists the tracked ones another write beat.
+     * @param {string} stream
+     * @param {any[]} elements
+     * @param {string[]} ids
+     * @param {{ signal?: AbortSignal }} [opts]
+     * @returns {Promise<{ opId: string, seq: number, sent: any[], lost: Array<{ id: string, sent: any, room: any }> }>}
+     */
+    const commitConfirmed = async (stream, elements, ids, { signal } = {}) => {
+      // Read before the op is shown: nothing is pending for these ids, so this is the room's copy.
+      const bases = new Map(ids.map(id => [id, replica.streams[stream].getAny(id)]));
+      /** @type {TrackedWrite | null} */
+      let write = null;
+      const res = await commitOp(stream, { elements }, {
+        signal,
+        onQueued: msg => {
+          write = {
+            stream,
+            opId: msg.id,
+            sent: id => msg.op.elements.find(el => el.id === id),
+            elements: new Map(ids.map(id => [id, { room: bases.get(id) ?? null, roomOpId: null, landed: false }])),
+          };
+          tracked.add(write);
+        },
+      });
+      const sent = elements.map(el => write.sent(el.id));
+      const lost = [];
+      for (const [id, t] of write.elements) if (!t.landed) lost.push({ id, sent: write.sent(id), room: t.room });
+      return { opId: res.opId, seq: res.seq, sent, lost };
+    };
 
     /**
      * @param {string} stream
@@ -1987,11 +2439,40 @@ export class BoardSessionPool {
       };
     };
 
+    /** When each recent blob request goes out. @type {number[]} */
+    let blobTimes = [];
+    /**
+     * Wait for a place under the server's limit of blob requests per connection, which refuses any over it.
+     * @param {AbortSignal} [signal]
+     */
+    const blobTurn = async signal => {
+      const now = Date.now();
+      const at = blobTimes.length < BLOB_REQUESTS_PER_WINDOW ? now : Math.max(now, blobTimes[0] + BLOB_WINDOW_MS);
+      blobTimes = [...blobTimes, at].slice(-BLOB_REQUESTS_PER_WINDOW);
+      if (at <= now) return;
+      /** @type {ReturnType<typeof setTimeout> | undefined} */
+      let timer;
+      try {
+        await abortable(new Promise(resolve => { timer = setTimeout(() => resolve(undefined), at - now); }), signal);
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
     /**
      * @param {string} sha1
      * @param {{ put?: boolean, signal?: AbortSignal }} [opts]
      */
-    const requestBlobUrl = (sha1, { put = false, signal } = {}) => new Promise((resolve, reject) => {
+    const requestBlobUrl = async (sha1, opts = {}) => {
+      await blobTurn(opts.signal);
+      return sendBlobRequest(sha1, opts);
+    };
+
+    /**
+     * @param {string} sha1
+     * @param {{ put?: boolean, signal?: AbortSignal }} opts
+     */
+    const sendBlobRequest = (sha1, { put = false, signal } = {}) => new Promise((resolve, reject) => {
       if (destroyed || !ws || ws.readyState !== WebSocket.OPEN) {
         reject(new PlenaryError("session is not connected", { code: "ws-closed" }));
         return;
@@ -2081,6 +2562,7 @@ export class BoardSessionPool {
       }
       watchers.clear();
       closeSocket(1000, reason);
+      notifyChange();
     };
 
     const session = {
@@ -2095,6 +2577,8 @@ export class BoardSessionPool {
       ensureReady,
       commitOp,
       commitElements,
+      commitConfirmed,
+      whenSettled,
       requestBlobUrl,
       sendCursor,
       sendSelect,
@@ -2171,7 +2655,9 @@ export function createPlenaryClient({
       if (signal?.aborted) {
         throw new PlenaryError("request cancelled", { code: "cancelled" });
       }
-      throw new PlenaryError(`HTTP ${method} ${path} failed: ${err?.message ?? err}`, { code: "network-error" });
+      // A runtime may quote a header it refuses, and that one holds the token.
+      const why = String(err?.message ?? err).replaceAll(bearerToken ?? authToken, "<redacted>");
+      throw new PlenaryError(`HTTP ${method} ${path} failed: ${why}`, { code: "network-error" });
     }
     const text = await res.text();
     let parsed = null;
@@ -2179,9 +2665,13 @@ export function createPlenaryClient({
       try { parsed = JSON.parse(text); } catch { parsed = { raw: text }; }
     }
     if (!res.ok) {
-      const code = typeof parsed?.error === "string" ? parsed.error : `http-${res.status}`;
-      const msg = typeof parsed?.message === "string"
-        ? `${code}: ${parsed.message}`
+      // The Admin API answers { error, message? }; /api/v1 answers { error: { code, message } }.
+      const nested = isPlainObject(parsed?.error) ? parsed.error : null;
+      const rawCode = nested ? nested.code : parsed?.error;
+      const code = typeof rawCode === "string" ? rawCode : `http-${res.status}`;
+      const message = nested ? nested.message : parsed?.message;
+      const msg = typeof message === "string"
+        ? `${code}: ${message}`
         : `HTTP ${res.status} ${method} ${path} (${code})`;
       throw new PlenaryError(msg, { code, status: res.status, details: parsed });
     }
@@ -3526,31 +4016,7 @@ export function createPlenaryClient({
       }, { signal });
 
       const resolvedUrl = new URL(signedUrl, `${baseUrl}/`).href;
-      const timeoutSig = AbortSignal.timeout(timeoutMs);
-      const combinedSignal = signal ? AbortSignal.any([timeoutSig, signal]) : timeoutSig;
-      let res;
-      try {
-        // Blob requests NEVER carry the bearer token.
-        res = await fetch(resolvedUrl, {
-          method: "PUT",
-          headers: {
-            "content-type": mimeType,
-            "content-length": String(buf.byteLength),
-          },
-          body: /** @type {BodyInit} */ (buf),
-          signal: combinedSignal,
-        });
-      } catch (err) {
-        if (signal?.aborted) throw new PlenaryError("request cancelled", { code: "cancelled" });
-        if (timeoutSig.aborted) throw new PlenaryError(`blob PUT timed out after ${timeoutMs}ms`, { code: "timeout" });
-        throw new PlenaryError(`blob PUT failed: ${err?.message ?? err}`, { code: "network-error" });
-      }
-      if (!res.ok) {
-        let parsed = null;
-        try { parsed = await res.json(); } catch { /* ignore */ }
-        const code = typeof parsed?.error === "string" ? parsed.error : `http-${res.status}`;
-        throw new PlenaryError(`blob PUT failed (${res.status} ${code})`, { code, status: res.status, details: parsed });
-      }
+      const res = await putBlob(resolvedUrl, buf, { mimeType: mimeType, label: "blob", signal });
       return {
         fileId: sha1,
         mimeType,
@@ -3785,8 +4251,9 @@ export function createPlenaryClient({
 
     /**
      * Atomically validate and apply `add`, `update`, `delete` as a single element op (<= MAX_OP_BYTES),
-     * followed by any `commentReply` ops on the `records` stream. Rejects unknown keys with `bad-request`.
-     * @param {{ board?: string, stream?: string, add?: any[], update?: any[], delete?: any[], commentReply?: any[], recordAiRun?: boolean | { summary?: string, triggerThreadId?: string }, triggerThreadId?: string, summary?: string, signal?: AbortSignal }} [opts]
+     * then record it as an AI run (unless `recordAiRun` is false), then post any `commentReply` ops and the
+     * `replyToThreadId` changelog, each ending with the run's footer. Rejects unknown keys with `bad-request`.
+     * @param {{ board?: string, stream?: string, add?: any[], update?: any[], delete?: any[], commentReply?: any[], recordAiRun?: boolean | { summary?: string, triggerThreadId?: string }, triggerThreadId?: string, summary?: string, replyToThreadId?: string, signal?: AbortSignal }} [opts]
      */
     async applyBoardTransaction(opts = {}) {
       if (!opts || typeof opts !== "object" || Array.isArray(opts)) {
@@ -3797,7 +4264,7 @@ export function createPlenaryClient({
           throw new PlenaryError(`unknown transaction key: ${k}`, { code: "bad-request" });
         }
       }
-      const { board, stream = "board", add, update, delete: del, commentReply, recordAiRun, triggerThreadId, summary, signal } = opts;
+      const { board, stream = "board", add, update, delete: del, commentReply, recordAiRun, triggerThreadId, summary, replyToThreadId, signal } = opts;
       const boardId = assertBoardId(board);
       if (!ELEMENT_STREAMS.includes(stream)) {
         throw new PlenaryError(`stream must be one of: ${ELEMENT_STREAMS.join(", ")}`, { code: "bad-request" });
@@ -3813,8 +4280,8 @@ export function createPlenaryClient({
       if (!Array.isArray(deleteList)) throw new PlenaryError("delete must be an array", { code: "bad-request" });
       if (!Array.isArray(replyList)) throw new PlenaryError("commentReply must be an array", { code: "bad-request" });
 
-      if (addList.length === 0 && updateList.length === 0 && deleteList.length === 0 && replyList.length === 0) {
-        throw new PlenaryError("transaction must contain at least one add, update, delete, or commentReply entry", { code: "bad-request" });
+      if (addList.length === 0 && updateList.length === 0 && deleteList.length === 0 && replyList.length === 0 && replyToThreadId === undefined) {
+        throw new PlenaryError("transaction must contain at least one add, update, delete, or commentReply entry (or a replyToThreadId)", { code: "bad-request" });
       }
 
       // Pre-validate add specs
@@ -3860,6 +4327,9 @@ export function createPlenaryClient({
         return { id, baseVersion };
       });
 
+      // A run records how to undo the element changes, so replies alone leave nothing to record.
+      const willRecord = recordAiRun !== false && addList.length + updateList.length + deleteList.length > 0;
+
       // Pre-validate commentReply specs
       const replySpecs = replyList.map((r, idx) => {
         if (!isPlainObject(r)) {
@@ -3872,11 +4342,14 @@ export function createPlenaryClient({
         }
         const thread = assertId(r.thread, `commentReply[${idx}].thread`);
         const text = assertString(r.text, `commentReply[${idx}].text`);
-        if (!text.length) throw new PlenaryError(`commentReply[${idx}].text must be non-empty`, { code: "bad-request" });
-        return { thread, text };
+        assertReplyText(text, `commentReply[${idx}].text`, willRecord);
+        return { thread, text, label: `commentReply[${idx}]` };
       });
+      const changelog = changelogReply({ replyToThreadId, recordAiRun, summary, footer: willRecord });
+      const lockIds = stream === "board" ? [...addIds, ...updateIds, ...deleteIds] : [];
 
-      return withBoardSession(boardId, async ({ replica, commitOp }) => {
+      // The turn covers the revision read through the op's settlement; the run and the replies come after it.
+      const written = await sessionPool.withTurn(boardId, lockIds, () => withBoardSession(boardId, ({ replica, commitConfirmed, whenSettled }) => whenSettled(stream, lockIds, async () => {
         const doc = replica.streams[stream];
         /** @type {Array<{ id: string, expectedVersion: number, actualVersion: number }>} */
         const conflicts = [];
@@ -3922,14 +4395,9 @@ export function createPlenaryClient({
           );
         }
 
-        // Validate commentReply thread existence before writing anything
-        const threadsMap = new Map((replica.recordsState().threads ?? []).map(t => [t.id, t]));
-        for (const r of replySpecs) {
-          const found = threadsMap.get(r.thread);
-          if (!found || found.comments?.[0]?.deleted !== undefined) {
-            throw new PlenaryError(`comment thread not found: ${r.thread}`, { code: "not-found", details: { thread: r.thread } });
-          }
-        }
+        // Validate reply thread existence before writing anything
+        for (const r of replySpecs) assertReplyThread(replica, r.thread);
+        if (changelog) assertReplyThread(replica, changelog.thread);
 
         // Build all element mutations into a single map (single element op)
         /** @type {Map<string, any>} */
@@ -4014,93 +4482,72 @@ export function createPlenaryClient({
           }
         }
 
-        // Capture pre-mutation snapshots for optional AI run rollback journal
+        // Capture pre-mutation snapshots for the AI run rollback journal
         /** @type {Map<string, any>} */
         const preSnapshots = new Map();
-        if (recordAiRun) {
-          for (const el of allElements) {
-            const prev = doc.getAny(el.id);
-            if (prev) preSnapshots.set(el.id, clone(prev));
+        /** @type {string[]} */
+        const artboardIds = [];
+        for (const el of allElements) {
+          const prev = doc.getAny(el.id);
+          if (prev) preSnapshots.set(el.id, clone(prev));
+          if (stream === "board" && (artboardOf(el) || artboardOf(prev))) {
+            el.versionNonce = YIELD_NONCE;
+            artboardIds.push(el.id);
           }
         }
 
-        // Commit element batch as ONE op
-        let elementsOpId = null;
-        let lastSeq = replica.applied;
-        if (allElements.length > 0) {
-          const elRes = await commitOp(stream, { elements: allElements }, { signal });
-          elementsOpId = elRes.opId;
-          lastSeq = elRes.seq;
-        }
-
-        // Commit comment replies sequentially on records stream
-        /** @type {Array<{ id: string, thread: string, opId: string, seq: number }>} */
-        const committedReplies = [];
-        for (let i = 0; i < replySpecs.length; i++) {
-          const spec = replySpecs[i];
-          const replyId = newId();
-          try {
-            const rRes = await commitOp("records", { do: "reply", id: replyId, thread: spec.thread, text: spec.text }, { signal });
-            committedReplies.push({ id: replyId, thread: spec.thread, opId: rRes.opId, seq: rRes.seq });
-            lastSeq = rRes.seq;
-          } catch (err) {
-            throw new PlenaryError(
-              `transaction commentReply[${i}] failed after partial commit: ${err?.message ?? err}`,
-              {
-                code: err?.code ?? "partial-write",
-                status: err?.status,
-                details: {
-                  failedReplyIndex: i,
-                  thread: spec.thread,
-                  committed: {
-                    elementsOpId,
-                    addedIds: builtAdds.map(e => e.id),
-                    updatedIds: patchedList.map(e => e.id),
-                    deletedIds: [...cascadedDeleted],
-                    replies: committedReplies,
-                  },
-                },
-              },
-            );
-          }
-        }
-
-        const txResult = {
-          board: boardId,
-          stream,
-          seq: lastSeq,
-          opId: elementsOpId ?? committedReplies[committedReplies.length - 1]?.opId ?? null,
+        const ids = {
           addedIds: builtAdds.map(e => e.id),
           updatedIds: patchedList.map(e => e.id),
           deletedIds: [...cascadedDeleted],
-          replies: committedReplies,
         };
+        if (allElements.length === 0) return { ids, opId: null, seq: replica.applied, inverseElements: [] };
 
-        if (!recordAiRun) return txResult;
+        // Commit element batch as ONE op
+        const { opId, seq, sent, lost } = await commitConfirmed(stream, allElements, artboardIds, { signal });
+        if (lost.length > 0) {
+          const lostIds = new Set(lost.map(l => l.id));
+          const landedIds = sent.map(el => el.id).filter(id => !lostIds.has(id));
+          throw new PlenaryError(
+            `version conflict on artboard ${lost.map(l => l.id).join(", ")}: another write reached the board first`
+            + (landedIds.length ? `; the transaction's other element changes were committed (${landedIds.join(", ")})` : ""),
+            {
+              code: "version-conflict",
+              details: {
+                conflicts: lost.map(l => ({ id: l.id, expectedVersion: l.sent.version - 1, actualVersion: l.room?.version ?? null })),
+                writeCommitted: landedIds.length > 0,
+                committedIds: landedIds,
+                opId,
+              },
+            },
+          );
+        }
+        return { ids, opId, seq, inverseElements: sent.map(el => buildInverseElement(preSnapshots.get(el.id) ?? null, el)) };
+      }, { signal }), { signal }), { signal });
 
-        /** @type {Array<{ stream: string, op: Record<string, any> }>} */
-        const inverseOps = [];
-        for (let i = committedReplies.length - 1; i >= 0; i--) {
-          inverseOps.push({ stream: "records", op: { do: "delete", id: committedReplies[i].id } });
-        }
-        if (allElements.length > 0) {
-          const inverseElements = allElements.map(nextEl => {
-            const prev = preSnapshots.get(nextEl.id);
-            return buildInverseElement(prev ?? null, nextEl);
-          });
-          inverseOps.push({ stream, op: { elements: inverseElements } });
-        }
-        const aiRunMeta = await recordAiRunEntry({
-          boardId,
-          recordAiRun,
-          summary,
-          triggerThreadId,
-          defaultSummary: `Transaction on ${stream} (+${builtAdds.length} ~${patchedList.length} -${cascadedDeleted.size})`,
-          inverseOps,
-          signal,
-        });
-        return { ...txResult, ...aiRunMeta };
-      }, { signal });
+      const { ids } = written;
+      const defaultSummary = `Transaction on ${stream} (+${ids.addedIds.length} ~${ids.updatedIds.length} -${ids.deletedIds.length})`;
+      const { run, posted } = await finishWrite({
+        boardId,
+        recordAiRun,
+        summary,
+        triggerThreadId: triggerThreadId ?? replyToThreadId,
+        defaultSummary,
+        inverseOps: written.inverseElements.length ? [{ stream, op: { elements: written.inverseElements } }] : [],
+        replies: [...replySpecs, ...(changelog ? [changelog] : [])],
+        committed: { elementsOpId: written.opId, ...ids },
+        signal,
+      });
+      const lastReply = posted[posted.length - 1];
+      return {
+        board: boardId,
+        stream,
+        seq: lastReply?.seq ?? written.seq,
+        opId: written.opId ?? lastReply?.opId ?? null,
+        ...ids,
+        replies: posted,
+        ...run,
+      };
     },
 
     /**
@@ -4444,31 +4891,7 @@ export function createPlenaryClient({
       }, { signal });
 
       const resolvedUrl = new URL(signedUrl, `${baseUrl}/`).href;
-      const timeoutSig = AbortSignal.timeout(timeoutMs);
-      const combinedSignal = signal ? AbortSignal.any([timeoutSig, signal]) : timeoutSig;
-      let res;
-      try {
-        // Blob requests NEVER carry the bearer token.
-        res = await fetch(resolvedUrl, {
-          method: "PUT",
-          headers: {
-            "content-type": BLOB_MIME.ast,
-            "content-length": String(buf.byteLength),
-          },
-          body: /** @type {BodyInit} */ (buf),
-          signal: combinedSignal,
-        });
-      } catch (err) {
-        if (signal?.aborted) throw new PlenaryError("request cancelled", { code: "cancelled" });
-        if (timeoutSig.aborted) throw new PlenaryError(`AST blob PUT timed out after ${timeoutMs}ms`, { code: "timeout" });
-        throw new PlenaryError(`AST blob PUT failed: ${err?.message ?? err}`, { code: "network-error" });
-      }
-      if (!res.ok) {
-        let parsed = null;
-        try { parsed = await res.json(); } catch { /* ignore */ }
-        const code = typeof parsed?.error === "string" ? parsed.error : `http-${res.status}`;
-        throw new PlenaryError(`AST blob PUT failed (${res.status} ${code})`, { code, status: res.status, details: parsed });
-      }
+      const res = await putBlob(resolvedUrl, buf, { mimeType: BLOB_MIME.ast, label: "AST blob", signal });
       return {
         astSha256: sha256,
         sha256,
@@ -4522,6 +4945,7 @@ export function createPlenaryClient({
     /**
      * Create or update a `ui-ast-v1` artboard pointer element (`type: "image"`) in place.
      * Validates `ast` before any upload or write; an invalid AST or failed render/upload leaves the board unchanged.
+     * Fails with `version-conflict` if the artboard changed since it was read, or if another write to it won.
      * @param {{
      *   board?: string,
      *   id?: string,
@@ -4537,6 +4961,7 @@ export function createPlenaryClient({
      *   recordAiRun?: boolean | { summary?: string, triggerThreadId?: string },
      *   triggerThreadId?: string,
      *   summary?: string,
+     *   replyToThreadId?: string,
      *   rasterizerOptions?: Record<string, any>,
      *   signal?: AbortSignal,
      * }} [opts]
@@ -4556,6 +4981,7 @@ export function createPlenaryClient({
       recordAiRun,
       triggerThreadId,
       summary,
+      replyToThreadId,
       rasterizerOptions,
       signal,
     } = {}) {
@@ -4575,171 +5001,105 @@ export function createPlenaryClient({
         if (height <= 0) throw new PlenaryError("height must be > 0", { code: "bad-request" });
       }
 
+      if (layer !== undefined) assertId(layer, "layer");
+
       // 1. Validate AST & encode PLAST1\0 blob before any network or rasterizer work
       const { sha256: astSha256, bytes: astBytes } = encodeAstBlob(ast);
+      const suppliedPoster = resolveSuppliedPoster({ posterBytes, posterBase64 });
+      const changelog = changelogReply({ replyToThreadId, recordAiRun, summary, footer: recordAiRun !== false });
+      const targetId = cleanId ?? newId();
 
-      // Validate supplied poster bytes if any
-      /** @type {Uint8Array | null} */
-      let suppliedPoster = null;
-      if (posterBytes !== undefined && posterBase64 !== undefined) {
-        throw new PlenaryError("specify at most one of posterBytes or posterBase64", { code: "bad-request" });
-      }
-      if (posterBytes !== undefined) {
-        if (!(posterBytes instanceof Uint8Array)) {
-          throw new PlenaryError("posterBytes must be a Uint8Array", { code: "bad-request" });
-        }
-        const kind = blobKind(posterBytes);
-        if (!kind || !IMAGE_KINDS.has(kind)) {
-          throw new PlenaryError("posterBytes must be a valid PNG, JPEG, GIF, or WebP image", { code: "bad-request" });
-        }
-        suppliedPoster = posterBytes;
-      } else if (posterBase64 !== undefined) {
-        if (typeof posterBase64 !== "string" || !posterBase64.trim()) {
-          throw new PlenaryError("posterBase64 must be a non-empty base64 string", { code: "bad-request" });
-        }
-        const decoded = new Uint8Array(Buffer.from(posterBase64.trim(), "base64"));
-        const kind = blobKind(decoded);
-        if (!kind || !IMAGE_KINDS.has(kind)) {
-          throw new PlenaryError("posterBase64 must decode to a valid PNG, JPEG, GIF, or WebP image", { code: "bad-request" });
-        }
-        suppliedPoster = decoded;
-      }
+      const written = await sessionPool.withTurn(boardId, [targetId], async () => {
+        // 2. Inspect live board state for existing element + board tokens
+        const { existing, boardTokens } = await withBoardSession(boardId, ({ replica, whenSettled }) => whenSettled("board", [targetId], () => {
+          const doc = replica.streams.board;
+          const live = doc.get(targetId);
+          if (live && live.type !== "image") {
+            throw new PlenaryError(`element ${targetId} exists and is not an image/artboard`, { code: "bad-request" });
+          }
+          if (changelog) assertReplyThread(replica, changelog.thread);
+          return { existing: live ? clone(live) : null, boardTokens: doc.appState?.herdr?.tokens ?? null };
+        }, { signal }), { signal });
 
-      // 2. Inspect live board state for existing element + board tokens
-      const snapshot = await withBoardSession(boardId, async ({ replica }) => {
-        const doc = replica.streams.board;
-        const existing = cleanId ? doc.get(cleanId) : null;
-        if (existing && existing.type !== "image") {
-          throw new PlenaryError(`element ${cleanId} exists and is not an image/artboard`, { code: "bad-request" });
-        }
-        return {
-          existing: existing ? clone(existing) : null,
-          boardTokens: doc.appState?.herdr?.tokens ?? null,
-        };
+        const elWidth = width ?? existing?.width ?? ast.width;
+        const elHeight = height ?? existing?.height ?? ast.height;
+        const elTitle = (title !== undefined ? title.trim() : existing?.customData?.artboard?.title) ?? "Artboard";
+
+        // 3. Rasterize poster if not supplied (before any board write)
+        const poster = suppliedPoster
+          ?? await renderPoster({ ast, boardTokens, width: elWidth, height: elHeight, rasterizerOptions, signal });
+
+        // 4. Upload AST blob and poster blob (before any board write)
+        await client.uploadAstBlob({ board: boardId, bytes: astBytes, signal });
+        const { fileId } = await client.uploadBlob({ board: boardId, bytes: poster, signal });
+
+        // 5. Create or patch the single pointer element in one op
+        return withBoardSession(boardId, session => session.whenSettled("board", [targetId], async () => {
+          const live = session.replica.streams.board.get(targetId);
+          // Moving the artboard meanwhile is fine; changing its content or size is not.
+          const content = el => canonicalJson(el ? [el.fileId ?? null, el.width, el.height, el.customData?.artboard ?? null] : null);
+          if (content(live) !== content(existing)) throw artboardConflict(targetId, existing, live);
+
+          const rev = live ? (artboardOf(live)?.rev ?? 0) + 1 : 1;
+          const artboard = { kind: "ui-ast-v1", astSha256, rev, width: elWidth, height: elHeight, title: elTitle };
+          let nextEl;
+          if (live) {
+            nextEl = clone(live);
+            nextEl.x = x ?? live.x;
+            nextEl.y = y ?? live.y;
+            nextEl.width = elWidth;
+            nextEl.height = elHeight;
+            nextEl.fileId = fileId;
+            nextEl.customData = { ...(nextEl.customData ?? {}), ...(layer !== undefined ? { layer } : {}), artboard };
+            touch(nextEl);
+          } else {
+            nextEl = normalizeElement({
+              id: targetId,
+              type: "image",
+              x: x ?? 0,
+              y: y ?? 0,
+              width: elWidth,
+              height: elHeight,
+              fileId,
+              ...(layer !== undefined ? { layer } : {}),
+              customData: { artboard },
+            });
+          }
+          return { ...await publishArtboard(session, nextEl, live, { signal }), created: !live };
+        }, { signal }), { signal });
       }, { signal });
 
-      const existing = snapshot.existing;
-      const elX = x ?? existing?.x ?? 0;
-      const elY = y ?? existing?.y ?? 0;
-      const elWidth = width ?? existing?.width ?? ast.width;
-      const elHeight = height ?? existing?.height ?? ast.height;
-      const elTitle = (title !== undefined ? title.trim() : existing?.customData?.artboard?.title) ?? "Artboard";
-      const prevRev = typeof existing?.customData?.artboard?.rev === "number" ? existing.customData.artboard.rev : 0;
-      const nextRev = existing ? prevRev + 1 : 1;
-
-      // 3. Rasterize poster if not supplied (before any board write)
-      let finalPosterBytes = suppliedPoster;
-      if (!finalPosterBytes) {
-        const rendered = await rasterizeArtboard({
-          ast,
-          boardTokens: snapshot.boardTokens,
-          width: elWidth,
-          height: elHeight,
-          format: "png",
-          signal,
-          ...(rasterizerOptions ?? {}),
-        });
-        finalPosterBytes = rendered.bytes;
-      }
-
-      // 4. Upload AST blob and poster blob (before any board write)
-      await client.uploadAstBlob({ board: boardId, bytes: astBytes, signal });
-      const posterUpload = await client.uploadBlob({ board: boardId, bytes: finalPosterBytes, signal });
-
-      // 5. Create or patch the single pointer element in one op
-      const artboardMeta = {
-        kind: "ui-ast-v1",
-        astSha256,
-        rev: nextRev,
-        width: elWidth,
-        height: elHeight,
-        title: elTitle,
-      };
-
-      const committed = await withBoardSession(boardId, async ({ replica, commitOp }) => {
-        const doc = replica.streams.board;
-        const liveExisting = cleanId ? doc.get(cleanId) : null;
-        if (liveExisting && liveExisting.type !== "image") {
-          throw new PlenaryError(`element ${cleanId} exists and is not an image/artboard`, { code: "bad-request" });
-        }
-        const livePrevRev = typeof liveExisting?.customData?.artboard?.rev === "number" ? liveExisting.customData.artboard.rev : 0;
-        const finalRev = liveExisting ? Math.max(nextRev, livePrevRev + 1) : 1;
-        const finalMeta = { ...artboardMeta, rev: finalRev };
-        const prevSnapshot = liveExisting ? clone(liveExisting) : null;
-
-        let nextEl;
-        if (liveExisting) {
-          nextEl = clone(liveExisting);
-          nextEl.x = elX;
-          nextEl.y = elY;
-          nextEl.width = elWidth;
-          nextEl.height = elHeight;
-          nextEl.fileId = posterUpload.fileId;
-          nextEl.customData = {
-            ...(nextEl.customData ?? {}),
-            ...(layer !== undefined ? { layer: assertId(layer, "layer") } : {}),
-            artboard: finalMeta,
-          };
-          touch(nextEl);
-        } else {
-          nextEl = normalizeElement({
-            ...(cleanId ? { id: cleanId } : {}),
-            type: "image",
-            x: elX,
-            y: elY,
-            width: elWidth,
-            height: elHeight,
-            fileId: posterUpload.fileId,
-            ...(layer !== undefined ? { layer } : {}),
-            customData: { artboard: finalMeta },
-          });
-        }
-
-        const { opId, seq } = await commitOp("board", { elements: [nextEl] }, { signal });
-        return {
-          el: nextEl,
-          prev: prevSnapshot,
-          action: liveExisting ? "updated" : "created",
-          rev: finalRev,
-          opId,
-          seq,
-        };
-      }, { signal });
-
-      const baseResult = {
-        board: boardId,
-        id: committed.el.id,
-        action: committed.action,
-        seq: committed.seq,
-        opId: committed.opId,
-        rev: committed.rev,
-        astSha256,
-        fileId: posterUpload.fileId,
-        width: elWidth,
-        height: elHeight,
-        title: elTitle,
-      };
-
-      if (!recordAiRun) return baseResult;
-
-      const inverseEl = buildInverseElement(committed.prev, committed.el);
-      const aiRunMeta = await recordAiRunEntry({
+      const { artboard } = written.el.customData;
+      return finishArtboard({
         boardId,
+        written,
+        result: {
+          board: boardId,
+          id: targetId,
+          action: written.created ? "created" : "updated",
+          seq: written.seq,
+          opId: written.opId,
+          rev: artboard.rev,
+          astSha256,
+          fileId: written.el.fileId,
+          width: artboard.width,
+          height: artboard.height,
+          title: artboard.title,
+        },
         recordAiRun,
         summary,
-        triggerThreadId,
-        defaultSummary: `${committed.action === "created" ? "Create" : "Update"} artboard "${elTitle}" (rev ${committed.rev})`,
-        inverseOps: [{ stream: "board", op: { elements: [inverseEl] } }],
+        triggerThreadId: triggerThreadId ?? replyToThreadId,
+        defaultSummary: `${written.created ? "Create" : "Update"} artboard "${artboard.title}" (rev ${artboard.rev})`,
+        changelog,
         signal,
       });
-      return { ...baseResult, ...aiRunMeta };
     },
 
     /**
      * Download the current AST for an artboard, apply targeted node/style/text/layout/component/variant
      * changes through `mergeUiAst` (preserving `humanEditedProps`, `lockedByUser`, and surviving `nodeId`
      * comment anchors), upload the new AST + refreshed poster, and update the pointer in a single op.
-     * Fails with `version-conflict` if the pointer changed since it was read.
+     * Fails with `version-conflict` if the pointer changed since it was read, or if another write to it won.
      * @param {{
      *   board?: string,
      *   artboardId?: string,
@@ -4753,6 +5113,7 @@ export function createPlenaryClient({
      *   recordAiRun?: boolean | { summary?: string, triggerThreadId?: string },
      *   triggerThreadId?: string,
      *   summary?: string,
+     *   replyToThreadId?: string,
      *   rasterizerOptions?: Record<string, any>,
      *   signal?: AbortSignal,
      * }} [opts]
@@ -4770,6 +5131,7 @@ export function createPlenaryClient({
       recordAiRun,
       triggerThreadId,
       summary,
+      replyToThreadId,
       rasterizerOptions,
       signal,
     } = {}) {
@@ -4784,188 +5146,36 @@ export function createPlenaryClient({
       if (baseVersion !== undefined) assertNonNegInt(baseVersion, "baseVersion");
       if (baseRev !== undefined) assertNonNegInt(baseRev, "baseRev");
 
-      // Validate optional supplied poster
-      /** @type {Uint8Array | null} */
-      let suppliedPoster = null;
-      if (posterBytes !== undefined && posterBase64 !== undefined) {
-        throw new PlenaryError("specify at most one of posterBytes or posterBase64", { code: "bad-request" });
-      }
-      if (posterBytes !== undefined) {
-        if (!(posterBytes instanceof Uint8Array)) {
-          throw new PlenaryError("posterBytes must be a Uint8Array", { code: "bad-request" });
-        }
-        const kind = blobKind(posterBytes);
-        if (!kind || !IMAGE_KINDS.has(kind)) {
-          throw new PlenaryError("posterBytes must be a valid PNG, JPEG, GIF, or WebP image", { code: "bad-request" });
-        }
-        suppliedPoster = posterBytes;
-      } else if (posterBase64 !== undefined) {
-        if (typeof posterBase64 !== "string" || !posterBase64.trim()) {
-          throw new PlenaryError("posterBase64 must be a non-empty base64 string", { code: "bad-request" });
-        }
-        const decoded = new Uint8Array(Buffer.from(posterBase64.trim(), "base64"));
-        const kind = blobKind(decoded);
-        if (!kind || !IMAGE_KINDS.has(kind)) {
-          throw new PlenaryError("posterBase64 must decode to a valid PNG, JPEG, GIF, or WebP image", { code: "bad-request" });
-        }
-        suppliedPoster = decoded;
-      }
+      const suppliedPoster = resolveSuppliedPoster({ posterBytes, posterBase64 });
+      const changelog = changelogReply({ replyToThreadId, recordAiRun, summary, footer: recordAiRun !== false });
 
-      // 1. Read current pointer from live board
-      const readSnap = await withBoardSession(boardId, async ({ replica }) => {
-        const doc = replica.streams.board;
-        const el = doc.get(targetId);
-        if (!el) {
-          throw new PlenaryError(`artboard not found: ${targetId}`, { code: "not-found", details: { id: targetId } });
-        }
-        const ab = el.customData?.artboard;
-        if (el.type !== "image" || !ab || ab.kind !== "ui-ast-v1" || !isSha256(ab.astSha256)) {
-          throw new PlenaryError(`element ${targetId} is not a ui-ast-v1 artboard`, { code: "bad-request" });
-        }
-        const currentRev = typeof ab.rev === "number" ? ab.rev : 1;
-        if (baseVersion !== undefined && el.version !== baseVersion) {
-          throw new PlenaryError(
-            `version conflict on artboard ${targetId} (expected version ${baseVersion}, actual ${el.version})`,
-            { code: "version-conflict", details: { id: targetId, expectedVersion: baseVersion, actualVersion: el.version } },
-          );
-        }
-        if (baseRev !== undefined && currentRev !== baseRev) {
-          throw new PlenaryError(
-            `version conflict on artboard ${targetId} (expected rev ${baseRev}, actual ${currentRev})`,
-            { code: "version-conflict", details: { id: targetId, expectedRev: baseRev, actualRev: currentRev } },
-          );
-        }
-        return {
-          el: clone(el),
-          readVersion: el.version,
-          readRev: currentRev,
-          readAstSha256: ab.astSha256,
-          boardTokens: doc.appState?.herdr?.tokens ?? null,
-        };
-      }, { signal });
-
-      // 2. Download current AST
-      const { ast: currentAst } = await client.downloadAstBlob({
-        board: boardId,
-        astSha256: readSnap.readAstSha256,
-        signal,
-      });
-
-      // 3. Apply patch through mergeUiAst (protecting humanEditedProps and lockedByUser)
-      const candidateAst = buildPatchedCandidateAst(currentAst, patch, author.trim());
-      let mergedAst;
-      try {
-        mergedAst = mergeUiAst(currentAst, currentAst, candidateAst);
-      } catch (err) {
-        throw new PlenaryError(`failed to merge UI-AST patch: ${err?.message ?? err}`, { code: "bad-request" });
-      }
-      const { sha256: nextAstSha256, bytes: nextAstBytes } = encodeAstBlob(mergedAst);
-
-      const nextWidth = mergedAst.width ?? readSnap.el.width;
-      const nextHeight = mergedAst.height ?? readSnap.el.height;
-
-      // 4. Rasterize refreshed poster if not supplied
-      let finalPosterBytes = suppliedPoster;
-      if (!finalPosterBytes) {
-        const rendered = await rasterizeArtboard({
-          ast: mergedAst,
-          boardTokens: readSnap.boardTokens,
-          width: nextWidth,
-          height: nextHeight,
-          format: "png",
-          signal,
-          ...(rasterizerOptions ?? {}),
-        });
-        finalPosterBytes = rendered.bytes;
-      }
-
-      // 5. Upload new AST and refreshed poster
-      await client.uploadAstBlob({ board: boardId, bytes: nextAstBytes, signal });
-      const posterUpload = await client.uploadBlob({ board: boardId, bytes: finalPosterBytes, signal });
-
-      // 6. Atomically verify pointer has not changed since read and commit pointer update in one op
-      const committed = await withBoardSession(boardId, async ({ replica, commitOp }) => {
-        const doc = replica.streams.board;
-        const latest = doc.get(targetId);
-        if (!latest) {
-          throw new PlenaryError(
-            `artboard ${targetId} was deleted while patching`,
-            { code: "version-conflict", details: { id: targetId, expectedVersion: readSnap.readVersion, actualVersion: null } },
-          );
-        }
-        const latestAb = latest.customData?.artboard;
-        const latestRev = typeof latestAb?.rev === "number" ? latestAb.rev : 1;
-        if (
-          latest.version !== readSnap.readVersion ||
-          latestAb?.astSha256 !== readSnap.readAstSha256 ||
-          latestRev !== readSnap.readRev
-        ) {
-          throw new PlenaryError(
-            `version conflict on artboard ${targetId}: pointer changed since read (expected rev ${readSnap.readRev} / v${readSnap.readVersion}, actual rev ${latestRev} / v${latest.version})`,
-            {
-              code: "version-conflict",
-              details: {
-                id: targetId,
-                expectedVersion: readSnap.readVersion,
-                actualVersion: latest.version,
-                expectedRev: readSnap.readRev,
-                actualRev: latestRev,
-                expectedAstSha256: readSnap.readAstSha256,
-                actualAstSha256: latestAb?.astSha256 ?? null,
-              },
-            },
-          );
-        }
-
-        const prevSnapshot = clone(latest);
-        const nextRev = readSnap.readRev + 1;
-        const nextEl = clone(latest);
-        nextEl.fileId = posterUpload.fileId;
-        nextEl.width = nextWidth;
-        nextEl.height = nextHeight;
-        nextEl.customData = {
-          ...(nextEl.customData ?? {}),
-          artboard: {
-            ...latestAb,
-            kind: "ui-ast-v1",
-            astSha256: nextAstSha256,
-            rev: nextRev,
-            width: nextWidth,
-            height: nextHeight,
-          },
-        };
-        touch(nextEl);
-
-        const { opId, seq } = await commitOp("board", { elements: [nextEl] }, { signal });
-        return { el: nextEl, prev: prevSnapshot, rev: nextRev, opId, seq };
-      }, { signal });
-
-      const baseResult = {
-        board: boardId,
-        id: targetId,
-        seq: committed.seq,
-        opId: committed.opId,
-        rev: committed.rev,
-        previousAstSha256: readSnap.readAstSha256,
-        astSha256: nextAstSha256,
-        fileId: posterUpload.fileId,
-        width: nextWidth,
-        height: nextHeight,
-      };
-
-      if (!recordAiRun) return baseResult;
-
-      const inverseEl = buildInverseElement(committed.prev, committed.el);
-      const aiRunMeta = await recordAiRunEntry({
+      const written = await changeArtboard({
         boardId,
+        targetId,
+        baseVersion,
+        baseRev,
+        suppliedPoster,
+        rasterizerOptions,
+        changelog,
+        signal,
+        change: currentAst => {
+          // mergeUiAst protects humanEditedProps and lockedByUser
+          const candidateAst = buildPatchedCandidateAst(currentAst, patch, author.trim());
+          const ast = withUiAstErrors("failed to merge UI-AST patch", () => mergeUiAst(currentAst, currentAst, candidateAst));
+          return { ast, width: ast.width, height: ast.height };
+        },
+      });
+      return finishArtboard({
+        boardId,
+        written,
+        result: changedResult(boardId, written),
         recordAiRun,
         summary,
-        triggerThreadId,
-        defaultSummary: `Patch artboard ${targetId} (rev ${committed.rev})`,
-        inverseOps: [{ stream: "board", op: { elements: [inverseEl] } }],
+        triggerThreadId: triggerThreadId ?? replyToThreadId,
+        defaultSummary: `Patch artboard ${targetId} (rev ${written.el.customData.artboard.rev})`,
+        changelog,
         signal,
       });
-      return { ...baseResult, ...aiRunMeta };
     },
 
     /**
@@ -5015,20 +5225,14 @@ export function createPlenaryClient({
         const doc = replica.streams.board;
         const boardTokens = doc.appState?.herdr?.tokens ?? null;
         if (cleanArtboardId) {
-          const el = doc.get(cleanArtboardId);
-          if (!el) throw new PlenaryError(`artboard not found: ${cleanArtboardId}`, { code: "not-found" });
-          const ab = el.customData?.artboard;
-          if (el.type !== "image" || ab?.kind !== "ui-ast-v1" || !isSha256(ab.astSha256)) {
-            throw new PlenaryError(`element ${cleanArtboardId} is not a ui-ast-v1 artboard`, { code: "bad-request" });
-          }
-          return { mode: "artboard", el: clone(el), astSha256: ab.astSha256, boardTokens };
+          const { el, pointer } = requireArtboard(doc, cleanArtboardId);
+          return { mode: "artboard", el: clone(el), astSha256: pointer.astSha256, boardTokens };
         }
         if (cleanFrameId) {
           const el = doc.get(cleanFrameId);
           if (!el) throw new PlenaryError(`frame not found: ${cleanFrameId}`, { code: "not-found" });
-          if (el.type === "image" && el.customData?.artboard?.kind === "ui-ast-v1" && isSha256(el.customData.artboard.astSha256)) {
-            return { mode: "artboard", el: clone(el), astSha256: el.customData.artboard.astSha256, boardTokens };
-          }
+          const pointer = artboardOf(el);
+          if (pointer) return { mode: "artboard", el: clone(el), astSha256: pointer.astSha256, boardTokens };
           if (el.type !== "frame") {
             throw new PlenaryError(`element ${cleanFrameId} is not a frame or artboard`, { code: "bad-request" });
           }
@@ -5219,10 +5423,10 @@ export function createPlenaryClient({
     async rollbackAiRun({ board, runId, signal } = {}) {
       const boardId = assertBoardId(board);
       const cleanRunId = assertPathId(runId, "runId");
-      const res = await requestJson(
+      const res = await publicApi(
         "POST",
-        `/api/v1/boards/${encodeURIComponent(boardId)}/ai-runs/${encodeURIComponent(cleanRunId)}/revert`,
-        { bearerToken: publicApiToken, signal },
+        `/boards/${encodeURIComponent(boardId)}/ai-runs/${encodeURIComponent(cleanRunId)}/revert`,
+        { signal },
       );
       return {
         board: boardId,
@@ -5244,14 +5448,8 @@ export function createPlenaryClient({
       }
       const snap = await withBoardSession(boardId, async ({ replica }) => {
         const doc = replica.streams.board;
-        const el = doc.get(targetId);
-        if (!el) throw new PlenaryError(`artboard not found: ${targetId}`, { code: "not-found" });
-        const ab = el.customData?.artboard;
-        if (el.type !== "image" || ab?.kind !== "ui-ast-v1" || !isSha256(ab.astSha256)) {
-          throw new PlenaryError(`element ${targetId} is not a ui-ast-v1 artboard`, { code: "bad-request" });
-        }
         return {
-          astSha256: ab.astSha256,
+          astSha256: requireArtboard(doc, targetId).pointer.astSha256,
           boardTokens: doc.appState?.herdr?.tokens ?? null,
         };
       }, { signal });
@@ -5288,14 +5486,633 @@ export function createPlenaryClient({
         ...out,
       };
     },
+
+    /**
+     * Read one artboard: its place on the board, its verified and decoded UI-AST, its components, and which nodes people edited.
+     * @param {{ board?: string, artboardId?: string, id?: string, signal?: AbortSignal }} [opts]
+     */
+    async readArtboard({ board, artboardId, id, signal } = {}) {
+      const boardId = assertBoardId(board);
+      const targetId = assertId(artboardId ?? id, "artboardId");
+      const { el, pointer } = await readPointer(boardId, targetId, { signal });
+      const { ast } = await client.downloadAstBlob({ board: boardId, astSha256: pointer.astSha256, signal });
+      return {
+        artboardId: targetId,
+        title: pointer.title ?? null,
+        bounds: { x: el.x, y: el.y, width: el.width, height: el.height },
+        astSha256: pointer.astSha256,
+        rev: pointer.rev,
+        ast,
+        components: summarizeComponents(ast),
+        nodeCount: Object.values(ast.nodes).filter(n => !n.isDeleted).length,
+        humanEditedNodes: humanEditedNodesOf(ast),
+      };
+    },
+
+    /**
+     * What an agent needs to know before designing on a board: DESIGN.md, tokens, every artboard in outline, and named frames.
+     * An artboard that can't be read is listed with its own `error`.
+     * @param {{ board?: string, signal?: AbortSignal }} [opts]
+     */
+    async getDesignContext({ board, signal } = {}) {
+      const boardId = assertBoardId(board);
+      // One session for the whole read, however many blobs it takes.
+      return withBoardSession(boardId, async ({ replica }) => {
+        const doc = replica.streams.board;
+        const stored = doc.appState?.herdr?.tokens;
+        const { designMd = null, ...tokens } = isPlainObject(stored) ? structuredClone(stored) : {};
+        const live = doc.live().slice().sort((a, b) => (a.id < b.id ? -1 : 1));
+        const frames = live.filter(el => el.type === "frame" && typeof el.name === "string" && el.name.trim())
+          .map(el => ({ id: el.id, name: el.name, x: el.x, y: el.y, width: el.width, height: el.height }));
+        const targets = live.filter(el => el.type === "image" && el.customData?.artboard !== undefined).map(el => clone(el));
+
+        /** @type {any[]} */
+        const artboards = new Array(targets.length);
+        let next = 0;
+        const readNext = async () => {
+          while (next < targets.length) {
+            const i = next++;
+            const el = targets[i];
+            const raw = el.customData.artboard;
+            const entry = {
+              id: el.id,
+              title: typeof raw?.title === "string" ? raw.title : null,
+              width: el.width,
+              height: el.height,
+            };
+            try {
+              const pointer = artboardOf(el);
+              if (!pointer) throw new PlenaryError(`element ${el.id} is not a valid ui-ast-v1 artboard`, { code: "bad-request" });
+              const { ast } = await client.downloadAstBlob({ board: boardId, astSha256: pointer.astSha256, signal });
+              artboards[i] = {
+                ...entry,
+                components: Object.values(ast.components).map(c => c.name ?? c.id),
+                nodes: summarizeTopLevelNodes(ast),
+              };
+            } catch (err) {
+              if (signal?.aborted) throw err;
+              artboards[i] = {
+                ...entry,
+                components: [],
+                nodes: [],
+                error: { message: err?.message ?? String(err), code: err?.code ?? "read-failed" },
+              };
+            }
+          }
+        };
+        await Promise.all(Array.from({ length: Math.min(AST_READ_CONCURRENCY, targets.length) }, readNext));
+        return { designMd, tokens: isPlainObject(stored) ? tokens : null, artboards, frames };
+      }, { signal });
+    },
+
+    /**
+     * List an artboard's components, or change them: `create_from_node`, `instantiate`, `upsert_variant`, `delete_variant`.
+     * A change publishes the new AST and its poster in one element op; if anything before that fails, the board is unchanged.
+     * @param {{
+     *   board?: string,
+     *   artboardId?: string,
+     *   id?: string,
+     *   action?: string,
+     *   nodeId?: string,
+     *   name?: string,
+     *   componentId?: string,
+     *   variantName?: string,
+     *   parentId?: string,
+     *   order?: string,
+     *   layout?: Record<string, any>,
+     *   overrides?: Record<string, any>,
+     *   baseVersion?: number,
+     *   baseRev?: number,
+     *   posterBytes?: undefined,
+     *   posterBase64?: undefined,
+     *   recordAiRun?: boolean | { summary?: string, triggerThreadId?: string },
+     *   triggerThreadId?: string,
+     *   summary?: string,
+     *   replyToThreadId?: string,
+     *   rasterizerOptions?: Record<string, any>,
+     *   signal?: AbortSignal,
+     * }} [opts]
+     */
+    async manageComponents({
+      board,
+      artboardId,
+      id,
+      action,
+      nodeId,
+      name,
+      componentId,
+      variantName,
+      parentId,
+      order,
+      layout,
+      overrides,
+      baseVersion,
+      baseRev,
+      posterBytes,
+      posterBase64,
+      recordAiRun,
+      triggerThreadId,
+      summary,
+      replyToThreadId,
+      rasterizerOptions,
+      signal,
+    } = {}) {
+      const boardId = assertBoardId(board);
+      const targetId = assertId(artboardId ?? id, "artboardId");
+      if (typeof action !== "string" || !COMPONENT_ACTIONS.has(action)) {
+        throw new PlenaryError(`action must be one of: ${[...COMPONENT_ACTIONS].join(", ")}`, { code: "bad-request" });
+      }
+      // A caller's image could show something other than the changed document, so the poster is always rendered here.
+      if (posterBytes !== undefined || posterBase64 !== undefined) {
+        throw new PlenaryError("manageComponents always renders the poster from the changed artboard; posterBytes and posterBase64 are not accepted", { code: "bad-request" });
+      }
+      if (action === "list") {
+        const { pointer } = await readPointer(boardId, targetId, { signal });
+        const { ast } = await client.downloadAstBlob({ board: boardId, astSha256: pointer.astSha256, signal });
+        return { board: boardId, artboardId: targetId, action, rev: pointer.rev, components: summarizeComponents(ast) };
+      }
+
+      for (const [key, val] of Object.entries({ nodeId, name, componentId, variantName, parentId, order })) {
+        if (val !== undefined) assertString(val, key);
+      }
+      for (const [key, val] of Object.entries({ layout, overrides })) {
+        if (val !== undefined) assertPlainJsonObject(val, key);
+      }
+      const required = {
+        create_from_node: { nodeId, name },
+        instantiate: { componentId },
+        upsert_variant: { componentId, variantName, overrides },
+        delete_variant: { componentId, variantName },
+      }[action];
+      for (const [key, val] of Object.entries(required)) {
+        if (val === undefined) throw new PlenaryError(`${action} requires ${key}`, { code: "bad-request" });
+      }
+      if (baseVersion !== undefined) assertNonNegInt(baseVersion, "baseVersion");
+      if (baseRev !== undefined) assertNonNegInt(baseRev, "baseRev");
+      const changelog = changelogReply({ replyToThreadId, recordAiRun, summary, footer: recordAiRun !== false });
+
+      /** @type {Record<string, string>} */
+      let made = {};
+      const written = await changeArtboard({
+        boardId,
+        targetId,
+        baseVersion,
+        baseRev,
+        suppliedPoster: null,
+        rasterizerOptions,
+        changelog,
+        signal,
+        change: ast => withUiAstErrors(`component ${action} failed`, () => {
+          if (action === "create_from_node") {
+            const out = createComponentFromNode(ast, nodeId, { name, componentId, variantName });
+            made = { componentId: out.componentId, instanceId: out.instanceId };
+            return { ast: out.doc };
+          }
+          if (action === "instantiate") {
+            const next = instantiateComponent(ast, componentId, parentId ?? ast.rootId, { variant: variantName, order, layout, overrides, nodeId });
+            made = { componentId, instanceId: Object.keys(next.nodes).find(nid => !Object.hasOwn(ast.nodes, nid)) };
+            return { ast: next };
+          }
+          made = { componentId, variantName };
+          return {
+            ast: action === "upsert_variant"
+              ? upsertComponentVariant(ast, componentId, variantName, overrides)
+              : deleteComponentVariant(ast, componentId, variantName),
+          };
+        }),
+      });
+      return finishArtboard({
+        boardId,
+        written,
+        result: { ...changedResult(boardId, written), action, ...made },
+        recordAiRun,
+        summary,
+        triggerThreadId: triggerThreadId ?? replyToThreadId,
+        defaultSummary: `Component ${action} on artboard ${targetId}: ${made.componentId}${made.variantName ? ` / ${made.variantName}` : ""} (rev ${written.el.customData.artboard.rev})`,
+        changelog,
+        signal,
+      });
+    },
+
+    /**
+     * Copy an artboard under a new element id. Both share the same content-addressed AST and poster.
+     * Without `x` and `y` the copy goes beside the source, clear of everything else; one alone keeps the source's other coordinate.
+     * @param {{ board?: string, artboardId?: string, id?: string, x?: number, y?: number, title?: string, signal?: AbortSignal }} [opts]
+     */
+    async duplicateArtboard({ board, artboardId, id, x, y, title, signal } = {}) {
+      const boardId = assertBoardId(board);
+      const sourceId = assertId(artboardId ?? id, "artboardId");
+      if (x !== undefined) assertFiniteNum(x, "x");
+      if (y !== undefined) assertFiniteNum(y, "y");
+      if (title !== undefined && (typeof title !== "string" || !title.trim() || title.length > MAX_TITLE_CHARS)) {
+        throw new PlenaryError(`title must be a non-empty string (max ${MAX_TITLE_CHARS} chars)`, { code: "bad-request" });
+      }
+      const { pointer: read } = await readPointer(boardId, sourceId, { signal });
+      // Check the content before copying a reference to it.
+      await client.downloadAstBlob({ board: boardId, astSha256: read.astSha256, signal });
+
+      return withBoardSession(boardId, ({ replica, commitOp, whenSettled }) => whenSettled("board", [sourceId], async () => {
+        const doc = replica.streams.board;
+        const { el: source, pointer } = requireArtboard(doc, sourceId);
+        if (pointer.astSha256 !== read.astSha256) {
+          throw new PlenaryError(`version conflict on artboard ${sourceId}: it changed while it was being copied`, {
+            code: "version-conflict",
+            details: { id: sourceId, expectedRev: read.rev, actualRev: pointer.rev },
+          });
+        }
+        const at = x === undefined && y === undefined
+          ? placeBeside(doc, replica.streams.notes, source)
+          : { x: x ?? source.x, y: y ?? source.y };
+        const copyTitle = title !== undefined ? title.trim() : `${pointer.title ?? "Artboard"} copy`.slice(0, MAX_TITLE_CHARS);
+        const copy = {
+          ...clone(source),
+          id: newId(),
+          ...at,
+          frameId: null,
+          groupIds: [],
+          boundElements: null,
+          customData: { ...clone(source.customData), artboard: { ...clone(pointer), rev: 1, title: copyTitle } },
+          version: 1,
+          updated: Date.now(),
+        };
+        const { opId, seq } = await commitOp("board", { elements: [copy] }, { signal });
+        return {
+          board: boardId,
+          id: copy.id,
+          artboardId: copy.id,
+          sourceArtboardId: sourceId,
+          seq,
+          opId,
+          rev: 1,
+          title: copyTitle,
+          x: copy.x,
+          y: copy.y,
+          width: copy.width,
+          height: copy.height,
+          astSha256: pointer.astSha256,
+          fileId: copy.fileId,
+        };
+      }, { signal }), { signal });
+    },
+
+    /**
+     * GET /api/v1/boards/:board/ai-runs: the recorded AI runs, as the server returns them.
+     * @param {{ board?: string, limit?: number, offset?: number, signal?: AbortSignal }} [opts]
+     */
+    async listAiRuns({ board, limit, offset, signal } = {}) {
+      const boardId = assertBoardId(board);
+      if (limit !== undefined) assertPageLimit(limit, MAX_AI_RUN_PAGE);
+      if (offset !== undefined) assertNonNegInt(offset, "offset");
+      const res = await publicApi("GET", `/boards/${encodeURIComponent(boardId)}/ai-runs`, { query: { limit, offset }, signal });
+      return { runs: res?.runs ?? [] };
+    },
+
+    /**
+     * Public API tokens (`/api/v1/tokens`): list, create, revoke. The plaintext token is in the `create` result only.
+     * @param {{ action?: string, id?: string, name?: string, scopes?: string[], boardScope?: string, botId?: string, signal?: AbortSignal }} [opts]
+     */
+    async manageApiTokens({ action, id, name, scopes, boardScope, botId, signal } = {}) {
+      if (typeof action !== "string" || !API_TOKEN_ACTIONS.has(action)) {
+        throw new PlenaryError(`action must be one of: ${[...API_TOKEN_ACTIONS].join(", ")}`, { code: "bad-request" });
+      }
+      if (action === "list") return publicApi("GET", "/tokens", { signal });
+      if (action === "revoke") return publicApi("DELETE", `/tokens/${encodeURIComponent(assertPathId(id, "id"))}`, { signal });
+      assertString(name, "name");
+      assertStringList(scopes, "scopes");
+      return publicApi("POST", "/tokens", {
+        body: {
+          name,
+          scopes,
+          ...(boardScope !== undefined ? { boardScope: assertBoardId(boardScope) } : {}),
+          ...(botId !== undefined ? { botId: assertString(botId, "botId") } : {}),
+        },
+        signal,
+      });
+    },
+
+    /**
+     * Webhooks (`/api/v1/webhooks`): list, create, update, delete, test, deliveries.
+     * The signing secret is in the `create` result and in an `update` with `rotateSecret: true` only.
+     * @param {{ action?: string, id?: string, url?: string, events?: string[], secret?: string, active?: boolean, rotateSecret?: boolean, limit?: number, signal?: AbortSignal }} [opts]
+     */
+    async manageWebhooks({ action, id, url: targetUrl, events, secret, active, rotateSecret, limit, signal } = {}) {
+      if (typeof action !== "string" || !WEBHOOK_ACTIONS.has(action)) {
+        throw new PlenaryError(`action must be one of: ${[...WEBHOOK_ACTIONS].join(", ")}`, { code: "bad-request" });
+      }
+      if (action === "list") return publicApi("GET", "/webhooks", { signal });
+
+      /** @type {Record<string, any>} */
+      const body = {};
+      if (action === "create" || action === "update") {
+        if (targetUrl !== undefined) body.url = assertString(targetUrl, "url");
+        if (events !== undefined) body.events = assertStringList(events, "events");
+        if (active !== undefined) body.active = assertBoolean(active, "active");
+      }
+      if (action === "create") {
+        for (const key of ["url", "events"]) {
+          if (body[key] === undefined) throw new PlenaryError(`create requires ${key}`, { code: "bad-request" });
+        }
+        if (secret !== undefined) body.secret = assertString(secret, "secret");
+        return publicApi("POST", "/webhooks", { body, signal });
+      }
+
+      const path = `/webhooks/${encodeURIComponent(assertPathId(id, "id"))}`;
+      if (action === "delete") return publicApi("DELETE", path, { signal });
+      if (action === "test") return publicApi("POST", `${path}/test`, { signal });
+      if (action === "deliveries") {
+        if (limit !== undefined) assertPageLimit(limit, MAX_DELIVERY_PAGE);
+        return publicApi("GET", `${path}/deliveries`, { query: { limit }, signal });
+      }
+      // action === "update"
+      if (secret !== undefined) {
+        throw new PlenaryError("update cannot set a secret; use rotateSecret: true to get a new one", { code: "bad-request" });
+      }
+      if (rotateSecret !== undefined) body.rotateSecret = assertBoolean(rotateSecret, "rotateSecret");
+      if (Object.keys(body).length === 0) {
+        throw new PlenaryError("update requires at least one of url, events, active, rotateSecret", { code: "bad-request" });
+      }
+      return publicApi("PATCH", path, { body, signal });
+    },
   };
+
+  /**
+   * PUT a blob to its signed URL. When someone else is uploading the same bytes right now the server answers 409
+   * `in-flight`: wait for them, then ask again. Blob requests NEVER carry the bearer token.
+   * @param {string} signedUrl
+   * @param {Uint8Array} bytes
+   * @param {{ mimeType: string, label: string, signal?: AbortSignal }} opts
+   */
+  async function putBlob(signedUrl, bytes, { mimeType, label, signal }) {
+    const timeoutSig = AbortSignal.timeout(timeoutMs);
+    const combinedSignal = signal ? AbortSignal.any([timeoutSig, signal]) : timeoutSig;
+    try {
+      for (let wait = 25; ; wait = Math.min(wait * 2, 400)) {
+        const res = await fetch(signedUrl, {
+          method: "PUT",
+          headers: {
+            "content-type": mimeType,
+            "content-length": String(bytes.byteLength),
+          },
+          body: /** @type {BodyInit} */ (bytes),
+          signal: combinedSignal,
+        });
+        if (res.ok) return res;
+        let parsed = null;
+        try { parsed = await res.json(); } catch { /* ignore */ }
+        const code = typeof parsed?.error === "string" ? parsed.error : `http-${res.status}`;
+        if (res.status !== 409 || code !== "in-flight") {
+          throw new PlenaryError(`${label} PUT failed (${res.status} ${code})`, { code, status: res.status, details: parsed });
+        }
+        await abortable(new Promise(resolve => { setTimeout(() => resolve(undefined), wait); }), combinedSignal);
+      }
+    } catch (err) {
+      if (signal?.aborted) throw new PlenaryError("request cancelled", { code: "cancelled" });
+      if (timeoutSig.aborted) throw new PlenaryError(`${label} PUT timed out after ${timeoutMs}ms`, { code: "timeout" });
+      if (err instanceof PlenaryError) throw err;
+      throw new PlenaryError(`${label} PUT failed: ${err?.message ?? err}`, { code: "network-error" });
+    }
+  }
+
+  /**
+   * A `/api/v1` request, which always carries the API token.
+   * @param {string} method
+   * @param {string} path
+   * @param {{ query?: Record<string, any>, body?: any, signal?: AbortSignal }} [opts]
+   */
+  function publicApi(method, path, opts = {}) {
+    return requestJson(method, `/api/v1${path}`, { ...opts, bearerToken: publicApiToken });
+  }
+
+  /**
+   * The confirmed artboard element and its pointer.
+   * @param {string} boardId
+   * @param {string} id
+   * @param {{ signal?: AbortSignal }} [opts]
+   */
+  function readPointer(boardId, id, { signal } = {}) {
+    return withBoardSession(boardId, ({ replica, whenSettled }) => whenSettled("board", [id], () => {
+      const { el, pointer } = requireArtboard(replica.streams.board, id);
+      return { el: clone(el), pointer: clone(pointer) };
+    }, { signal }), { signal });
+  }
+
+  /**
+   * Render an artboard's poster, at twice its size unless the caller chose a scale or the result would be too big.
+   * @param {{ ast: any, boardTokens: any, width: number, height: number, rasterizerOptions?: Record<string, any>, signal?: AbortSignal }} opts
+   */
+  async function renderPoster({ ast, boardTokens, width, height, rasterizerOptions, signal }) {
+    const { scale = posterScaleFor(width, height), ...rest } = rasterizerOptions ?? {};
+    const rendered = await rasterizeArtboard({ format: "png", scale, signal, ...rest, ast, boardTokens, width, height });
+    return rendered.bytes;
+  }
+
+  /**
+   * @param {string} id
+   * @param {any} expected the element this change was based on (null: none)
+   * @param {any} actual the element on the board now (null: none)
+   */
+  function artboardConflict(id, expected, actual) {
+    const was = artboardOf(expected), is = artboardOf(actual);
+    const at = (el, ab) => (el ? `rev ${ab?.rev ?? "?"} / v${el.version}` : "no artboard");
+    return new PlenaryError(
+      `version conflict on artboard ${id}: another change reached it first (expected ${at(expected, was)}, actual ${at(actual, is)})`,
+      {
+        code: "version-conflict",
+        details: {
+          id,
+          expectedVersion: expected?.version ?? null,
+          actualVersion: actual?.version ?? null,
+          expectedRev: was?.rev ?? null,
+          actualRev: is?.rev ?? null,
+          expectedAstSha256: was?.astSha256 ?? null,
+          actualAstSha256: is?.astSha256 ?? null,
+        },
+      },
+    );
+  }
+
+  /**
+   * Publish one artboard element and make sure the room kept it. It goes out with YIELD_NONCE: of two agents' writes
+   * at the same version the first one sequenced wins, and a person's edit beats either. Call it inside `whenSettled`.
+   * @param {any} session
+   * @param {any} nextEl
+   * @param {any} prev the live element it replaces (null: none)
+   * @param {{ signal?: AbortSignal }} opts
+   */
+  async function publishArtboard(session, nextEl, prev, { signal }) {
+    const before = prev ? clone(prev) : null;
+    nextEl.versionNonce = YIELD_NONCE;
+    const { opId, seq, sent, lost } = await session.commitConfirmed("board", [nextEl], [nextEl.id], { signal });
+    if (lost.length > 0) throw artboardConflict(nextEl.id, before, lost[0].room?.isDeleted ? null : lost[0].room);
+    return { el: sent[0], prev: before, opId, seq };
+  }
+
+  /**
+   * Read an artboard, change its AST, and publish the AST and a fresh poster in one element op, as one turn.
+   * @param {{
+   *   boardId: string,
+   *   targetId: string,
+   *   baseVersion?: number,
+   *   baseRev?: number,
+   *   suppliedPoster: Uint8Array | null,
+   *   rasterizerOptions?: Record<string, any>,
+   *   changelog: { thread: string } | null,
+   *   change: (ast: any) => { ast: any, width?: number, height?: number },
+   *   signal?: AbortSignal,
+   * }} opts `change` returns the new AST, and a size when the artboard takes the document's.
+   */
+  function changeArtboard({ boardId, targetId, baseVersion, baseRev, suppliedPoster, rasterizerOptions, changelog, change, signal }) {
+    return sessionPool.withTurn(boardId, [targetId], async () => {
+      // 1. Read the current pointer from the live board
+      const read = await withBoardSession(boardId, ({ replica, whenSettled }) => whenSettled("board", [targetId], () => {
+        const doc = replica.streams.board;
+        const { el, pointer } = requireArtboard(doc, targetId);
+        if (baseVersion !== undefined && el.version !== baseVersion) {
+          throw new PlenaryError(
+            `version conflict on artboard ${targetId} (expected version ${baseVersion}, actual ${el.version})`,
+            { code: "version-conflict", details: { id: targetId, expectedVersion: baseVersion, actualVersion: el.version } },
+          );
+        }
+        if (baseRev !== undefined && pointer.rev !== baseRev) {
+          throw new PlenaryError(
+            `version conflict on artboard ${targetId} (expected rev ${baseRev}, actual ${pointer.rev})`,
+            { code: "version-conflict", details: { id: targetId, expectedRev: baseRev, actualRev: pointer.rev } },
+          );
+        }
+        if (changelog) assertReplyThread(replica, changelog.thread);
+        return { el: clone(el), pointer: clone(pointer), boardTokens: doc.appState?.herdr?.tokens ?? null };
+      }, { signal }), { signal });
+
+      // 2. Download the current AST and change it
+      const { ast: currentAst } = await client.downloadAstBlob({ board: boardId, astSha256: read.pointer.astSha256, signal });
+      const next = change(currentAst);
+      const { sha256: astSha256, bytes: astBytes } = encodeAstBlob(next.ast);
+      const width = next.width ?? read.pointer.width;
+      const height = next.height ?? read.pointer.height;
+
+      // 3. Rasterize and upload; nothing on the board has changed yet
+      const poster = suppliedPoster
+        ?? await renderPoster({ ast: next.ast, boardTokens: read.boardTokens, width, height, rasterizerOptions, signal });
+      await client.uploadAstBlob({ board: boardId, bytes: astBytes, signal });
+      const { fileId } = await client.uploadBlob({ board: boardId, bytes: poster, signal });
+
+      // 4. Verify the pointer has not changed since the read and update it in one op
+      const written = await withBoardSession(boardId, session => session.whenSettled("board", [targetId], async () => {
+        const live = session.replica.streams.board.get(targetId);
+        if (!live || live.version !== read.el.version || live.versionNonce !== read.el.versionNonce) {
+          throw artboardConflict(targetId, read.el, live);
+        }
+        const nextEl = clone(live);
+        nextEl.fileId = fileId;
+        if (next.width !== undefined) nextEl.width = width;
+        if (next.height !== undefined) nextEl.height = height;
+        nextEl.customData = {
+          ...nextEl.customData,
+          artboard: { ...read.pointer, astSha256, rev: read.pointer.rev + 1, width, height },
+        };
+        return publishArtboard(session, touch(nextEl), live, { signal });
+      }, { signal }), { signal });
+      return { ...written, previousAstSha256: read.pointer.astSha256 };
+    }, { signal });
+  }
+
+  /** What `changeArtboard` did, for the caller. @param {string} boardId @param {any} written */
+  function changedResult(boardId, { el, seq, opId, previousAstSha256 }) {
+    const { rev, astSha256, width, height } = el.customData.artboard;
+    return { board: boardId, id: el.id, seq, opId, rev, previousAstSha256, astSha256, fileId: el.fileId, width, height };
+  }
+
+  /**
+   * The changelog reply a write was asked to post, checked before the write. Its text is the caller's summary, or
+   * (when null) the run's default summary.
+   * @param {{ replyToThreadId?: string, recordAiRun?: any, summary?: string, footer: boolean }} opts
+   * @returns {{ thread: string, text: string | null, label: string } | null}
+   */
+  function changelogReply({ replyToThreadId, recordAiRun, summary, footer }) {
+    if (replyToThreadId === undefined) return null;
+    const thread = assertId(replyToThreadId, "replyToThreadId");
+    const text = explicitSummary(recordAiRun, summary);
+    if (text !== null) assertReplyText(text, "summary", footer);
+    return { thread, text, label: "changelog reply" };
+  }
+
+  /**
+   * After an artboard write: record the run, post the changelog, and add both to the result.
+   * @param {{
+   *   boardId: string, written: { el: any, prev: any, opId: string }, result: Record<string, any>, recordAiRun: any,
+   *   summary?: string, triggerThreadId?: string, defaultSummary: string,
+   *   changelog: { thread: string, text: string | null, label: string } | null, signal?: AbortSignal,
+   * }} opts
+   */
+  async function finishArtboard({ boardId, written, result, recordAiRun, summary, triggerThreadId, defaultSummary, changelog, signal }) {
+    const { run, posted } = await finishWrite({
+      boardId,
+      recordAiRun,
+      summary,
+      triggerThreadId,
+      defaultSummary,
+      inverseOps: [{ stream: "board", op: { elements: [buildInverseElement(written.prev, written.el)] } }],
+      replies: changelog ? [changelog] : [],
+      committed: { elementsOpId: written.opId, artboardId: written.el.id, rev: result.rev, astSha256: result.astSha256 },
+      signal,
+    });
+    return { ...result, ...run, ...(posted.length ? { reply: posted[0] } : {}) };
+  }
+
+  /**
+   * The steps after a committed write, in order: record the AI run, then post the replies with its footer.
+   * A run that can't be recorded is reported in `run` and never stops the replies. The inverse ops leave the replies
+   * alone: they don't exist yet, and the server refuses to delete a comment that doesn't exist.
+   * @param {{
+   *   boardId: string, recordAiRun: any, summary?: string, triggerThreadId?: string, defaultSummary: string,
+   *   inverseOps: Array<{ stream: string, op: Record<string, any> }>,
+   *   replies: Array<{ thread: string, text: string | null, label: string }>,
+   *   committed: Record<string, any>, signal?: AbortSignal,
+   * }} opts
+   */
+  async function finishWrite({ boardId, recordAiRun, summary, triggerThreadId, defaultSummary, inverseOps, replies, committed, signal }) {
+    /** @type {Record<string, any>} */
+    let run = {};
+    if (recordAiRun !== false) {
+      run = inverseOps.length > 0
+        ? await recordAiRunEntry({ boardId, recordAiRun, summary, triggerThreadId, defaultSummary, inverseOps, signal })
+        : unrecordedRun("no AI run was recorded: this transaction changed no elements, so there is nothing to revert", "nothing-to-revert");
+    }
+    /** @type {Array<{ id: string, thread: string, opId: string, seq: number }>} */
+    const posted = [];
+    for (const reply of replies) {
+      const id = newId();
+      const text = withAiRunFooter(reply.text ?? defaultSummary, run.aiRunId ?? null);
+      try {
+        const res = await withBoardSession(boardId, ({ commitOp }) =>
+          commitOp("records", { do: "reply", id, thread: reply.thread, text }, { signal }), { signal });
+        posted.push({ id, thread: reply.thread, opId: res.opId, seq: res.seq });
+      } catch (err) {
+        const wrote = committed.elementsOpId !== null;
+        throw new PlenaryError(
+          `${reply.label} failed${wrote ? ` after the board write was committed${run.aiRunId ? ` (AI run ${run.aiRunId})` : ""}; do not repeat the write` : ""}: ${err?.message ?? err}`,
+          {
+            code: err?.code ?? "partial-write",
+            status: err?.status,
+            details: {
+              writeCommitted: wrote,
+              thread: reply.thread,
+              ...run,
+              committed: { ...committed, replies: posted },
+            },
+          },
+        );
+      }
+    }
+    return { run, posted };
+  }
 
   /**
    * Record an AI run journal entry via `POST /api/v1/boards/:id/ai-runs`.
    * Never throws on failure: returns explicit `aiRunRecorded: false` + `aiRunError` so committed board writes are preserved.
    * @param {{
    *   boardId: string,
-   *   recordAiRun: boolean | { summary?: string, triggerThreadId?: string },
+   *   recordAiRun?: any,
    *   summary?: string,
    *   triggerThreadId?: string,
    *   defaultSummary: string,
@@ -5304,36 +6121,36 @@ export function createPlenaryClient({
    * }} opts
    */
   async function recordAiRunEntry({ boardId, recordAiRun, summary, triggerThreadId, defaultSummary, inverseOps, signal }) {
-    const optObj = isPlainObject(recordAiRun) ? /** @type {{ summary?: string, triggerThreadId?: string }} */ (recordAiRun) : {};
-    const resolvedSummary = typeof (summary ?? optObj.summary) === "string" && (summary ?? optObj.summary).trim()
-      ? (summary ?? optObj.summary).trim()
-      : defaultSummary;
-    const resolvedThread = triggerThreadId ?? optObj.triggerThreadId ?? null;
+    const resolvedThread = triggerThreadId ?? (isPlainObject(recordAiRun) ? recordAiRun.triggerThreadId : null);
     /** @type {Record<string, any>} */
     const body = {
-      summary: resolvedSummary,
+      summary: explicitSummary(recordAiRun, summary) ?? defaultSummary,
       inverseOps,
       ...(typeof resolvedThread === "string" && resolvedThread.trim() ? { triggerThreadId: resolvedThread.trim() } : {}),
     };
     try {
-      const res = await requestJson("POST", `/api/v1/boards/${encodeURIComponent(boardId)}/ai-runs`, { body, bearerToken: publicApiToken, signal });
-      const run = res?.run ?? null;
+      const res = await publicApi("POST", `/boards/${encodeURIComponent(boardId)}/ai-runs`, { body, signal });
+      const run = res?.run;
+      if (typeof run?.id !== "string" || !run.id) {
+        throw new PlenaryError("the server answered without a run id", { code: "ai-run-error" });
+      }
       return {
         aiRunRecorded: true,
-        aiRunId: run?.id ?? null,
+        aiRunId: run.id,
         aiRun: run,
       };
     } catch (err) {
-      return {
-        aiRunRecorded: false,
-        aiRunId: null,
-        aiRunError: {
-          message: err?.message ?? String(err),
-          code: err?.code ?? "ai-run-error",
-          ...(err?.status !== undefined ? { status: err.status } : {}),
-        },
-      };
+      return unrecordedRun(err?.message ?? String(err), err?.code ?? "ai-run-error", err?.status);
     }
+  }
+
+  /** @param {string} message @param {string} code @param {number} [status] */
+  function unrecordedRun(message, code, status) {
+    return {
+      aiRunRecorded: false,
+      aiRunId: null,
+      aiRunError: { message, code, ...(status !== undefined ? { status } : {}) },
+    };
   }
 
   return client;

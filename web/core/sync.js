@@ -546,7 +546,10 @@ export function openLink({ transport, fetchSnapshot = null, token: firstToken, b
       const fix = replica.reconcile(stream, mine);
       for (const el of mine) {
         const r = d.getAny(el.id);
-        if (r && (el.version ?? 0) > r.version && replica.hasPending(stream, el.id)) fix.push(clone(r));
+        // Escape can restore a pre-gesture snapshot older than a remote
+        // delete or update. Replica.reconcile only handles newer previews.
+        if (r && ((el.version ?? 0) < r.version ||
+          ((el.version ?? 0) > r.version && replica.hasPending(stream, el.id)))) fix.push(clone(r));
       }
       if (!fix.length) return;
       const back = [];

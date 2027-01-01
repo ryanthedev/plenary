@@ -483,6 +483,7 @@ export class Editor {
     this.lastPointerType = type;
     this.cancelCamera();
     if (this.text) this.commitText();
+    if (this.g?.cancelled) this.cancelGesture();
     // A press that arrives mid-gesture means we missed a release (outside the pane): finish it first.
     if (this.g && this.g.kind !== "poly") { const prev = this.g; this.g = null; this.guides = []; this.clearSnapPreview(); this.finishSingleGesture(prev, prev.last ?? p, {}); }
     const w = this.toWorld(p);
@@ -747,6 +748,7 @@ export class Editor {
       return;
     }
     if (g.pointerId != null && m.pointerId != null && g.pointerId !== pid) return;
+    if (g.cancelled) return;
     g.last = p;
     if (this.downAt) g.maxMove = Math.max(g.maxMove ?? 0, Math.hypot(p.x - this.downAt.p.x, p.y - this.downAt.p.y));
     const w = this.toWorld(p);
@@ -818,6 +820,7 @@ export class Editor {
 
     const g = this.g; if (!g || g.kind === "poly") return;   // a click-by-click line keeps going
     if (g.pointerId != null && m.pointerId != null && g.pointerId !== pid) return;
+    if (g.cancelled) return this.cancelGesture();
     const tapped = g.tap && this.isTap(p) ? this.doc.get(g.tap) : null;   // the empty middle of a shape: a tap selects it
     if (tapped) this.pick(tapped, g.shift);
     this.g = null; this.guides = []; this.clearSnapPreview();
@@ -2583,8 +2586,6 @@ export class Editor {
 
   // ── keys ───────────────────────────────────────────────────────────────
 
-  // `key` as GPUI names it ("a", "backspace", "left", "[", ...); m = { shift, alt, cmd, ctrl }.
-  // Returns true when the editor used the key.
   wrapFrame() {
     const members=this.selected().filter(e=>!isLabel(e));
     if (!members.length || this.readOnly || members.some(e=>!this.doc.editable(e))) return;
@@ -2606,7 +2607,7 @@ export class Editor {
     const [frame]=this.selected();
     if (this.readOnly || this.sel.size!==1 || frame?.type!=="frame" || !this.doc.editable(frame)) return;
     this.transact(tx=>{
-      const data=tx.get(frame.id).customData;
+      const data=tx.get(frame.id).customData ??= {};
       if (data.autoLayout) { delete data.autoLayout; return; }
       const children=childrenOfContainer(this.doc,frame.id).filter(e=>!isLabel(e));
       const span=k=>children.length?Math.max(...children.map(e=>e[k]))-Math.min(...children.map(e=>e[k])):0;
@@ -2619,6 +2620,8 @@ export class Editor {
     });
   }
 
+  // `key` as GPUI names it ("a", "backspace", "left", "[", ...); m = { shift, alt, cmd, ctrl }.
+  // Returns true when the editor used the key.
   key(key, m = {}) {
     if (this.text) {
       if (key === "escape") { this.commitText(); return true; }
@@ -2658,7 +2661,12 @@ export class Editor {
     if (arrows) { const s = m.shift ? 20 : this.grid || 2; this.nudge(arrows[0] * s, arrows[1] * s); return true; }
     switch (k) {
       case "backspace": case "delete": this.deleteIds([...this.sel]); return true;
-      case "escape": if (this.selecting()) this.cancelGesture(); else if (this.g?.kind === "poly") this.finishPoly(); else if (this.g) this.cancelGesture(); else if (this.scopeStack.length) this.select(this.scopeIds(this.scopeStack.pop())); else { this.select([]); this.setTool("select"); this.stopPlay(); } return true;
+      case "escape": if (this.selecting()) this.cancelGesture(); else if (this.g?.kind === "poly") this.finishPoly(); else if (this.g) {
+        // Retain pointer ownership until release so replica reconciliation runs
+        // after the abandoned preview, even if a peer deleted its subject.
+        if (["move","resize","rotate"].includes(this.g.kind)) this.g.cancelled=true;
+        else this.cancelGesture();
+      } else if (this.scopeStack.length) this.select(this.scopeIds(this.scopeStack.pop())); else { this.select([]); this.setTool("select"); this.stopPlay(); } return true;
       case "enter": {
         if (this.g?.kind === "poly") { this.finishPoly(); return true; }
         const el = this.selected()[0]; if (el) { this.beginText(el, center(bbox(el))); return true; } return false;

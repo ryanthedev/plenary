@@ -223,15 +223,27 @@ export function createArtboardOverlay(root, session, invalidate, doc = document)
     for (let i = entry.rows.length-1; i >= 0; i--) {
       const row = entry.rows[i], r = row.rect;
       if (point.x >= r.x && point.y >= r.y && point.x < r.x+r.width && point.y < r.y+r.height)
-        return { el, row, ast:entry.ast, hash:entry.hash };
+        return { ...lookup(el.id,row.nodeId), link:row.link };
     }
     return null;
   }
 
-  function outline(target, stroke, width) {
+  // Component internals only exist in the resolved DOM. Walk actual layout
+  // parents rather than parsing generated ids (which may contain separators).
+  function lookup(id,nodeId) {
+    const entry=entries.get(id), el=session.eds.board.doc.get(id);
+    if (!entry?.ast || !entry.rows.length || entry.hash!==artboardOf(el)?.astSha256) return undefined;
+    let row=entry.rows.find(r=>r.nodeId===nodeId);
+    while (row && !Object.hasOwn(entry.ast.nodes,row.nodeId))
+      row=entry.rows.find(r=>r.nodeId===row.parentId);
+    if (!row) return null;
+    return {el,row,ast:entry.ast,hash:entry.hash,rows:entry.rows};
+  }
+
+  function outline(target, stroke, width, preview=null) {
     if (!target) return null;
     const el = session.eds.board.doc.get(target.el.id);
-    const r = nodeRectOf("board", target.el.id, target.row.nodeId);
+    const r = preview ?? nodeRectOf("board", target.el.id, target.row.nodeId);
     if (!el || !r || entries.get(el.id).frame.style.visibility !== "visible") return null;
     const { screen } = projection(el, session.eds.board.view);
     const cmds = [[0,0],[1,0],[1,1],[0,1],[0,0]].map(([u,v],i) => {
@@ -265,5 +277,5 @@ export function createArtboardOverlay(root, session, invalidate, doc = document)
     }
     return splitPaint(items, new Set(ready.map(c => c.index)));
   }
-  return { sync, nodeRectOf, hit, outline };
+  return { sync, nodeRectOf, hit, outline, lookup };
 }
